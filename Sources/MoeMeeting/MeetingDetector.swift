@@ -151,7 +151,10 @@ public struct MeetingDetector: Equatable, Sendable {
     /// How long a native call app must hold the microphone. Short: a
     /// dedicated call app holding the mic is not ambiguous, only a blip
     /// (a notification sound) is worth waiting out.
-    public var holdSeconds: Double = 2
+    ///
+    /// One second since 2026-12-02 (it was two): with the watcher woken
+    /// the moment the microphone opens, this is most of the wait.
+    public var holdSeconds: Double = 1
     /// How long a browser holding the microphone *alone* — no camera, no
     /// audio out, no calendar event — must hold it. The one slow case,
     /// because a browser with only the mic could be a dictation site.
@@ -160,7 +163,21 @@ public struct MeetingDetector: Equatable, Sendable {
     /// on, or it is playing call audio, or the calendar says a meeting is
     /// on now. Any one of those and it is a video call, not dictation, so
     /// the wait is short.
-    public var browserHoldWithEventSeconds: Double = 3
+    ///
+    /// A second and a half since 2026-12-02 (it was three).
+    public var browserHoldWithEventSeconds: Double = 1.5
+    /// A browser holding the microphone **with the camera on**: no wait at
+    /// all. Nothing dictates into a web page with the camera running, so
+    /// there is nothing to wait out — and this is the Meet or Teams lobby,
+    /// the moment the offer is wanted.
+    ///
+    /// The owner, in the notes of his own test meeting (2026-12-02): the
+    /// pop-up "shows up about five seconds after you open meet.google.com…
+    /// while Wispr Flow's prompt appears instantly." The log of that call
+    /// agrees to the second: `mic held by Chrome (audio out), camera on —
+    /// watching` at :17 and `detected` at :22 — a three-second hold, read
+    /// on a 1.5 s poll, after a poll that had to come round first.
+    public var browserHoldWithCameraSeconds: Double = 0
     /// Microphone released for this long: the call is over. Long enough
     /// that a reconnect, a device switch or a "you're on mute" toggle
     /// does not end it.
@@ -198,7 +215,13 @@ public struct MeetingDetector: Equatable, Sendable {
     /// notes. It was `dismissed = true` once, which killed the end offer for
     /// every recorded meeting; the reason no *start* offer appears over a
     /// recording is `Conductor`'s own "meeting not idle" guard, not this.
-    public mutating func acknowledge() {}
+    /// It does undo a "Not this one", though. Declining the offer marks the
+    /// call dismissed so its end says nothing — right while nothing is
+    /// being recorded. But a person who declines and then starts the
+    /// meeting from the menu a minute later is recording that call, and
+    /// with the mark left on, its end was swallowed: the recording ran on
+    /// after everyone had hung up.
+    public mutating func acknowledge() { active?.dismissed = false }
 
     /// One poll. `ignored` are bundle ids the user turned off ("Never for
     /// Slack"); `calendarNow` is whether an event with other people is on;
@@ -248,10 +271,9 @@ public struct MeetingDetector: Equatable, Sendable {
             candidate = nil
             return nil
         }
-        if candidate?.app != pick.app {
-            candidate = Candidate(app: pick.app, since: t)
-            return nil
-        }
+        // A new candidate is judged at once and not on the next look: with
+        // no wait asked for, the first sight of it is the verdict.
+        if candidate?.app != pick.app { candidate = Candidate(app: pick.app, since: t) }
         let need: Double
         switch pick.app.kind {
         case .call:
@@ -260,8 +282,9 @@ public struct MeetingDetector: Equatable, Sendable {
             // Corroborated — camera on, playing call audio, or a calendar
             // event now — it is a video call: the short wait. Mic alone: the
             // long one, in case it is dictation.
-            let corroborated = cameraOn || pick.output || calendarNow
-            need = corroborated ? browserHoldWithEventSeconds : browserHoldSeconds
+            let corroborated = pick.output || calendarNow
+            need = cameraOn ? browserHoldWithCameraSeconds
+                : corroborated ? browserHoldWithEventSeconds : browserHoldSeconds
         }
         guard t - candidate!.since >= need else { return nil }
         active = Active(app: pick.app, quietSince: nil, dismissed: false)
@@ -291,20 +314,28 @@ public struct MeetingDetector: Equatable, Sendable {
 public enum MeetingOfferText {
     /// "Zoom meeting detected — record it?"
     public static func title(_ app: CallApp) -> String {
-        "\(app.name) \(app.noun) detected"
+        "\(app.name) \(app.noun)"
     }
 
+    /// Short, and it says only what the buttons under it do. The countdown
+    /// used to end "Click to stop it." over buttons called "Start now" and
+    /// "Don't record", neither of which is a click that stops anything.
     public static func body(_ app: CallApp, mode: DetectMode, countdown: Int?) -> String {
         switch mode {
         case .auto:
             if let countdown, countdown > 0 {
-                return "Recording starts in \(countdown) s — Moe will take the notes. Click to stop it."
+                return "Recording starts in \(countdown) s."
             }
-            return "Recording — Moe is taking the notes."
+            return "Recording."
         case .ask, .off:
-            return "Record it? Moe takes the notes; everyone on the \(app.noun) should know."
+            return "Record it and take the notes?"
         }
     }
+
+    /// Once it is recording from the offer: the one thing the consent
+    /// sheet said that the offer had no room for.
+    public static let tellOthers = "Recording. Let the others know — Moe can't tell them."
+    public static let copyLine = "Copy a line to tell them"
 
     /// "Never for Slack"
     public static func never(_ app: CallApp) -> String { "Never for \(app.name)" }

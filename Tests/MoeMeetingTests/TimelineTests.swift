@@ -11,7 +11,7 @@ struct TimelineTests {
                       TimedToken("▁to", 0.65, 0.7), TimedToken("▁ship", 0.75, 1.0), TimedToken(".", 1.0, 1.05)]
         let segs = Timeline.segments(from: tokens, speaker: .them(nil))
         #expect(segs.count == 1)
-        #expect(segs[0].text == "We agreed to ship")
+        #expect(segs[0].text == "We agreed to ship.")
         #expect(segs[0].start == 0.0)
         #expect(segs[0].end == 1.05)
         #expect(segs[0].speaker == .them(nil))
@@ -222,5 +222,119 @@ struct TimelineTests {
         let out = Timeline.withoutEcho([them("one two three four five", 1, 3),
                                         them("one two three four five", 1, 3)])
         #expect(out.count == 2)
+    }
+
+    // MARK: The leak its words no longer give away
+
+    /// A tone at one RMS, for a stretch of a recording at 16 kHz.
+    private static func level(_ rms: Float, seconds: Double) -> [Float] {
+        (0..<Int(seconds * 16_000)).map { rms * 1.41421356 * sin(Float($0) * 0.3) }
+    }
+
+    /// The two lines the fixture put under `you` on 2026-11-30, at the
+    /// levels measured under them on 12-02, are the far end.
+    @Test func whatTheCancellerLeftIsNotSomeoneSpeaking() {
+        #expect(Timeline.isLeak(mic: 0.0053, far: 0.0428))
+        #expect(Timeline.isLeak(mic: 0.0014, far: 0.0595))
+    }
+
+    /// Speech is kept whoever else is talking: the median real turn through
+    /// voice processing (0.063), and the plain microphone's quieter one.
+    @Test func speechOverTheFarEndIsKept() {
+        #expect(!Timeline.isLeak(mic: 0.063, far: 0.06))
+        #expect(!Timeline.isLeak(mic: 0.015, far: 0.09))
+        #expect(!Timeline.isLeak(mic: 0.008, far: 0.09))
+    }
+
+    /// Quiet, and nobody else talking: someone speaking quietly.
+    @Test func aQuietLineOverSilenceIsKept() {
+        #expect(!Timeline.isLeak(mic: 0.002, far: 0.0))
+        #expect(!Timeline.isLeak(mic: 0.002, far: 0.008))
+        // Quiet beside a far end that is barely louder is not a leak of it.
+        #expect(!Timeline.isLeak(mic: 0.006, far: 0.02))
+    }
+
+    /// A microphone that is quiet all meeting long (the owner's, with Chrome
+    /// holding it: peaks of -47 to -33 dBFS on 2026-12-02) makes every line
+    /// as quiet as a leak. What the person said over a quiet far end says how
+    /// loud they are, and a line at that level is theirs whoever is talking.
+    @Test func onAQuietMicrophoneTheirOwnLevelDecides() {
+        #expect(Timeline.isLeak(mic: 0.002, far: 0.05))
+        #expect(!Timeline.isLeak(mic: 0.002, far: 0.05, ownVoice: 0.002))
+        #expect(!Timeline.isLeak(mic: 0.002, far: 0.05, ownVoice: 0.006))
+        // Well under their own voice, with the far end over it, still goes.
+        #expect(Timeline.isLeak(mic: 0.0005, far: 0.05, ownVoice: 0.004))
+        let mic = Self.level(0.002, seconds: 4) + Self.level(0.002, seconds: 4)
+        let far = Self.level(0.0, seconds: 4) + Self.level(0.05, seconds: 4)
+        let lines = [you("can everyone hear me", 1, 3), them("yes we can go ahead", 4, 8),
+                     you("great so about Tuesday", 5, 7)]
+        #expect(Timeline.withoutLeak(lines, mic: mic, far: far).count == 3)
+    }
+
+    /// Through the recordings themselves: the level under each line is the
+    /// one that decides, and only `you` lines are ever dropped.
+    @Test func theLevelUnderEachLineDecides() {
+        // 0–4 s: far end talking, microphone silent but for residue.
+        // 4–8 s: far end silent, someone speaking quietly.
+        // 8–12 s: both talking.
+        let mic = Self.level(0.001, seconds: 4) + Self.level(0.006, seconds: 4) + Self.level(0.05, seconds: 4)
+        let far = Self.level(0.05, seconds: 4) + Self.level(0.0, seconds: 4) + Self.level(0.05, seconds: 4)
+        let lines = [them("we agreed to ship the meeting feature on Tuesday", 0, 4),
+                     you("app and readership the meeting feature on Tuesday", 1, 3.5),
+                     you("could you say that again", 5, 7),
+                     you("no I think Wednesday", 9, 11)]
+        let out = Timeline.withoutLeak(lines, mic: mic, far: far)
+        #expect(out.map(\.text) == ["we agreed to ship the meeting feature on Tuesday",
+                                    "could you say that again", "no I think Wednesday"])
+        // With no recording to ask, nothing is dropped.
+        #expect(Timeline.withoutLeak(lines, mic: [], far: far).count == 4)
+        #expect(Timeline.withoutLeak(lines, mic: mic, far: []).count == 4)
+    }
+}
+
+/// A line that is half the far end's sentence heard through the speakers
+/// and half the owner's own (2026-12-03, a call on loudspeakers).
+struct EchoedRunTests {
+    let far = Segment(start: 10, end: 16, speaker: .them(1),
+                      text: "She was very nervous about this whole bot being involved")
+
+    @Test func theEchoedRunGoesAndTheirWordsStay() throws {
+        let mine = Segment(start: 12, end: 18, speaker: .you,
+                           text: "Got it. She was very nervous about this whole bot being involved. Interesting.")
+        let out = try #require(Timeline.withoutEchoedRuns(mine, far: Timeline.normalisedWords(far.text)))
+        #expect(out.text == "Got it. Interesting.")
+    }
+
+    @Test func fourWordsInCommonAreChance() {
+        let mine = Segment(start: 12, end: 18, speaker: .you, text: "Yes she was very nervous, I saw it")
+        #expect(Timeline.withoutEchoedRuns(mine, far: Timeline.normalisedWords(far.text))?.text == mine.text)
+    }
+
+    @Test func aLineThatIsAllEchoGoes() {
+        let mine = Segment(start: 12, end: 18, speaker: .you, text: "about this whole bot being involved.")
+        #expect(Timeline.withoutEchoedRuns(mine, far: Timeline.normalisedWords(far.text)) == nil)
+    }
+
+    /// Only once the meeting is known to be bleeding: on headphones
+    /// somebody may read a sentence back.
+    @Test func notInAMeetingThatIsNotBleeding() {
+        let mine = Segment(start: 12, end: 18, speaker: .you,
+                           text: "Got it, she was very nervous about this whole bot being involved")
+        #expect(Timeline.withoutEcho([far, mine]).map(\.text) == [far.text, mine.text])
+    }
+
+    /// Three lines each carrying eight words of the far end's: the
+    /// microphone is hearing the speakers, whatever the whole-line rule said.
+    @Test func threeLongRunsAreBleedingEnough() {
+        var segs: [Segment] = []
+        for k in 0..<3 {
+            let t = Double(k * 30)
+            segs.append(Segment(start: t, end: t + 6, speaker: .them(1),
+                                text: "We moved the whole intake desk over to the new system last week number \(k)"))
+            segs.append(Segment(start: t + 2, end: t + 8, speaker: .you,
+                                text: "Right, I remember that from Monday. We moved the whole intake desk over to the new system last week. Okay, and how did the team take it afterwards?"))
+        }
+        let mine = Timeline.withoutEcho(segs).filter(\.speaker.isYou).map(\.text)
+        #expect(mine == Array(repeating: "Right, I remember that from Monday. Okay, and how did the team take it afterwards?", count: 3))
     }
 }

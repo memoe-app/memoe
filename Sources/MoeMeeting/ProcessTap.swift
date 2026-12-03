@@ -157,6 +157,23 @@ public enum ProcessList {
         }
     }
 
+    /// Every process Core Audio knows, by object id.
+    public static func processObjects() -> [AudioObjectID] { (try? objectIDs()) ?? [] }
+
+    /// Who is running input now: one read per process, and the pid only of
+    /// those that are. For `MicNeighbours`, which asks while Moe is idle.
+    public static func runningInput() -> [(objectID: AudioObjectID, pid: pid_t)] {
+        processObjects().filter { readBool($0, kAudioProcessPropertyIsRunningInput) }
+            .map { ($0, readPID($0)) }
+    }
+
+    /// Where a process's program is, nil when that cannot be read.
+    public static func path(forPID pid: pid_t) -> String? {
+        var buf = [CChar](repeating: 0, count: 4096)
+        let n = proc_pidpath(pid, &buf, UInt32(buf.count))
+        return n > 0 ? String(cString: buf) : nil
+    }
+
     private static func readPID(_ id: AudioObjectID) -> pid_t {
         var addr = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyPID,
                                               mScope: kAudioObjectPropertyScopeGlobal,
@@ -536,5 +553,155 @@ public enum AudioDevices {
         case kAudioDeviceTransportTypeUnknown, 0: return ""
         default: return fourCC(OSStatus(bitPattern: value))
         }
+    }
+}
+
+// MARK: - The output device changed
+
+/// Tells its owner when the Mac's default output device changes.
+///
+/// The tap's aggregate is clocked by the output device that was the default
+/// when it was built (`ProcessTap.startOrThrow`, step 3). Connect a pair of
+/// AirPods ten minutes into a call, or pull out a USB headset, and that
+/// device is no longer where the call is playing — or no longer exists —
+/// and the aggregate goes on ticking with nothing in it. `TapWatch` does
+/// find that, but only after twenty seconds of silence under something
+/// that is playing, and it will rebuild twice in a meeting and no more: the
+/// third change of headphones lost the other side for the rest of the call.
+///
+/// A change of output is not a fault to be detected from its symptoms. Core
+/// Audio announces it, so the tap is rebuilt when it is announced
+/// (`MeetingRecorder`), which is what Anarlog's capture does as well: "When
+/// the output device, its format or the tapped processes change, it
+/// rebuilds the tap, and the track keeps silence for the moments it had
+/// none."
+public final class OutputDeviceWatch {
+    private var block: AudioObjectPropertyListenerBlock?
+    private var address = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+    private let queue: DispatchQueue
+
+    /// `changed` is called on `queue` each time Core Audio reports a new
+    /// default output. It may be called several times for one change.
+    public init(queue: DispatchQueue = .main, changed: @escaping () -> Void) {
+        self.queue = queue
+        let block: AudioObjectPropertyListenerBlock = { _, _ in changed() }
+        let status = AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject),
+                                                         &address, queue, block)
+        if status == noErr { self.block = block }
+    }
+
+    public func stop() {
+        guard let block else { return }
+        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, block)
+        self.block = nil
+    }
+
+    deinit { stop() }
+}
+
+/// Tells its owner the moment the default microphone starts or stops being
+/// used by anybody, and when the default microphone itself changes.
+///
+/// The call watcher looks once a second, and a look is the earliest a call
+/// can be noticed — so a microphone opened just after one waited nearly a
+/// whole interval before the hold even began. Core Audio announces the
+/// change itself (`kAudioDevicePropertyDeviceIsRunningSomewhere`); this
+/// passes the announcement on so the watcher can look at once. It opens no
+/// device and reads no audio. The poll stays: this is a nudge, and a
+/// microphone that is not the default one is still found by the poll.
+public final class MicActivityWatch {
+    private let queue: DispatchQueue
+    private let changed: () -> Void
+    private var device = AudioObjectID(kAudioObjectUnknown)
+    private var deviceBlock: AudioObjectPropertyListenerBlock?
+    private var defaultBlock: AudioObjectPropertyListenerBlock?
+    private var running = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+    private var defaultInput = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDefaultInputDevice,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+
+    public init(queue: DispatchQueue = .main, changed: @escaping () -> Void) {
+        self.queue = queue
+        self.changed = changed
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.attach()
+            self?.changed()
+        }
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject),
+                                               &defaultInput, queue, block) == noErr {
+            defaultBlock = block
+        }
+        attach()
+    }
+
+    /// Listen on whichever device is the default input now.
+    private func attach() {
+        detach()
+        var id = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &defaultInput,
+                                         0, nil, &size, &id) == noErr,
+              id != kAudioObjectUnknown else { return }
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.changed() }
+        if AudioObjectAddPropertyListenerBlock(id, &running, queue, block) == noErr {
+            device = id
+            deviceBlock = block
+        }
+    }
+
+    private func detach() {
+        if let deviceBlock, device != kAudioObjectUnknown {
+            AudioObjectRemovePropertyListenerBlock(device, &running, queue, deviceBlock)
+        }
+        deviceBlock = nil
+        device = AudioObjectID(kAudioObjectUnknown)
+    }
+
+    public func stop() {
+        detach()
+        if let defaultBlock {
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject),
+                                                   &defaultInput, queue, defaultBlock)
+        }
+        defaultBlock = nil
+    }
+
+    deinit { stop() }
+}
+
+/// One rebuild for a burst of announcements, a moment after the last.
+///
+/// Core Audio reports a change of output more than once, and a device that
+/// is switching profile is not ready the instant it is announced: Anarlog
+/// waits 250 ms "to let a device that is switching settle". Pure, so the
+/// timing is tested without a device.
+public struct OutputChangeSettle: Equatable, Sendable {
+    public var settle: Double
+    private var pendingSince: Double?
+    /// The device the tap was last built against.
+    private var builtOn: String?
+
+    public init(settle: Double = 0.3) { self.settle = settle }
+
+    /// The tap was (re)built while `uid` was the default output.
+    public mutating func built(on uid: String?) { builtOn = uid; pendingSince = nil }
+
+    /// Core Audio said the default output changed.
+    public mutating func announced(at now: Double) { pendingSince = now }
+
+    /// Whether to rebuild now. True once, `settle` after the last
+    /// announcement, and only if the output really is a different device —
+    /// the announcement also fires when it is set to what it already was.
+    public mutating func shouldRebuild(at now: Double, currentOutput uid: String?) -> Bool {
+        guard let since = pendingSince, now - since >= settle else { return false }
+        pendingSince = nil
+        return uid != builtOn
     }
 }

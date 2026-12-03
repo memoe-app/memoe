@@ -8,6 +8,47 @@ import Foundation
 /// `ChromeHostManifest.heal`, which only ever adds the missing origins to a
 /// manifest that already exists.
 
+/// The Chromium-family browsers Memoe's extension can live in, with the
+/// Hermes fork's keys (`tools/browser_chrome_extension.MAC_BROWSER_DIRS`).
+/// The extension is a Chrome Web Store item, and every one of these installs
+/// from that store; until 2026-11-25 the app looked at Google Chrome alone.
+struct ChromiumBrowser: Equatable, Sendable {
+    let key: String
+    let name: String
+    let bundleID: String
+    /// Under `~/Library/Application Support`.
+    let supportDir: String
+
+    static let all: [ChromiumBrowser] = [
+        .init(key: "chrome", name: "Google Chrome", bundleID: "com.google.Chrome", supportDir: "Google/Chrome"),
+        .init(key: "chrome-beta", name: "Chrome Beta", bundleID: "com.google.Chrome.beta",
+              supportDir: "Google/Chrome Beta"),
+        .init(key: "chrome-canary", name: "Chrome Canary", bundleID: "com.google.Chrome.canary",
+              supportDir: "Google/Chrome Canary"),
+        .init(key: "chromium", name: "Chromium", bundleID: "org.chromium.Chromium", supportDir: "Chromium"),
+        .init(key: "brave", name: "Brave", bundleID: "com.brave.Browser", supportDir: "BraveSoftware/Brave-Browser"),
+        .init(key: "edge", name: "Microsoft Edge", bundleID: "com.microsoft.edgemac", supportDir: "Microsoft Edge"),
+    ]
+    static var chrome: ChromiumBrowser { all[0] }
+
+    func root(home: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)) -> URL {
+        home.appendingPathComponent("Library/Application Support/\(supportDir)", isDirectory: true)
+    }
+
+    /// Its data folder exists: it has run on this Mac.
+    func hasRun(home: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)) -> Bool {
+        var dir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: root(home: home).path, isDirectory: &dir) && dir.boolValue
+    }
+
+    /// Launch Services knows the app.
+    var installed: Bool { NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil }
+    var running: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty }
+
+    /// Installed browsers, Google Chrome first.
+    static var installedNow: [ChromiumBrowser] { all.filter(\.installed) }
+}
+
 /// `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/app.memoe.chrome_bridge.json`.
 ///
 /// Every install before the store id was known wrote it with the dev id
@@ -19,7 +60,40 @@ enum ChromeHostManifest {
     static let name = "app.memoe.chrome_bridge"
 
     static func defaultURL(home: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)) -> URL {
-        home.appendingPathComponent("Library/Application Support/Google/Chrome/NativeMessagingHosts/\(name).json")
+        url(for: .chrome, home: home)
+    }
+
+    static func url(for browser: ChromiumBrowser,
+                    home: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)) -> URL {
+        browser.root(home: home).appendingPathComponent("NativeMessagingHosts/\(name).json")
+    }
+
+    /// Every browser that has run here (Google Chrome's path when none has).
+    static func urls(home: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)) -> [URL] {
+        let ran = ChromiumBrowser.all.filter { $0.hasRun(home: home) }
+        return (ran.isEmpty ? [.chrome] : ran).map { url(for: $0, home: home) }
+    }
+
+    /// The host that decides the row, across browsers: a healthy one if any
+    /// browser has it, else the first one present (its problem is the one to
+    /// fix), else absent. The same rule as the fork's `_best_host`.
+    static func readAll(_ urls: [URL] = urls()) -> Status {
+        let all = urls.map { read($0) }
+        return all.first { $0.present && $0.missingIDs.isEmpty && $0.launcherOK }
+            ?? all.first(where: \.present) ?? .absent
+    }
+
+    /// `heal` for every browser's manifest; what changed, for the log.
+    @discardableResult
+    static func healAll(_ urls: [URL] = urls()) -> Heal {
+        var added: [String] = []
+        var first: Heal = .absent
+        for u in urls {
+            let h = heal(u)
+            if case .healed(let a) = h { added += a }
+            if first == .absent { first = h }
+        }
+        return added.isEmpty ? first : .healed(added: Array(Set(added)).sorted())
     }
 
     struct Status: Equatable, Sendable {
@@ -116,10 +190,16 @@ struct ChromeSeen: Equatable, Sendable {
            let id = ChromeExtension.id(fromOrigin: origin) {
             return ChromeSeen(extensionID: id, at: Date(timeIntervalSince1970: o["at"] as? Double ?? 0))
         }
-        if let o = obj("bridge.json"), let origin = o["extension_origin"] as? String,
-           let id = ChromeExtension.id(fromOrigin: origin),
-           let pid = (o["pid"] as? NSNumber)?.int32Value, pid > 0, kill(pid, 0) == 0 || errno == EPERM {
-            return ChromeSeen(extensionID: id, at: Date(timeIntervalSince1970: o["started_at"] as? Double ?? 0))
+        // One file per live host since 2026-11-25 (`bridge-<pid>.json`, one per
+        // profile); `bridge.json` from a host an older Hermes started.
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+            .filter { $0 == "bridge.json" || ($0.hasPrefix("bridge-") && $0.hasSuffix(".json")) }.sorted()
+        for name in names {
+            if let o = obj(name), let origin = o["extension_origin"] as? String,
+               let id = ChromeExtension.id(fromOrigin: origin),
+               let pid = (o["pid"] as? NSNumber)?.int32Value, pid > 0, kill(pid, 0) == 0 || errno == EPERM {
+                return ChromeSeen(extensionID: id, at: Date(timeIntervalSince1970: o["started_at"] as? Double ?? 0))
+            }
         }
         return nil
     }
@@ -214,9 +294,10 @@ struct ChromeLaneFacts: Equatable, Sendable {
         return !found.contains(where: \.open)
     }
 
+    /// The host is any Chromium-family browser's; profiles and "running" stay
+    /// Google Chrome's, the one browser whose profile list the row names.
     static func live() -> ChromeLaneFacts {
-        ChromeLaneFacts(host: ChromeHostManifest.read(), seen: ChromeSeen.read(), profiles: ChromeProfiles.scan(),
-                        chromeRunning: !NSRunningApplication.runningApplications(
-                            withBundleIdentifier: ChromeExtension.chromeBundleID).isEmpty)
+        ChromeLaneFacts(host: ChromeHostManifest.readAll(), seen: ChromeSeen.read(), profiles: ChromeProfiles.scan(),
+                        chromeRunning: ChromiumBrowser.chrome.running)
     }
 }

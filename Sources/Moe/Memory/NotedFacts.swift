@@ -168,6 +168,7 @@ struct NotedLines: View {
                     Text(fact.forgotten ? "Forgotten" : "Noted: \(fact.note)")
                         .font(style == .island ? .system(size: 11.5) : Theme.Typo.ui(12))
                         .foregroundStyle(fact.forgotten ? faint : dim)
+                        .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 6)
                     if !fact.forgotten {

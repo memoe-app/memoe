@@ -289,27 +289,69 @@ struct SentAttachments: View {
 struct IslandAddButton: View {
     @ObservedObject var draft: IslandDraft
 
+    /// A plain button that pops an AppKit menu, not a SwiftUI `Menu`. On the
+    /// notch the `Menu` never opened (the owner, 2026-11-15: "nothing
+    /// happens"): the island is a non-activating panel that is usually not
+    /// key while another app is in front, and that menu's tracking never
+    /// started there. `NSMenu.popUp` at the pointer is what a menu-bar item
+    /// uses, and it opens whatever app is in front.
     var body: some View {
-        Menu {
-            Button("Photos…") { run { await AttachmentIntake.pickPhotos() } }
-            Button("Files…") { run { await AttachmentIntake.chooseFiles() } }
-            Button("Take a Screenshot") { run { await AttachmentIntake.screenshot() } }
-            Button("Paste from Clipboard") { run { AttachmentIntake.take(from: .general) } }
-                .disabled(!AttachmentIntake.canTake(.general))
+        Button {
+            Log.write("attachments: + pressed on the island")
+            IslandAddMenu.show { work in
+                Task { @MainActor in
+                    let got = await work()
+                    Log.write("attachments: + added \(got.count)")
+                    if !got.isEmpty { draft.attachments.append(contentsOf: got) }
+                }
+            }
         } label: {
-            IslandAddGlyph()
+            IslandAddGlyph().contentShape(Circle())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
+        .buttonStyle(.plain)
         .help("Add photos and files")
     }
+}
 
-    private func run(_ work: @escaping () async -> [ChatAttachment]) {
-        Task {
-            let got = await work()
-            if !got.isEmpty { draft.attachments.append(contentsOf: got) }
+/// The +'s choices as an AppKit menu, popped at the pointer.
+@MainActor
+enum IslandAddMenu {
+    typealias Run = (@escaping () async -> [ChatAttachment]) -> Void
+
+    /// Kept alive while the menu is up; NSMenuItem holds its target weakly.
+    private static var targets: [Target] = []
+
+    final class Target: NSObject {
+        let action: () -> Void
+        init(_ action: @escaping () -> Void) { self.action = action }
+        @objc func fire() { action() }
+    }
+
+    static func items(_ run: @escaping Run) -> [(title: String, enabled: Bool, action: () -> Void)] {
+        [("Photos…", true, { run { await AttachmentIntake.pickPhotos() } }),
+         ("Files…", true, { run { await AttachmentIntake.chooseFiles() } }),
+         ("Take a Screenshot", true, { run { await AttachmentIntake.screenshot() } }),
+         ("Paste from Clipboard", AttachmentIntake.canTake(.general), { run { AttachmentIntake.take(from: .general) } })]
+    }
+
+    static func menu(_ run: @escaping Run) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        targets = []
+        for item in items(run) {
+            let target = Target(item.action)
+            targets.append(target)
+            let m = NSMenuItem(title: item.title, action: #selector(Target.fire), keyEquivalent: "")
+            m.target = target
+            m.isEnabled = item.enabled
+            menu.addItem(m)
         }
+        return menu
+    }
+
+    static func show(_ run: @escaping Run) {
+        let m = menu(run)
+        m.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 }
 

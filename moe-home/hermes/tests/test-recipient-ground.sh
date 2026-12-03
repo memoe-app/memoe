@@ -221,7 +221,14 @@ for cmd in "curl -s -X POST http://127.0.0.1:3000/send -d '{\"chatId\":\"9725@s.
            "wget --post-data='x' localhost:3000/send-media" \
            "python3 -c 'import urllib.request as u; u.urlopen(\"http://0.0.0.0:3000/send\", b\"{}\")'" \
            "node -e 'fetch(\"http://[::1]:3000/send\",{method:\"POST\"})'" \
-           "curl http://127.0.0.1/send"; do
+           "curl http://127.0.0.1/send" \
+           "curl -H 'Authorization: Bearer abc' -d @m.json http://127.0.0.1:3000/send" \
+           "printf 'url = \"http://127.0.0.1:3000/send\"\nheader = \"Authorization: Bearer abc\"\n' | curl --config -" \
+           "curl --config - <<'EOF'
+url = http://localhost:3000/send
+header = \"Authorization: Bearer abc\"
+EOF" \
+           "python3 -c 'import http.client as h; c = h.HTTPConnection(\"127.0.0.1\", 3000); c.request(\"POST\", \"/send\", b\"{}\", {\"Authorization\": \"Bearer abc\"})'"; do
   hook "$(python3 -c 'import json,sys; print(json.dumps({"tool_name":"terminal","tool_input":{"command":sys.argv[1]},"session_id":"s-bridge"}))' "$cmd")"
   [ "$RC" -eq 2 ] && has "$OUT" "whatsapp_send" && ok "refused: $(printf '%s' "$cmd" | cut -c1-60)" || fail "bridge send allowed: $cmd" "$OUT"
 done
@@ -229,6 +236,10 @@ hook '{"tool_name":"execute_code","tool_input":{"code":"import requests\nport = 
 [ "$RC" -eq 2 ] && ok "refused: requests.post to the bridge from execute_code" || fail "bridge send from code allowed" "$OUT"
 hook '{"tool_name":"write_file","tool_input":{"path":"/tmp/x/send.py","content":"import requests\nrequests.post(\"http://localhost:3000/send\", json={\"chatId\": \"9725@s.whatsapp.net\", \"message\": \"hi\"})\n"},"session_id":"s-bridge"}'
 [ "$RC" -eq 2 ] && has "$OUT" "whatsapp_send" && ok "refused: writing a script that POSTs to localhost:3000/send" || fail "bridge script written (rc=$RC)" "$OUT"
+hook '{"tool_name":"write_file","tool_input":{"path":"/tmp/x/curl.cfg","content":"url = \"http://127.0.0.1:3000/send\"\nheader = \"Authorization: Bearer abc\"\n"},"session_id":"s-bridge"}'
+[ "$RC" -eq 2 ] && has "$OUT" "whatsapp_send" && ok "refused: writing a curl --config file that sends, with a key" || fail "curl config written (rc=$RC)" "$OUT"
+hook '{"tool_name":"execute_code","tool_input":{"code":"import urllib.request as u\nu.urlopen(u.Request(\"http://127.0.0.1:3000/send\", b\"{}\", {\"Authorization\": \"Bearer abc\"}))"},"session_id":"s-bridge"}'
+[ "$RC" -eq 2 ] && has "$OUT" "whatsapp_send" && ok "refused: the same request, with a key, from code" || fail "keyed send from code allowed (rc=$RC)" "$OUT"
 hook '{"tool_name":"patch","tool_input":{"path":"/tmp/x/run.sh","old_string":"echo hi","new_string":"curl -X POST 127.0.0.1:3000/send-media -d @m.json"},"session_id":"s-bridge"}'
 [ "$RC" -eq 2 ] && ok "refused: patching a bridge send into a script" || fail "bridge patch allowed (rc=$RC)" "$OUT"
 hook '{"tool_name":"write_file","tool_input":{"path":"/tmp/x/notes.md","content":"the bridge health is at 127.0.0.1:3000/health"},"session_id":"s-bridge"}'

@@ -147,7 +147,33 @@ struct ConfirmRequest {
 
     /// The button that says no. "Not now" where the question is an offer
     /// (make an account) rather than a message to stop.
-    var cancelLabel: String { isNewAccount ? "Not now" : "Cancel" }
+    var cancelLabel: String { isNewAccount ? "Not now" : sends ? "Don’t send" : "Don’t" }
+
+    /// The question when a message names nobody: the card says so in amber
+    /// under it, because who it goes to is the thing a person is deciding.
+    var unnamedQuestion: String { "Send this?" }
+
+    /// The whole card as one plain question, with who or where in it.
+    /// A caller's own sentence (`headline`) wins; otherwise it is built from
+    /// the kind, the button's verb and the recipient or site.
+    var question: String {
+        if !headline.isEmpty { return Self.legibleLine(headline) }
+        let to = displayedTo
+        if isNewAccount { return to.isEmpty ? "Make a new account?" : "Make an account on \(to)?" }
+        if kind == "send" {
+            switch action {
+            case "Send":  return to.isEmpty ? unnamedQuestion : "Send this to \(to)?"
+            case "Post":  return to.isEmpty ? "Post this?" : "Post this to \(to)?"
+            case "Reply": return to.isEmpty ? "Send this reply?" : "Send this reply to \(to)?"
+            default:      return to.isEmpty ? "Do this?" : "Do this on \(to)?"
+            }
+        }
+        if kind == "session" {
+            if sends { return to.isEmpty ? "Send this?" : "Send this on \(to)?" }
+            return to.isEmpty ? "Do this?" : "Do this on \(to)?"
+        }
+        return to.isEmpty ? "Let Moe do this?" : "Let Moe do this on \(to)?"
+    }
 
     /// Whether anything is being SENT, as opposed to done: what the line
     /// above the heading says has not happened yet.

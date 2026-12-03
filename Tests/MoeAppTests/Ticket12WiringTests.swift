@@ -28,12 +28,12 @@ struct Ticket12WiringTests {
     /// talking, and a browser no longer takes the canceller at `start()`.
     @Test func theCallWatchdogIsDebounced() throws {
         let fe = try Self.source("Sources/Moe/Voice/AudioFrontEnd.swift")
-        let watch = try #require(Self.slice(fe, from: "private func watchCallApps()", to: "// MARK: - Bypass"))
+        let watch = try #require(Self.slice(fe, from: "private func watchCallApps()", to: "// MARK: - Turns"))
         #expect(watch.contains("self.callDebounce.observe("))
         #expect(watch.contains("speaking: self.playbackBusy()"))
         #expect(!watch.contains("calls.isEmpty"), "the watchdog flips on a single poll again")
 
-        let start = try #require(Self.slice(fe, from: "private func startGraph() throws {", to: "var micFormat"))
+        let start = try #require(Self.slice(fe, from: "private func decideVoiceProcessing() {", to: "private func configureMain() throws {"))
         #expect(start.contains("!$0.isBrowser"), "a browser's grab turns the canceller off at start again")
         #expect(start.contains("callHolding == nil"))
 

@@ -19,7 +19,7 @@ final class MeetingWatcher {
     /// with `AudioFrontEnd`'s 2 s call watch and cached just under this
     /// interval — so this poll always gets a fresh answer and the other
     /// caller stops paying for a second one.
-    static let interval: TimeInterval = 1.5
+    static let interval: TimeInterval = 1.0
     static let calendarEvery: TimeInterval = 60
 
     var onVerdict: ((MeetingDetector.Verdict) -> Void)?
@@ -28,6 +28,10 @@ final class MeetingWatcher {
     var ignored: () -> Set<String> = { [] }
 
     private var timer: Timer?
+    /// Core Audio saying the microphone was just opened or let go: look
+    /// now, and again shortly after — a call's camera and its sound come up
+    /// a moment behind its microphone, and they are what shorten the wait.
+    private var micWatch: MicActivityWatch?
     private var detector = MeetingDetector()
     private var calendarNow = false
     private var calendarCheckedAt: Date?
@@ -44,11 +48,19 @@ final class MeetingWatcher {
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
+        micWatch = MicActivityWatch { [weak self] in
+            Task { @MainActor in
+                self?.poll()
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                self?.poll()
+            }
+        }
         poll()
     }
 
     func stop() {
         timer?.invalidate(); timer = nil
+        micWatch?.stop(); micWatch = nil
         detector = MeetingDetector()
     }
 

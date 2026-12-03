@@ -201,6 +201,12 @@ enum ReminderChannels {
         /// `time_critical: true` in the file: a pure FYI that cannot wait
         /// (docs/INBOX-QUIET.md decision 1). Only ever a real JSON true.
         var timeCritical = false
+        /// A finished helper's: Hermes's id for it and how it ended
+        /// (`completed`, `error`, `stalled`…), so the "Running now" record
+        /// closes on the right row with the right outcome (`HandoffBook`).
+        /// Empty from a plugin older than 2026-11-25.
+        var delegationID: String = ""
+        var status: String = ""
     }
 
     /// Say that the island dealt with a proactive message. Best effort:
@@ -330,7 +336,9 @@ enum ReminderChannels {
                                .trimmingCharacters(in: .whitespacesAndNewlines),
                            timeCritical: (obj["time_critical"] as? NSNumber).map {
                                CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue
-                           } ?? false)
+                           } ?? false,
+                           delegationID: obj["delegation_id"] as? String ?? "",
+                           status: obj["status"] as? String ?? "")
         }
     }
 }

@@ -142,6 +142,7 @@ struct ReplyBlockView: View {
             .font(style.proseFont(size).weight(weight))
             .foregroundStyle(style.ink)
             .lineSpacing(style.lineSpacing)
+            .textSelection(.enabled)
     }
 
     /// A paragraph in its own direction: right-aligned and right to left
@@ -230,6 +231,7 @@ struct ReplyBlockView: View {
         Text(style.inline(s))
             .font(style.proseFont(style.tableSize).weight(bold ? .semibold : .regular).monospacedDigit())
             .foregroundStyle(bold ? style.ink : style.ink.opacity(0.9))
+            .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
             .padding(.vertical, CGFloat(IslandChat.tableRowPad) / 2)

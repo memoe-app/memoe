@@ -37,11 +37,24 @@ def deliver_detached_completion(session_id="", text="", event=None, **_kw):
         # A cloud machine: nobody reads its inbox. The gateway's own row
         # reaches the next turn wherever that is.
         return None
+    evt = event if isinstance(event, dict) else {}
     try:
         # The session it was started from goes with it, so the app can put
         # the result in the conversation that asked for it (see write_inbox).
+        # Its id and how it ended go too, so the app closes the right
+        # "Running now" record as done or failed.
         _deliver.write_inbox(body, source="helper", kind="turn",
-                             session_id=str(session_id or "").strip())
+                             session_id=str(session_id or "").strip(),
+                             delegation_id=_word(evt.get("delegation_id")),
+                             status=_word(evt.get("status")))
     except OSError:
         return None
     return True
+
+
+def _word(value):
+    """A short identifier from the event, or "" for anything that is not one."""
+    if not isinstance(value, str):
+        return ""
+    v = value.strip()
+    return v if 0 < len(v) <= 80 and v.replace("_", "").replace("-", "").isalnum() else ""

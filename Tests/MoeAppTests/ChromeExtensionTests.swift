@@ -87,6 +87,7 @@ struct ChromeExtensionTests {
         var status = ChromeExtensionTests.measuredWaiting
         var facts = ChromeExtensionTests.facts()
         var heals = 0
+        var laneChanges = 0
         let lock = NSLock()
     }
 
@@ -106,7 +107,8 @@ struct ChromeExtensionTests {
             openInChrome: { r.opened.append($0); return true },
             revealInFinder: { r.revealed.append($0) },
             healHost: { r.lock.lock(); defer { r.lock.unlock() }; r.heals += 1; return .ok },
-            facts: { r.lock.lock(); defer { r.lock.unlock() }; return r.facts }))
+            facts: { r.lock.lock(); defer { r.lock.unlock() }; return r.facts },
+            laneChanged: { r.laneChanges += 1 }))
     }
 
     @Test func addToChromeWritesTheHostHealsItTurnsTheFlagOnAndOpensTheListing() async throws {
@@ -327,5 +329,83 @@ struct ChromeExtensionTests {
                                .init(dir: "Profile 2", name: "Kids", open: false, ids: [ChromeExtension.extensionID])]))
         let f = ChromeLaneFacts(host: Self.goodHost, seen: nil, profiles: scan, chromeRunning: true)
         #expect(f.installed && f.onlyInClosedProfiles)
+    }
+
+    // MARK: Several profiles, several browsers (2026-11-25)
+
+    /// The fork's status with two profiles in Chrome and one in Brave, as
+    /// configure-hermes.py passes it on (names only).
+    static let measuredProfiles = #"{"connected": true, "enabled": true, "error": null, "extension": {"extensionId": "nmdhnfjfpipnjbfbiligpbdnpfdkojjn", "version": "0.2.3"}, "host_installed": true, "hosts": {"chrome": true, "brave": true}, "source": "/x", "warnings": [], "active_profile": "chrome:Profile 1", "preferred_profile": "chrome:Profile 1", "profiles": [{"key": "chrome:Profile 1", "browser": "chrome", "browser_name": "Google Chrome", "profile": "Work", "version": "0.2.3"}, {"key": "chrome:Default", "browser": "chrome", "browser_name": "Google Chrome", "profile": "Personal"}, {"key": "brave", "browser": "brave", "browser_name": "Brave"}]}"#
+
+    @Test func severalConnectedProfilesAreCountedAndNamed() throws {
+        let m = ChromeExtensionModel(demo: try #require(ChromeLaneReport.parse(Self.measuredProfiles)))
+        #expect(m.state == .connected)
+        #expect(m.word == "Connected · 3 profiles")
+        #expect(m.profiles.map(\.label) == ["Work", "Personal", "Brave"])
+        #expect(m.report?.preferredProfile == "chrome:Profile 1")
+        let brave = ChromeLaneReport.Profile(key: "brave:Default", browser: "brave", browserName: "Brave", profile: "Me")
+        #expect(brave.label == "Brave · Me")
+        // A status from a Hermes before per-profile bridges: one connection, the plain word.
+        let old = ChromeExtensionModel(demo: try #require(ChromeLaneReport.parse(
+            #"{"connected": true, "enabled": true, "error": null, "host_installed": true, "source": "/x", "warnings": []}"#)))
+        #expect(old.profiles.isEmpty && old.word == "Connected")
+    }
+
+    @Test func pickingAProfileWritesItForHermes() async {
+        let r = Recorder()
+        r.status = Self.measuredProfiles
+        let m = Self.model(r)
+        await m.setPreferredProfile("brave")
+        #expect(r.calls == [["--set-chrome-profile", "brave"], ["--chrome-extension-status"]])
+        await m.setPreferredProfile("")
+        #expect(r.calls.dropFirst(2).first == ["--set-chrome-profile", ""])
+    }
+
+    /// The model's list of what is connected names this lane, so a change of
+    /// the switch or of "connected" rewrites it at once — and only a change.
+    @Test func theBrainsListIsRewrittenOnlyWhenTheLaneChanges() async {
+        let r = Recorder()
+        let m = Self.model(r)
+        await m.refresh()
+        #expect(r.laneChanges == 1, "the first read is a change from nothing")
+        await m.refresh()
+        #expect(r.laneChanges == 1, "the same state twice is not a change")
+        r.status = Self.measuredConnected
+        await m.refresh()
+        #expect(r.laneChanges == 2)
+        r.status = Self.measuredProfiles   // a second profile: still just "connected"
+        await m.refresh()
+        #expect(r.laneChanges == 2)
+        r.status = Self.measuredOff
+        await m.refresh()
+        #expect(r.laneChanges == 3)
+    }
+
+    @Test func aHostInBraveCountsAndIsHealedWhenChromeHasNone() throws {
+        let home = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let brave = try #require(ChromiumBrowser.all.first { $0.key == "brave" })
+        let url = ChromeHostManifest.url(for: brave, home: home)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(Self.measuredDevOnlyHost.utf8).write(to: url)
+        #expect(ChromeHostManifest.urls(home: home) == [url], "only browsers that have run here")
+        #expect(ChromeHostManifest.readAll([url]).present)
+        #expect(ChromeHostManifest.healAll([url]) == .healed(added: [ChromeExtension.storeID]))
+        #expect(ChromeHostManifest.read(url).missingIDs.isEmpty)
+        let none = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: none) }
+        #expect(ChromeHostManifest.urls(home: none) == [ChromeHostManifest.defaultURL(home: none)])
+        #expect(!FileManager.default.fileExists(atPath: ChromiumBrowser.chrome.root(home: none).path),
+                "asking never makes a browser's folder")
+        #expect(ChromiumBrowser.all.map(\.key) == ["chrome", "chrome-beta", "chrome-canary", "chromium", "brave", "edge"],
+                "the fork's MAC_BROWSER_DIRS keys")
+    }
+
+    @Test func aPerProfileBridgeFileIsEvidenceTheExtensionIsThere() throws {
+        let d = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: d) }
+        let json = #"{"extension_origin": "chrome-extension://nmdhnfjfpipnjbfbiligpbdnpfdkojjn/", "pid": \#(getpid()), "started_at": 1}"#
+        try Data(json.utf8).write(to: d.appendingPathComponent("bridge-\(getpid()).json"))
+        #expect(ChromeSeen.read(d)?.extensionID == ChromeExtension.storeID)
     }
 }

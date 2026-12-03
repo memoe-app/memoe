@@ -1,5 +1,6 @@
 import Foundation
 import FluidAudio
+import MoeMeeting
 
 /// The speech and voice models, and how they get onto a stranger's Mac.
 ///
@@ -71,7 +72,9 @@ enum Models {
     /// mirrors them one for one under `Contents/Resources/Models/<root>/`.
     ///
     ///   parakeet-eou-streaming    the streaming recogniser (eager, 214 MB)
-    ///   parakeet-tdt-0.6b-v3      the accurate transcriber (eager, 461 MB)
+    ///   parakeet-ultra            the accurate transcriber (eager, 603 MB) —
+    ///                             Parakeet Ultra, a post-training of TDT
+    ///                             0.6B v3 (`AccurateModel`)
     ///   parakeet-ctc-110m-coreml  vocabulary boost (lazy, 98 MB)
     ///   speaker-diarization       who said what, in meetings (lazy, 13 MB)
     ///   silero-vad                when anyone is speaking (eager, 1 MB) —
@@ -85,7 +88,7 @@ enum Models {
     ///                             even when the voice itself is bundled
     static let bundled: [(name: String, root: Root)] = [
         ("parakeet-eou-streaming", .appSupport),
-        ("parakeet-tdt-0.6b-v3", .appSupport),
+        ("parakeet-ultra", .appSupport),
         ("parakeet-ctc-110m-coreml", .appSupport),
         ("speaker-diarization", .appSupport),
         // One megabyte, and the whole wake word depends on it. Left
@@ -99,6 +102,17 @@ enum Models {
         ("campplus", .appSupport),
         ("kokoro-82m-coreml", .cache),
         ("kokoro", .cache),
+    ]
+
+    /// Models an earlier release carried and this one does not. No build
+    /// links them; they are listed so a link an earlier build left — which
+    /// dangles the moment Sparkle replaces that app — is cleared, the same
+    /// way a slim build clears one (below). A dangling link reports itself
+    /// as the model's folder, so `AccurateModel`'s fallback to v3 could
+    /// neither load it nor download into it. A real directory, a download
+    /// from before bundling, is somebody's model and is never touched.
+    static let retired: [(name: String, root: Root)] = [
+        ("parakeet-tdt-0.6b-v3", .appSupport),
     ]
 
     /// `Contents/Resources/Models`, when this build carries them.
@@ -122,7 +136,7 @@ enum Models {
         var failed: [String] = []
         var cleared: [String] = []
 
-        for (name, root) in bundled {
+        for (name, root) in bundled + retired {
             let src = models.appendingPathComponent(name, isDirectory: true)
             let rootURL = root.url(under: base)
             guard fm.fileExists(atPath: src.path) else {
@@ -218,14 +232,26 @@ enum Models {
             let r = StreamingEouAsrManager(chunkSize: .ms160, eouDebounceMs: 900)
             try await r.loadModels()
         }
-        await step("accurate transcriber (parakeet-tdt-0.6b-v3)") {
-            _ = try await AsrModels.downloadAndLoad(version: .v3)
+        // The preferred build only, by name: `ParakeetBackend` falls back to
+        // v3 when Ultra will not load, and this check must not — a bundle
+        // missing Ultra has to fail here, not pass on the fallback.
+        await step("accurate transcriber (parakeet-ultra)") {
+            _ = try await AsrModels.downloadAndLoad(version: AccurateModel.preferred)
         }
         if !skippingOnDemand {
             await step("vocabulary boost (parakeet-ctc-110m)") {
                 _ = try await CtcModels.downloadAndLoad()
             }
             await step("speaker diarization") {
+                // A link here points into an app — on a developer's Mac, the
+                // Memoe someone is using. With no revision marker FluidAudio
+                // would download *through* it into that signed bundle, so the
+                // link goes (the next launch relinks) and a real folder is
+                // fetched in its place; a real folder is vouched for. Never
+                // with the network off (`verifyOffline`): that is a check,
+                // and a check must not change what it checks.
+                let root = Models.Root.appSupport.url
+                FileHandle.standardError.write(Data("  diarizer revision: \(DiarizerRevision.prepare(root: root, unlinkLinks: !ModelHub.offlineMode))\n".utf8))
                 _ = try await DiarizerModels.downloadIfNeeded()
             }
         }

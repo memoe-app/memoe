@@ -216,3 +216,71 @@ public enum MeetingOwner {
         return "\(cap) is taking notes for this meeting. The recording stays on \(userName == nil ? "my" : "their") Mac."
     }
 }
+
+// MARK: - A meeting nobody is in any more
+
+/// A recording that has gone quiet: ask, and in the end stop.
+///
+/// A call that ends is noticed by the call app letting go of the microphone
+/// (`MeetingDetector`). A meeting in a room has no such moment, and neither
+/// has one where the call app stays open: the recording runs until somebody
+/// remembers it, at 230 MB an hour, and every surveyed product names
+/// "recordings that run on" among what people complain of. Wispr Flow asks
+/// "Meeting still going?" after ten minutes without speech; Granola stops
+/// after fifteen.
+///
+/// Judged on the transcript, not on the level: a room with a fan in it is
+/// never silent, and a room where nothing has been *said* for ten minutes
+/// is what this is about. Times are meeting seconds.
+public struct QuietMeeting: Equatable, Sendable {
+    public enum Action: Equatable, Sendable { case none, ask, stop }
+
+    /// Nothing said for this long: ask.
+    public var askAfter: Double
+    /// Asked and not answered, and still nothing said this long after the
+    /// last words: stop, if the person lets Moe end recordings by itself.
+    public var stopAfter: Double
+    /// "Keep going" is believed for this long before asking again.
+    public var askAgainAfter: Double
+
+    /// The last moment that counts as not quiet: the last line, the end
+    /// of a pause, or the person saying "keep going".
+    private var floor: Double = 0
+    private var asked = false
+    private var stopped = false
+
+    public init(askAfter: Double = 10 * 60, stopAfter: Double = 30 * 60, askAgainAfter: Double = 30 * 60) {
+        self.askAfter = askAfter
+        self.stopAfter = stopAfter
+        self.askAgainAfter = askAgainAfter
+    }
+
+    /// `lastSpoken` is the end of the newest transcript line. Off the
+    /// record, quiet is the point, so the clock starts again when it ends.
+    public mutating func observe(lastSpoken: Double?, at now: Double, paused: Bool, mayStop: Bool) -> Action {
+        if paused { floor = now; asked = false; return .none }
+        let since = Swift.max(lastSpoken ?? 0, floor)
+        if since > floor { floor = since; asked = false }
+        let quiet = now - floor
+        if !asked {
+            guard quiet >= askAfter else { return .none }
+            asked = true
+            return .ask
+        }
+        guard mayStop, !stopped, quiet >= stopAfter else { return .none }
+        stopped = true
+        return .stop
+    }
+
+    /// The person answered "Keep going".
+    public mutating func keepGoing(at now: Double) {
+        // Quiet again for `askAgainAfter` before the next ask, and never a
+        // stop without a new ask first.
+        floor = now + Swift.max(0, askAgainAfter - askAfter)
+        asked = false
+    }
+
+    public static func askText(minutes: Int) -> String {
+        "Nothing has been said for \(minutes) minutes — stop recording and write the notes?"
+    }
+}

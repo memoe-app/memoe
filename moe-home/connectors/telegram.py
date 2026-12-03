@@ -506,6 +506,21 @@ WITHDRAWN_TEXT = ("not sent — the confirmation expired or was withdrawn before
 CARD_DEADLINE_MARGIN = 15
 
 
+def ask_key_fds():
+    """The ask-key pipe Moe's away gate handed this process, to hand on to
+    confirm.sh (`pass_fds=`). subprocess closes every other fd by default, and
+    without it confirm-away.py has no key and refuses the send. () on a Mac,
+    where there is no such pipe."""
+    raw = os.environ.get("MOE_ASK_KEY_FD", "")
+    if not raw.isdigit() or int(raw) <= 2:
+        return ()
+    try:
+        os.fstat(int(raw))
+    except OSError:
+        return ()
+    return (int(raw),)
+
+
 def card_env(timeout):
     """The environment for confirm.sh, with the card's deadline under THIS
     call's own timeout. The plugin hands down a deadline from its timeout
@@ -571,7 +586,8 @@ def confirm(to_line, text, provenance=""):
     try:
         r = subprocess.run([script, "Telegram", to_line, text],
                            capture_output=True, text=True, timeout=CONFIRM_TIMEOUT,
-                           env=_with_provenance(provenance, card_env(CONFIRM_TIMEOUT)))
+                           env=_with_provenance(provenance, card_env(CONFIRM_TIMEOUT)),
+                           pass_fds=ask_key_fds())
     except subprocess.TimeoutExpired:
         # Nobody answered in time: an expiry, not a cancel.
         return False, None

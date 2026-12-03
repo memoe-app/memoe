@@ -41,7 +41,7 @@ struct VoiceSettingsTests {
         case .panelOpens: m.panelOpens.wrappedValue = .always
         case .panelStays: m.panelStays.wrappedValue = 30
         case .typedOpensChat: m.typedOpensChat.wrappedValue = true
-        case .hoverOpens: m.hoverOpens.wrappedValue = false
+        case .pointing: m.pointing.wrappedValue = .nothing
         case .premium: m.premium.wrappedValue = false
         case .voice, .language, .replyLength: break
         }
@@ -87,7 +87,7 @@ struct VoiceSettingsTests {
             .speakSpoken: "model.speakSpoken", .speakTyped: "model.speakTyped",
             .typedReadAsText: "model.typedReadAsText", .panelOpens: "model.panelOpens",
             .panelStays: "model.panelStays", .typedOpensChat: "model.typedOpensChat",
-            .hoverOpens: "model.hoverOpens", .premium: "model.premium",
+            .pointing: "model.pointing", .premium: "model.premium",
         ]
         for control in VoiceSettingsModel.Control.allCases {
             let needle = try #require(binding[control], "\(control) has no binding named here")

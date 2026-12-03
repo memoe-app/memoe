@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import MoeBrain
 import MoeChat
 
 /// Every state a conversation can be in, posed once and photographed on all
@@ -29,6 +30,14 @@ enum ChatPoses {
                  state: thinking(step: nil)),
             Pose(name: "working", note: "a step under way: the live line says what at, with the clock and Stop",
                  state: thinking(step: "Opening OpenTable")),
+            Pose(name: "no-progress", note: "nothing real back for 1:40: the working line turns amber, with Stop and Try again",
+                 state: {
+                     var s = thinking(step: nil)
+                     s.noProgressFor = 100
+                     return s
+                 }()),
+            Pose(name: "handed-off", note: "a job handed to a helper: live under the reply that handed it off, then done",
+                 state: handedOff()),
             Pose(name: "streaming", note: "the answer arriving",
                  state: {
                      var s = thinking(step: nil)
@@ -98,6 +107,29 @@ enum ChatPoses {
         s.turns = [Turn(role: .you, text: "What's on tomorrow?"),
                    Turn(role: .moe, text: "Standup at 9:30 and the dentist at 11:15."),
                    Turn(role: .you, text: "book me a table for two somewhere near the office on Friday at seven")]
+        return s
+    }
+
+    /// Two jobs handed off: one still running with its step, one done.
+    static func handedOff(now: Date = Date()) -> Conductor.SnapshotState {
+        var s = Conductor.SnapshotState()
+        let asked = Turn(role: .you, text: "research which AI assistants can join a Zoom call for me, in the background")
+        let reply = Turn(role: .moe, text: "On it — that's running in the background now, and I'll tell you what it finds.")
+        let asked2 = Turn(role: .you, text: "and pull last month's invoices into one sheet")
+        let reply2 = Turn(role: .moe, text: "Handed that off too.")
+        s.turns = [asked, reply, asked2, reply2]
+        var running = Handoff(id: "call_1", delegationID: "deleg_1",
+                              label: "Research which AI assistants can join a Zoom call",
+                              thread: "t", session: "s", replyTurn: reply.id.uuidString,
+                              startedAt: now.addingTimeInterval(-252), state: .running)
+        running.step = "web_search(Zoom AI Companion attend on your behalf)"
+        running.lastUpdate = now.addingTimeInterval(-8)
+        var done = Handoff(id: "call_2", delegationID: "deleg_2",
+                           label: "Pull last month's invoices into one sheet",
+                           thread: "t", session: "s", replyTurn: reply2.id.uuidString,
+                           startedAt: now.addingTimeInterval(-180), state: .done)
+        done.endedAt = now.addingTimeInterval(-30)
+        s.handoffs = [running, done]
         return s
     }
 

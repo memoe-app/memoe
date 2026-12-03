@@ -59,7 +59,16 @@ let package = Package(
     dependencies: [
         // Parakeet ASR + PocketTTS/Kokoro TTS + Silero VAD, all CoreML on the
         // Neural Engine. Apache-2.0, no other SPM dependencies, no Python.
-        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.9.1"),
+        //
+        // Pinned exactly, at 0.17.4: the first releases with Parakeet Ultra
+        // (`AccurateModel`) are 0.17.3+, and 0.18.x changes models that are
+        // already on people's Macs — CAM++ v2 (0.18.2) would put a new
+        // embedding space under every enrolled owner voice, whose stored
+        // centroid is the same 192 dimensions and so passes the only check
+        // there is, and Kokoro's prosody model was renamed (0.17.7), which
+        // re-downloads the default voice and fails offline. Moving past this
+        // is a deliberate commit that handles both.
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.17.4"),
         // Whisper for the languages Parakeet v3 lacks (Arabic, Hebrew, Hindi,
         // CJK…) and for long-form audio. MIT, CoreML, no other SPM
         // dependencies, so it coexists with FluidAudio. PRODUCT.md §4.1.
@@ -77,8 +86,10 @@ let package = Package(
         // Moe.app under Moe's signature. Linked from the executable target
         // on purpose — a library re-exporting it hits missing training
         // symbols (upstream issue #27).
-        .package(url: "https://github.com/microsoft/onnxruntime-swift-package-manager",
-                 exact: "1.24.2"),
+        // Vendored since 2026-11-25: Microsoft removed the package's repository
+        // and its download host (Vendor/onnxruntime/Package.swift says why and
+        // how; scripts/test-vendor-ort.sh checks the binary's hash).
+        .package(path: "Vendor/onnxruntime"),
     ],
     targets: [
         .executableTarget(
@@ -87,7 +98,7 @@ let package = Package(
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "WhisperKit", package: "argmax-oss-swift"),
                 .product(name: "Sparkle", package: "Sparkle"),
-                .product(name: "onnxruntime", package: "onnxruntime-swift-package-manager"),
+                .product(name: "onnxruntime", package: "onnxruntime"),
                 "MoeComponents",
                 "MoeDictation",
                 "MoeScreen",

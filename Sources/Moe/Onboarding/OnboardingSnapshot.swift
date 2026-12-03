@@ -42,6 +42,7 @@ enum OnboardingSnapshot {
         var config = Config()
         config.hermesKey = "onboarding-snapshot"
         config.dictationContactsNames = false
+        config.contactsNamesForSpeech = false
         config.wakeWordEnabled = false
         let conductor = Conductor(config: config)
 
@@ -85,6 +86,7 @@ enum OnboardingSnapshot {
         var config = Config()
         config.hermesKey = "onboarding-rehearsal"
         config.dictationContactsNames = false
+        config.contactsNamesForSpeech = false
         config.wakeWordEnabled = false
         let conductor = Conductor(config: config)
 
@@ -145,6 +147,10 @@ enum OnboardingSnapshot {
                  pose: pose(.brain) { $0.signedIn = true }),
             Shot(name: "03-brain-signed-in-chatgpt", note: "signed in with ChatGPT: the same tick, the same Next",
                  pose: pose(.brain) { $0.signedIn = true; $0.signedInAccount = BrainPath.chatgpt.accountName }),
+            Shot(name: "03-brain-signing-in-ready", note: "ChatGPT signed in: Getting Moe ready while the brain switches and starts",
+                 pose: pose(.brain) { $0.readying = true }),
+            Shot(name: "03-brain-signing-in-not-ready", note: "the brain did not come up on the sign-in: said, with Try again",
+                 pose: pose(.brain) { $0.readying = true; $0.readyingProblem = Onboarding.SignIn.timedOut }),
             Shot(name: "03-brain-sign-in-tool-failed", note: "the sign-in tool's download failed: said, with Try again",
                  pose: pose(.brain) { $0.claudeReady = false; $0.signInToolFailed = true }),
             Shot(name: "03-brain-handoff-key", note: "Use a key pressed: Settings › Brain is open, the welcome waits",

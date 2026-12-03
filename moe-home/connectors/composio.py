@@ -15,6 +15,8 @@ can actually reach, which is the mistake this whole surface exists to undo.
   composio.py list [--json]        one row per service, connected first
   composio.py search <query>       the catalogue, for services not yet added
   composio.py status <slug>        ok: / needs-setup: / unavailable:, exit 0/1/3
+                                   (ok needs the brain to have the server too)
+  composio.py brain                does Moe's brain have the Composio server?
   composio.py connect <slug>       prints a URL for the person to open
   composio.py fields <slug>        what to paste for a service Composio holds
                                    no sign-in for: its own field names, as JSON
@@ -1433,6 +1435,66 @@ def cmd_tools(argv):
     return 0
 
 
+#: What configure-hermes.py wrote about its last run (its TODO_STATE_FILE).
+TODO_STATE_FILE = "moe-configure-todo.json"
+BRAIN_OFF_WHY = ("Moe's brain is not connected to Composio yet, so it cannot use this. "
+                 "Press Connect to try again, or quit Memoe and open it again.")
+
+
+def brain_reach():
+    """("ok" | "off" | "unknown", why) — does the BRAIN have the Composio server?
+
+    A row reads Composio's account record, and that record is the person's
+    sign-in, not Moe's reach: configure-hermes.py drops the server from
+    config.yaml when the session cannot be made (apply_composio), and the
+    Google row stayed green while every Gmail question was answered "isn't
+    connected". So "connected" needs both, and this is the second half.
+
+    It reads config.yaml itself — the artefact the gateway reconciles from —
+    never configure's state file alone, which can be missing; the state file
+    only supplies the reason. A config.yaml that cannot be parsed is
+    "unknown", never "ok"."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import hermeslib
+    except ImportError:
+        return "unknown", "Moe could not read its own setup just now."
+    cfg = hermeslib.load_yaml_file(os.path.join(hermes_home(), "config.yaml"))
+    if not isinstance(cfg, dict):
+        return "unknown", "Moe could not read its own setup just now."
+    servers = cfg.get("mcp_servers")
+    entry = servers.get("composio") if isinstance(servers, dict) else None
+    if isinstance(entry, dict) and entry.get("enabled", True) not in (False, "false", "no", 0):
+        return "ok", ""
+    why = ""
+    try:
+        with open(os.path.join(hermes_home(), TODO_STATE_FILE), encoding="utf-8") as fh:
+            state = json.load(fh)
+        why = str(((state or {}).get("composio") or {}).get("why") or "")
+    except (OSError, ValueError, AttributeError):
+        pass
+    return "off", why
+
+
+def cmd_brain(argv):
+    """`brain`: ok: / needs-setup: <why>, exit 0/1/3 — the brain's half of "connected".
+    No key on this Mac is 3: there is no Composio to be off."""
+    if not api_key():
+        print("unavailable: no Composio key on this Mac")
+        return 3
+    verdict, why = brain_reach()
+    if verdict == "ok":
+        print("ok: Moe's brain has Composio")
+        return 0
+    if verdict == "unknown":
+        print("unavailable: " + why)
+        return 3
+    print("needs-setup: " + (why or BRAIN_OFF_WHY))
+    return 1
+
+
 def cmd_status(argv):
     if not argv:
         print("unavailable: status needs a service")
@@ -1447,6 +1509,15 @@ def cmd_status(argv):
     accts = connected_accounts().get(slug) or []
     live = live_accounts(accts)
     if live:
+        # Signed in at Composio is half of it. Green also needs the brain to
+        # have the server, or the row says Connected while Moe says it isn't.
+        verdict, _why = brain_reach()
+        if verdict == "unknown":
+            print("unavailable: Moe could not read its own setup just now")
+            return 3
+        if verdict == "off":
+            print("needs-setup: signed in, but Moe can't use it yet — press Connect to try again")
+            return 1
         who = ", ".join(a["who"] for a in live if a["who"])
         if len(live) > 1:
             print("ok: connected (%d accounts%s)" % (len(live), ": " + who if who else ""))
@@ -3233,7 +3304,7 @@ def main(argv):
         "fields": cmd_fields, "tools": cmd_tools,
         "remove": cmd_disconnect, "manifest": cmd_manifest,
         "session-url": cmd_session_url, "sweep": cmd_sweep,
-        "sync-session": cmd_sync_session,
+        "sync-session": cmd_sync_session, "brain": cmd_brain,
     }
     fn = table.get(verb)
     if not fn:

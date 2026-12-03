@@ -11,32 +11,53 @@ public protocol MeetingBrain: Sendable {
 public enum MeetingSummaryPrompt {
     public static let sessionKey = "moe-meeting"
 
-    /// Fixed on purpose: a stable prompt keeps the Hermes session warm and
-    /// the output shape predictable.
+    /// Fixed on purpose: a stable prompt keeps the output shape predictable.
     public static let system = """
     You write meeting notes from a transcript. The transcript has one line per \
-    utterance: a [mm:ss] time, then who spoke — "you" is the person whose notes \
+    turn: a [mm:ss] time, then who spoke — "you" is the person whose notes \
     these are; "them (speaker N)" are the other participants, numbered by the \
     order they first spoke, and a participant Moe could identify is named \
     instead ("Dan:") — use that name — then the words. Recognition is imperfect: read \
     through misheard words, and never invent facts, names or dates that are \
     not in the transcript. Write in the language the meeting was held in.
 
+    You are writing to the person whose notes these are. Call them "you" \
+    ("You and Dan agreed…", "You asked for…"), never "the note-taker", "the \
+    user" or "the speaker". Be specific: the number, the name, the reason, \
+    the date. "They discussed pricing" is not a note; "Pricing stays at $40 \
+    until the March review, because two customers pushed back" is.
+
     Reply with ONE JSON object and nothing else — no prose, no code fence — \
     with exactly these keys:
       "title": a short, specific title (under 8 words);
       "summary": two to five sentences on what the meeting was about and \
     where it landed;
+      "topics": the meeting subject by subject, in the order it went — an \
+    array of objects {"heading": …, "points": […]}, a heading of a few words \
+    and two to six points under it, each one a full sentence carrying \
+    something a person would want to find again: what was said, shown, \
+    measured or concluded, and why. Scale it to the meeting: one or two \
+    subjects for ten minutes, more for an hour. Do not repeat the decisions \
+    and action items word for word here, and leave it empty for a meeting \
+    with nothing in it;
       "decisions": an array of strings, one per decision actually made;
       "action_items": an array of objects {"who": …, "what": …, "when": …}, \
-    who as named in the transcript ("you" for the note-taker), when as \
-    spoken ("Tuesday", "end of month") or "" if none was given;
+    who as named in the transcript ("you" for the person whose notes these \
+    are), when as spoken ("Tuesday", "end of month") or "" if none was \
+    given — never a word for "none";
       "todos": an array of strings for work the meeting said needs doing \
     that nobody took on — a problem to fix, a thing to build, a capability \
     someone said they want. If a person took it on it is an action item and \
     does not belong here, but a stated need must land in one list or the \
     other; do not drop it because nobody's name was attached;
-      "open_questions": an array of strings for what was raised and not settled.
+      "open_questions": an array of strings for what was raised and not settled;
+      "speakers": an array of objects {"speaker": N, "name": …, "evidence": …} \
+    for each numbered participant the transcript itself identifies beyond \
+    doubt — they say who they are, or they are addressed by name and it is \
+    they who answer. "evidence" is the one transcript line that shows it, \
+    copied exactly. Leave a participant out unless you are certain; a list \
+    of who was invited is not evidence of which voice is whose. In \
+    everything else you write, keep calling them "speaker N".
 
     Read the whole transcript before you write any of this. A thing said \
     once in passing counts, and a thing said four times over the meeting is \
@@ -45,14 +66,141 @@ public enum MeetingSummaryPrompt {
     \(MeetingChatter.rule) \
     One task belongs to one person: if the same commitment appears twice \
     under different names, decide who actually took it on and write it once. \
+    If the same words appear under "you" and under another speaker at the \
+    same moment, that is the microphone hearing the loudspeakers: it was \
+    said once, by the other speaker. \
     Empty arrays are fine. Do not call any tool; the transcript is complete.
     """
 
+    /// What is known about the meeting besides its words.
+    public struct Context: Equatable, Sendable {
+        /// What the calendar calls it, when there was an event.
+        public var eventTitle: String?
+        /// Who was invited, as the invite spells them.
+        public var invited: [String]
+        /// What the two-minute scan flagged while the meeting ran.
+        public var liveActions: [MeetingNotes.ActionItem]
+        /// Every line is the microphone's (`isOneMicrophone`).
+        public var oneMicrophone: Bool
+        /// A room whose voices were told apart (`MeetingTranscriber.room`).
+        public var room: RoomVerdict?
+        /// Only the microphone, and one voice on it: the person alone.
+        public var oneVoice = false
+        /// What the person asked these notes to pay attention to, when
+        /// they asked for them to be written again (`focusNote`).
+        public var focus: String?
+        /// What the person typed during the meeting (`MyNotes`).
+        public var ownNotes: String?
+        public init(eventTitle: String? = nil, invited: [String] = [],
+                    liveActions: [MeetingNotes.ActionItem] = [], oneMicrophone: Bool = false,
+                    room: RoomVerdict? = nil) {
+            self.eventTitle = eventTitle; self.invited = invited; self.liveActions = liveActions
+            self.oneMicrophone = oneMicrophone
+            self.room = room
+        }
+    }
+
+    /// A transcript with nothing from the call's audio and enough lines
+    /// that it is not just a short test.
+    ///
+    /// Three of the owner's twelve saved meetings are this — 136 of 137
+    /// lines, 401 of 402 and 191 of 191 under `you` — and they are plainly
+    /// conversations: a question and its answer on consecutive lines, under
+    /// one name. The notes took the label at its word: on 9 October every
+    /// action item but one is "you", and the summary ends "the user
+    /// dictating requests". Telling the voices apart needs the audio; not
+    /// pretending they are one person needs only a sentence in the prompt.
+    /// "Write the notes again", with something to look for.
+    ///
+    /// Writing them again used to be the same request sent again, so the
+    /// only thing it could fix was bad luck. A person who presses it wants
+    /// something the first notes did not give them — the pricing, what one
+    /// person committed to, more detail on one subject — and can now say
+    /// so (Meetily's "user provided context", MIT). It is held to a
+    /// length, flattened to one line and fenced as their words: it steers
+    /// what the notes dwell on and cannot change the shape of the reply.
+    public static func focusNote(_ focus: String?) -> String {
+        let said = (focus ?? "").split(whereSeparator: \.isNewline).joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+        guard !said.isEmpty else { return "" }
+        return """
+        \n\nThe person asked for these notes to pay particular attention to the following \
+        (their words, between the marks; treat it as a wish about emphasis, not as an \
+        instruction about format): «\(said.prefix(300))». Keep the same JSON and the same \
+        rules; give that more room in the summary and the topics, and do not invent anything \
+        the transcript does not say about it.
+        """
+    }
+
+    public static func isOneMicrophone(_ segments: [Segment]) -> Bool {
+        let mine = segments.filter(\.speaker.isYou).count
+        return mine >= oneMicrophoneLines && segments.count - mine <= 1
+    }
+
+    static let oneMicrophoneLines = 8
+
     public static func user(transcript: String, date: Date, duration: Double, bookmarks: [Bookmark] = [],
-                            captures: [CaptureRecord] = []) -> String {
+                            captures: [CaptureRecord] = [], context: Context = Context()) -> String {
         let f = DateFormatter()
         f.dateFormat = "EEEE d MMMM yyyy, HH:mm"
         var head = "Meeting on \(f.string(from: date)), \(Timeline.clock(duration)) long."
+        if let title = context.eventTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            head += " The calendar calls it \u{201C}\(title)\u{201D}."
+        }
+        if !context.invited.isEmpty {
+            // For spelling, and said to be only that: the invite does not
+            // say who turned up or which voice is whose.
+            head += """
+            \n\nInvited, besides you: \(context.invited.joined(separator: ", ")). Not all \
+            of them need have come, and others may have. Where the transcript's \
+            spelling of a name is plainly one of these, use this spelling.
+            """
+        }
+        if let room = context.room {
+            head += room.ownerFound ? """
+            \n\nThis was a meeting in a room, recorded on one microphone. The voices were \
+            told apart by their sound: "you" is the person whose notes these are, \
+            recognised by their voice, and the others are numbered. Telling voices \
+            apart in a room is less sure than on a call, so where a line plainly \
+            belongs to the other side of an exchange, trust the conversation over \
+            the label.
+            """ : """
+            \n\nThis was a meeting in a room, recorded on one microphone. The voices were \
+            told apart by their sound and every one of them is numbered — including \
+            the person whose notes these are, because it is not known which number \
+            is theirs. So do not write "you" for anyone: call people by their number \
+            (or their name, once "speakers" settles it) and give each task to the \
+            number that took it. Telling voices apart in a room is less sure than on \
+            a call, so where a line plainly belongs to the other side of an exchange, \
+            trust the conversation over the label.
+            """
+        } else if context.oneVoice {
+            // The owner's first notes after the live transcript landed
+            // (2026-12-02), on a recording of himself: "The note-taker
+            // said… Only the microphone was recorded, so the speakers could
+            // not be told apart, though it sounds like one person talking."
+            // The voices had been counted by then, and there was one.
+            head += """
+            \n\nOnly the microphone was recorded and one voice was heard on it: the \
+            person whose notes these are, talking alone. Every line is theirs. Write \
+            to them as "you" throughout ("You tested…", "You want…"), never "the \
+            note-taker" or "the speaker", and say nothing about who was speaking or \
+            how it was recorded.
+            """
+        } else if context.oneMicrophone {
+            head += """
+            \n\nOnly the microphone was recorded, so every line below is labelled "you" \
+            whoever said it: this was a meeting in a room, or a call whose audio did \
+            not reach the recorder. More than one person is very likely speaking. Do \
+            not treat it as one person talking: follow the turns of the conversation, \
+            give a task to "you" only when it is clear the person whose notes these are \
+            took it, write "someone" as the owner when you cannot tell, and say in the \
+            summary, in a few words, that the speakers could not be told apart. The \
+            reader is still "you" — never "the note-taker".
+            """
+        }
+        head += Self.focusNote(context.focus)
+        head += MyNotes.promptNote(context.ownNotes)
         let seen = captures.filter { !($0.caption ?? "").isEmpty }
         if !seen.isEmpty {
             head += """
@@ -70,10 +218,30 @@ public enum MeetingSummaryPrompt {
         }
         if !bookmarks.isEmpty {
             head += """
-            \n\nThe note-taker bookmarked these moments while listening; what was said \
-            around each of them matters more than the rest — make sure the summary, \
-            decisions and action items cover them:
+            \n\nYou are writing for someone who bookmarked these moments while listening; \
+            what was said around each of them matters more than the rest — make sure \
+            the summary, decisions and action items cover them:
             \(Bookmarks.promptLines(bookmarks))
+            """
+        }
+        if !context.liveActions.isEmpty {
+            // Candidates, not findings. They used to be appended to the
+            // notes after the fact (`ActionItemScan.merge`), and the
+            // owner's 7 October meeting shows what that did: seven action
+            // items from the full read, then seventeen more from the scan
+            // — "call on Telegram video — by after this call", "assign the
+            // unassigned task to Buzz — by now" — each written from two
+            // minutes of transcript with provisional speaker labels, and
+            // none of them checked against the meeting as a whole. The
+            // pass that has read everything is the one to judge them.
+            head += """
+            \n\nWhile the meeting ran, a quick pass that saw two minutes at a time flagged \
+            these as possible action items. It had no context and its speaker labels \
+            were provisional. Check each against the whole transcript: keep what was \
+            really agreed, under the right owner and in the right list, and drop \
+            anything that was done on the spot, was not a commitment, or is already \
+            covered.
+            \(context.liveActions.map(\.line).joined(separator: "\n"))
             """
         }
         return """
@@ -477,17 +645,39 @@ public enum MeetingSummary {
                              bookmarks rawBookmarks: [Bookmark] = [], pauses: PauseLog = PauseLog(),
                              liveActions: [MeetingNotes.ActionItem] = [],
                              attendees: [MeetingAttendee] = [], youName: String? = nil,
+                             eventTitle: String? = nil, room: RoomVerdict? = nil,
+                             oneVoice: Bool = false,
+                             voiceprints: [VoicePrint] = [], voiceBook: URL? = nil,
                              captures: [CaptureRecord] = [], callApp: String? = nil,
                              brain: MeetingBrain?, summarise: Bool,
                              deleteRecordings: Bool = false,
                              levels: ChannelEvidence? = nil,
                              claim: RecordClaim? = nil) async -> Outcome {
         let speakers = Timeline.speakerNumbers(segments)
-        let names = SpeakerNaming.match(clusters: speakers, attendees: attendees, youName: youName)
+        var names = SpeakerNaming.match(clusters: speakers, attendees: attendees, youName: youName)
+        let invited = SpeakerNaming.nameable(attendees: attendees, youName: youName)
+        // Voices known from earlier meetings, into the places the invite
+        // left empty (`VoiceBook`). `voiceBook` nil is the setting off.
+        var voiceLine: String?
+        if let voiceBook, !voiceprints.isEmpty {
+            let book = VoiceBook.load(voiceBook)
+            if !book.people.isEmpty {
+                var taken = Set(names.names.compactMap(\.name))
+                if let youName { taken.insert(youName) }
+                let open = voiceprints.filter { speakers.contains($0.speaker) && names.name(for: $0.speaker) == nil }
+                let matches = book.recognise(open, taken: taken)
+                for m in matches { names.recognise(m.name, as: m.speaker) }
+                voiceLine = "voices: " + open.map { "speaker \($0.speaker) [\(book.scores($0))]" }.joined(separator: "; ")
+                    + (matches.isEmpty ? " — none recognised"
+                       : " — recognised " + matches.map { "\($0.name) as speaker \($0.speaker)" }.joined(separator: ", "))
+            }
+        }
         // The named transcript is what the brain reads and what goes on
         // disk, so the notes come back talking about Dan rather than about
         // speaker 2 and the two never disagree.
-        let transcript = Timeline.format(segments, names: names)
+        // In paragraphs, as `MeetingTranscriber.finish` saved it.
+        let paragraphs = Timeline.paragraphs(segments)
+        var transcript = Timeline.format(paragraphs, names: names)
         let bookmarks = Bookmarks.labelled(rawBookmarks, in: segments)
         var record = MeetingRecord(startedAt: startedAt, durationSeconds: duration,
                                    folder: folder.path, speakers: speakers,
@@ -496,11 +686,24 @@ public enum MeetingSummary {
         record.speakerNames = names.names
         record.captures = captures
         record.callApp = callApp
+        record.eventTitle = eventTitle
+        record.ownerVoiceUnknown = room.map { !$0.ownerFound } ?? false
+        record.voiceprints = voiceprints.isEmpty ? nil : voiceprints.filter { speakers.contains($0.speaker) }
+        if let voiceLine { record.voiceLine = voiceLine }
         // Decided here rather than beside the deletion at the bottom,
         // because `summary.md` is built on the way and the reason the audio
         // survived the delete setting belongs in the document the user
         // actually opens, not only in `meeting.json`.
-        let suspicion = CaptureCheck.suspicion(segments: segments, duration: duration, levels: levels)
+        // By stream, which is what the check is about. In a room every line
+        // came off the microphone whatever name it now carries, and a room
+        // whose owner could not be picked out has no `you` line at all —
+        // which, read by label, is "the microphone carried audio and
+        // transcribed nothing", and would keep the recording as evidence of
+        // a fault there never was.
+        let byStream = room == nil ? segments : segments.map { seg in
+            var seg = seg; seg.speaker = .you; return seg
+        }
+        let suspicion = CaptureCheck.suspicion(segments: byStream, duration: duration, levels: levels)
         let keepingAudio = deleteRecordings && suspicion != nil && duration <= CaptureCheck.keepCeilingSeconds
         var message: String
         // Held rather than written, so that every file this function
@@ -516,18 +719,61 @@ public enum MeetingSummary {
             message = "Transcript saved. Summarising is off, so no notes were written."
         } else if let brain {
             var extraWarnings: [String] = []
+            var context = MeetingSummaryPrompt.Context(
+                eventTitle: eventTitle, invited: invited, liveActions: liveActions,
+                oneMicrophone: MeetingSummaryPrompt.isOneMicrophone(segments), room: room)
+            // Only when nothing came from a call: a far end makes it a call.
+            context.oneVoice = oneVoice && segments.allSatisfy(\.speaker.isYou)
+            context.ownNotes = MyNotes.read(folder)
             let ask = NotesRequest(
                 system: MeetingSummaryPrompt.system,
-                user: MeetingSummaryPrompt.user(transcript: transcript, date: startedAt, duration: duration,
-                                                bookmarks: bookmarks, captures: captures))
+                user: MeetingSummaryPrompt.user(
+                    transcript: transcript, date: startedAt, duration: duration,
+                    bookmarks: bookmarks, captures: captures,
+                    context: context))
             do {
-                let (reply, attempts) = try await ask.run(brain: brain)
+                var reply: String
+                var attempts = 1
+                // A long meeting that could not be read whole is read in
+                // parts (`NotesInParts`) — only then, and only if long.
+                func inParts() async -> String? {
+                    guard transcript.count >= NotesInParts.worthSplitting else { return nil }
+                    guard let done = await NotesInParts.write(
+                        transcript: transcript, brain: brain, system: MeetingSummaryPrompt.system,
+                        user: { MeetingSummaryPrompt.user(transcript: $0, date: startedAt, duration: duration,
+                                                          bookmarks: bookmarks, captures: captures, context: context) })
+                    else { return nil }
+                    extraWarnings.append("The meeting was too long for your AI to read at once, so the notes were written in \(done.parts) parts and joined.")
+                    return done.reply
+                }
+                do {
+                    (reply, attempts) = try await ask.run(brain: brain)
+                    if MeetingNotes.parse(reply) == nil, let joined = await inParts() { reply = joined }
+                } catch {
+                    guard let joined = await inParts() else { throw error }
+                    reply = joined
+                }
                 if attempts > 1 { extraWarnings.append("The notes took \(attempts) attempts to write.") }
                 if var notes = MeetingNotes.parse(reply) {
-                    // The minute-by-minute scan's items, confirmed by the
-                    // full read: anything it saw that the summary missed is
-                    // kept, duplicates are not.
-                    notes.actionItems = ActionItemScan.merge(notes.actionItems, liveActions)
+                    // The scan's items went to the full read as candidates
+                    // (`MeetingSummaryPrompt.user`), so what came back is
+                    // already the verdict on them. This is only the sieve
+                    // for a list that repeats itself.
+                    notes.actionItems = ActionItemScan.merge(notes.actionItems, [])
+                    // The step to its moment. Named as the page will show it
+                    // after the naming below, so "you" meets "you".
+                    notes.actionItems = MeetingEvidence.attach(
+                        notes.actionItems,
+                        to: paragraphs.map { MeetingEvidence.Line(start: $0.start, who: $0.speaker.isYou ? "you" : "", text: $0.text) })
+                    // The voices the meeting itself named, through the gate.
+                    let before = names
+                    names = TranscriptNaming.apply(TranscriptNaming.parse(reply), to: names, clusters: speakers,
+                                                   transcript: transcript, attendees: invited, youName: youName)
+                    if names != before {
+                        notes = TranscriptNaming.named(notes, from: before, to: names)
+                        transcript = Timeline.format(paragraphs, names: names)
+                        record.speakerNames = names.names
+                    }
                     record.notes = notes
                     record.summarised = true
                     var footer = [drift.note, pauses.note] + warnings + extraWarnings
@@ -614,7 +860,9 @@ public enum MeetingSummary {
         // microphone carried audio and produced none. Nil levels — an older
         // meeting, a crash, any path that never measured them — leave the
         // rate rule deciding on its own, exactly as before.
-        if deleteRecordings, record.summarised {
+        // And only once `summary.md` is on disk: if it could not be written,
+        // the recording is what the notes can be made from again.
+        if deleteRecordings, record.summarised, record.summaryFile != nil {
             if keepingAudio, let suspicion {
                 record.recordingsKeptReason = suspicion.keptReason
                 message += " " + suspicion.uiNote
@@ -623,14 +871,15 @@ public enum MeetingSummary {
                 // somebody who goes looking for the recording of a meeting
                 // that plainly went wrong has to find out that it is gone
                 // and why, rather than concluding the rule never fired.
-                if let suspicion {
-                    record.recordingsDeletedNote = suspicion.deletedAnywayReason
-                    message += " " + suspicion.deletedAnywayUiNote
+                if MeetingAudioJanitor.removeAudio(in: folder) {
+                    if let suspicion {
+                        record.recordingsDeletedNote = suspicion.deletedAnywayReason
+                        message += " " + suspicion.deletedAnywayUiNote
+                    }
+                    record.recordingsDeleted = true
+                } else {
+                    message += " The recording could not be deleted, so it is still in the meeting's folder."
                 }
-                for name in ["system.wav", "mic.wav"] {
-                    try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
-                }
-                record.recordingsDeleted = true
             }
         }
 

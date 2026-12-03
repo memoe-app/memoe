@@ -41,6 +41,25 @@ struct ChatForgetTests {
         #expect(header() == nil)
     }
 
+    /// A chat that isn't remembered leaves no words on this Mac to pick up
+    /// after a crash, and none in the log.
+    @Test func aPrivateChatLeavesNoWordsBehind() throws {
+        try StallGuardConductorTests.requireScratchHome()
+        defer { LoggedWords.hidden = false }
+        let brain = HermesBrain(config: Config())
+        brain.remember(true)
+        #expect(brain.nextRecordForTesting("a private ask")?.text == "a private ask")
+        #expect(LoggedWords.show("a private ask") == "a private ask")
+
+        brain.remember(false)
+        #expect(brain.nextRecordForTesting("a private ask") == nil)
+        #expect(LoggedWords.hidden)
+        #expect(!LoggedWords.show("a private ask").contains("private ask"))
+        #expect(LoggedWords.show("a private ask").contains("13 characters"))
+        // A turn keeps the answer it was asked with, whatever chat is open now.
+        #expect(LoggedWords.show("said", hide: false) == "said")
+    }
+
     /// The header is not part of what the brain's process was started with,
     /// so turning the switch on costs no restart.
     @Test func theSwitchIsNotPartOfTheLaunch() {

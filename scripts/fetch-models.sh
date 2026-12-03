@@ -15,7 +15,8 @@
 # would drift the first time a model gained a file, and the symptom would be
 # an app that downloads "bundled" models anyway.
 #
-# The licences permit redistribution: Parakeet v3 and CTC-110M are CC-BY-4.0,
+# The licences permit redistribution: Parakeet Ultra (a post-training of
+# Parakeet v3) and CTC-110M are CC-BY-4.0,
 # the streaming EOU model is NVIDIA Open Model (redistribution allowed, §
 # Redistribution), diarization is Apache-2.0, Kokoro is Apache-2.0. NOTICE
 # carries the attributions. LICENSES.md §"Models" describes the obligations.
@@ -31,7 +32,7 @@ APP_BIN="$ROOT/dist/Memoe.app/Contents/MacOS/Moe"
 # explaining why getting it wrong is silent.
 APP_SUPPORT="$HOME/Library/Application Support/FluidAudio/Models"
 CACHE="$HOME/.cache/fluidaudio/Models"
-APP_SUPPORT_MODELS="parakeet-eou-streaming parakeet-tdt-0.6b-v3 parakeet-ctc-110m-coreml speaker-diarization silero-vad campplus"
+APP_SUPPORT_MODELS="parakeet-eou-streaming parakeet-ultra parakeet-ctc-110m-coreml speaker-diarization silero-vad campplus"
 CACHE_MODELS="kokoro-82m-coreml kokoro"
 
 # The models a slim build leaves out of the box and fetches the first time

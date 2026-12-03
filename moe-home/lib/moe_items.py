@@ -20,7 +20,9 @@ notes and pasted context taken out the way the loop sweep does
 (moe-screen/sweep.py `persons_text`). Only turns that speak of a commitment
 are emitted ("I told Dan I'd send it Friday", "she promised to pay"):
 everything else said to Moe is already Moe's to act on in the conversation
-itself. Kind "moe-chat". Cursor: the message id.
+itself. Kind "moe-chat". Cursor: the message id. Never Slack: its words are
+not kept (docs/CHANNELS-CONNECTORS-DECISIONS.md §5b), so neither are those
+of a conversation that came from one (`_from_slack`).
 
 An empty cursor is the first look: only the cursor, so the engine starts
 from now (MOE_ITEMS_BACKFILL_HOURS reads back that far, for a measurement
@@ -44,6 +46,8 @@ LIMIT = 200
 #: Hermes session sources that are the person talking (not cron, not a
 #: helper): the Mac app's api_server and any chat app a gateway serves.
 NOT_THE_PERSON = ("cron", "subagent", "delegate", "batch", "tool")
+#: The chat app whose words are never kept.
+NO_WORDS = "slack"
 #: Turns the app types for the person (SituationOffer.sendRequest): the
 #: words in them are a draft Moe wrote, not a promise the person made
 #: (re-review 2026-09-29 #3).
@@ -184,6 +188,34 @@ def _content_text(content: Any) -> str:
     return str(content or "")
 
 
+def _from_slack(con: sqlite3.Connection, scols, sid: Any, known: Dict[Any, bool]) -> bool:
+    """Whether a conversation is a Slack one, or goes back to one: by its own
+    row, then by each parent's (a compressed or continued conversation, a
+    branch, one moved to another app). `created_source`, where this Hermes
+    has it, is where a conversation began, whatever it is now. By those links
+    only, never by what was said. A parent whose row is gone ends the walk:
+    nothing then says Slack, and the turn is read as before."""
+    parent = "parent_session_id" if "parent_session_id" in scols else "NULL"
+    created = "created_source" if "created_source" in scols else "NULL"
+    walked: List[Any] = []
+    found, at = False, sid
+    while at is not None and at not in walked:
+        if at in known:
+            found = known[at]
+            break
+        row = con.execute("SELECT source, %s, %s FROM sessions WHERE id = ?" % (created, parent),
+                          (at,)).fetchone()
+        walked.append(at)
+        if row is None:
+            break
+        if NO_WORDS in (str(row[0] or "").strip().lower(), str(row[1] or "").strip().lower()):
+            found = True
+            break
+        at = row[2]
+    known.update((s, found) for s in walked)
+    return found
+
+
 def chats(since: str, now: Optional[float] = None, db: Optional[str] = None,
           persons_text=None) -> Tuple[List[Dict[str, Any]], str]:
     now = time.time() if now is None else now
@@ -211,6 +243,9 @@ def chats(since: str, now: Optional[float] = None, db: Optional[str] = None,
             "SELECT m.id, m.session_id, m.content, m.timestamp, s.source, m.role FROM messages m "
             "JOIN sessions s ON s.id = m.session_id WHERE m.id > ? ORDER BY m.id LIMIT ?",
             (cursor, LIMIT * 5)).fetchall()
+        known: Dict[Any, bool] = {}
+        slack = {sid for sid in {r[1] for r in rows if r[5] == "user"}
+                 if _from_slack(con, scols, sid, known)}
     finally:
         con.close()
     persons_text = persons_text or _persons_text()
@@ -218,8 +253,8 @@ def chats(since: str, now: Optional[float] = None, db: Optional[str] = None,
     last = cursor
     for mid, sid, content, ts, source, role in rows:
         last = max(last, int(mid))
-        if role != "user" or str(source or "").lower() in NOT_THE_PERSON:
-            continue
+        if role != "user" or str(source or "").lower() in NOT_THE_PERSON or sid in slack:
+            continue                    # read past, so a skipped turn is never looked at again
         try:
             text = persons_text(_content_text(content))
         except Exception:  # noqa: BLE001 — one odd turn is not the read

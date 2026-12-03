@@ -44,6 +44,9 @@ public enum MeetingBrainPurpose: String, CaseIterable, Sendable {
     case notes
     /// Handing the finished notes to `send_message`.
     case delivery
+    /// The readable copy of the transcript, a chunk at a time
+    /// (`TranscriptCleanup`).
+    case cleanup
 
     /// Hermes scopes its long-term memory by this.
     public var sessionKey: String { "\(MeetingSummaryPrompt.sessionKey)-\(rawValue)" }
@@ -65,6 +68,11 @@ public enum MeetingBrainPurpose: String, CaseIterable, Sendable {
     /// afterwards — speakers named, decisions pulled out — and happen once,
     /// so they keep the person's model. Decided by the owner, 2026-09-15.
     public var usesCheapestModel: Bool { self != .notes }
+
+    /// Whether a refusal of the cheap model may be retried on the person's
+    /// own. Not for the cleanup: it runs every thirty seconds for the whole
+    /// meeting, and the raw line is a perfectly good answer to a refusal.
+    public var mayFallBackToChosenModel: Bool { self != .cleanup }
 }
 
 public enum MeetingBrainSession {

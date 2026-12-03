@@ -90,6 +90,7 @@ public final class SampleSink: @unchecked Sendable {
     private var nFrames = 0
     private var leadFrames = 0
     private var mutedFlag = false
+    private var gaps = MicDropouts()
     /// Scratch for the 16-bit conversion, grown once and reused: the
     /// audio callbacks must not allocate per buffer.
     private var scratch = [Int16](repeating: 0, count: 8192)
@@ -128,6 +129,7 @@ public final class SampleSink: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard !closed else { return }
         if !mutedFlag { meter.add(ptr) }
+        gaps.feed(ptr, at: Date(), muted: mutedFlag)
         if first == nil {
             let now = Date()
             first = now
@@ -145,6 +147,12 @@ public final class SampleSink: @unchecked Sendable {
         // write(2) straight from the scratch buffer: no Data, no copy.
         scratch.withUnsafeBytes { _ = Darwin.write(handle.fileDescriptor, $0.baseAddress, n * 2) }
         nFrames += n
+    }
+
+    /// The moments this stream stopped delivering (`MicDropouts`), so far.
+    public var dropouts: MicDropouts {
+        lock.lock(); defer { lock.unlock() }
+        var copy = gaps; copy.finish(); return copy
     }
 
     /// Whether audio with a value in it has ever reached this stream.

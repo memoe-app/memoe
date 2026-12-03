@@ -10,11 +10,12 @@ import Testing
 /// asserted from both ends: every state that can carry Moe's own voice must
 /// be on the list, and the idle states must not be.
 ///
-/// Why this is worth a test at all: the canceller costs about a fifth of a
-/// CPU core whenever it runs — measured, three ways, in
-/// `AudioFrontEnd.setVoiceProcessingBypassed` — and a profile of an idle Moe
-/// found 78% of its CPU inside it. Bypassing it while idle is most of what
-/// makes Moe cheap to leave running. Bypassing it while Moe is *speaking*
+/// Why this is worth a test at all: outside these states the unit is not
+/// running at all (`AudioFrontEnd.setTurn`, `MicProcessingTests`), because a
+/// running one puts the built-in microphone into its processed mode for
+/// every app on the Mac. It also costs about a fifth of a CPU core whenever
+/// it runs, and a profile of an idle Moe once found 78% of its CPU inside
+/// it. (Until 2026-11-16 it was kept running and only bypassed while idle.) Bypassing it while Moe is *speaking*
 /// would be a real bug: the microphone would hear Moe, the VAD would call it
 /// speech, and barge-in would fire on Moe's own voice.
 ///

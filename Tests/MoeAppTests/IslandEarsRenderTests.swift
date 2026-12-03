@@ -121,10 +121,10 @@ struct IslandEarsRenderTests {
             return
         }
         #expect(line == NoticeTab.earLine(item))
-        let out = IslandView.earReach(view(c).ears).right
+        let out = IslandView.earReach(view(c).ears, rightLimit: .infinity).right
 
         let after = try conductor { $0.notices = [item] }
-        let back = IslandView.earReach(view(after).ears).right
+        let back = IslandView.earReach(view(after).ears, rightLimit: .infinity).right
         #expect(view(after).ears.right == .waiting)
         #expect(out > back + 60, "the ear widens for the line (\(out)) and shrinks back (\(back))")
 
@@ -523,5 +523,282 @@ struct CapsuleIslandRenderTests {
         // The capitals' tops are 4 pt down the row: the frame's first rows
         // are clear above them, and they are not faded away.
         #expect(try lit(v, in: head) > 10, "the tops of the letters are drawn")
+    }
+}
+
+/// The arrow, drawn by the real `IslandView` on each shape and looked for
+/// where the layout says it is.
+@MainActor
+struct IslandArrowRenderTests {
+    nonisolated static let long = "Using A Really Very Long Application Name Indeed, Professional Edition 2026"
+
+    nonisolated enum Shape: CaseIterable { case notch, none, capsule, capsuleMicOpen }
+
+    private static let poses: [(String, (inout Conductor.SnapshotState) -> Void)] = [
+        ("rest", { _ in }),
+        ("waiting", { $0.notices = InboxSamples.items() }),
+        ("thinking", { $0.mode = .thinking; $0.working = true }),
+        ("driving", { $0.mode = .thinking; $0.acting = true; $0.drivingApp = "Safari" }),
+        ("driving, long", { $0.mode = .thinking; $0.acting = true; $0.drivingApp = long }),
+        ("notice", { s in s.notices = InboxSamples.items(); s.noticePeek = s.notices.first }),
+        ("recording", { $0.meeting = .recording(since: Date()) }),
+    ]
+
+    private func view(_ shape: Shape, arrow: Bool, _ pose: (inout Conductor.SnapshotState) -> Void) throws -> IslandView {
+        try StallGuardConductorTests.requireScratchHome()
+        _ = NSApplication.shared
+        var s = Conductor.SnapshotState()
+        pose(&s)
+        let c = Conductor(config: Config())
+        c.pose(s)
+        let isCapsule = shape == .capsule || shape == .capsuleMicOpen
+        let notch = isCapsule ? CapsuleIslandRenderTests.box
+            : shape == .notch ? IslandEarsRenderTests.notch : .zero
+        return IslandView(conductor: c, presentation: .collapsed, notchSize: notch,
+                          capsule: isCapsule ? CapsuleIslandRenderTests.capsule : nil,
+                          micOpenSomewhere: shape == .capsuleMicOpen, showsArrow: arrow,
+                          contentSize: CGSize(width: notch.width, height: 0),
+                          draft: IslandDraft(), takesFocus: false, onTap: {}, onHover: { _ in })
+    }
+
+    /// Grey levels at 2x in the window's own width, over nothing.
+    private func render(_ v: IslandView) throws -> (grey: [UInt8], alpha: [UInt8], width: Int) {
+        let r = ImageRenderer(content: v.frame(width: 2 * IslandEars.windowReach, height: 80, alignment: .top)
+            .clipped().environment(\.islandSnapshot, true))
+        r.scale = 2
+        let cg = try #require(r.cgImage)
+        let w = cg.width, h = cg.height
+        var d = [UInt8](repeating: 0, count: w * h * 4)
+        let ctx = try #require(CGContext(data: &d, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                         space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return (stride(from: 0, to: d.count, by: 4).map { d[$0] }, stride(from: 3, to: d.count, by: 4).map { d[$0] }, w)
+    }
+
+    /// Whole, at the outer end, inside the click zone and the window, and
+    /// clear of macOS's pill, whatever else is on that side.
+    @Test(arguments: Shape.allCases)
+    func theArrowIsWholeWhateverIsBesideIt(shape: Shape) throws {
+        for (name, pose) in Self.poses {
+            let v = try view(shape, arrow: true, pose)
+            let outer = v.foldedExtent.right
+            #expect(outer <= IslandEars.windowReach, "\(shape) \(name)")
+            #expect(v.hitShape.right >= outer, "\(shape) \(name): the arrow is outside the hover shape")
+            let span = IslandEars.arrowSpan(outer: outer)
+            let midY: CGFloat = v.capsule?.midY ?? (shape == .notch ? IslandEarsRenderTests.notch.height : NotchGeometry.virtualNotch.height) / 2
+            let p = try render(v)
+            func grey(_ x: CGFloat, _ y: CGFloat) -> Int {
+                Int(p.grey[Int(y * 2) * p.width + Int((IslandEars.windowReach + x) * 2)])
+            }
+            // The disc's grey, just inside its left, right, top and bottom.
+            let mid = (span.lowerBound + span.upperBound) / 2
+            for (x, y) in [(span.lowerBound + 1.5, midY), (span.upperBound - 1.5, midY),
+                           (mid, midY - 9.5), (mid, midY + 9.5)] {
+                #expect((20...90).contains(grey(x, y)), "\(shape) \(name): \(grey(x, y)) at \(x), \(y)")
+            }
+            // The chevron, nearly white, in its middle; nothing past the disc.
+            var brightest = 0
+            for dx in stride(from: CGFloat(-5), through: 5, by: 0.5) {
+                for dy in stride(from: CGFloat(-4), through: 4, by: 0.5) {
+                    brightest = max(brightest, grey(mid + dx, midY + dy))
+                }
+            }
+            #expect(brightest > 180, "\(shape) \(name): no chevron (\(brightest))")
+            #expect(grey(span.upperBound + 3, midY) < 12, "\(shape) \(name): something past the arrow")
+            // Nothing runs back under the notch: a line too long for its
+            // room is cut, not pushed out of the other end.
+            if shape == .notch || shape == .none {
+                let edge = (shape == .notch ? IslandEarsRenderTests.notch.width : NotchGeometry.virtualNotch.width) / 2
+                var spill = 0
+                for x in stride(from: edge + 1, to: edge + IslandEars.innerPad - 2, by: 0.5) {
+                    for y in stride(from: midY - 6, to: midY + 6, by: 0.5) { spill = max(spill, grey(x, y)) }
+                }
+                #expect(spill < 30, "\(shape) \(name): text under the notch (\(spill))")
+            }
+            if shape == .capsuleMicOpen, let c = v.capsule {
+                #expect(span.lowerBound >= c.indicator.pill.maxX + CapsuleIsland.clearance, "\(name)")
+            }
+        }
+    }
+
+    /// Stop is drawn on the same pixels before and after the arrow comes
+    /// out, whatever the length of the name. Drawn, because a name that is
+    /// cut does not fill the room the layout gives it.
+    @Test(arguments: Shape.allCases)
+    func stopIsDrawnInTheSamePlace(shape: Shape) throws {
+        for app in ["Safari", "Google Chrome Canary", "A Rather Long Application Name", Self.long] {
+            let pose: (inout Conductor.SnapshotState) -> Void = {
+                $0.mode = .thinking; $0.acting = true; $0.drivingApp = app
+            }
+            let before = try view(shape, arrow: false, pose), after = try view(shape, arrow: true, pose)
+            let a = try render(before), b = try render(after)
+            let end = IslandEars.windowReach + before.foldedExtent.right - IslandEars.outerPad
+            let chip = IslandView.earMeasure(IslandEars.stopWord) + 2 * IslandEars.stopPad
+            let y = Int((before.capsule?.midY ?? (shape == .notch ? IslandEarsRenderTests.notch.height : NotchGeometry.virtualNotch.height) / 2) * 2)
+            var moved = 0, bright = 0
+            for row in (y - 10)...(y + 10) {
+                for x in Int((end - chip) * 2)..<Int(end * 2) {
+                    let i = row * a.width + x
+                    if abs(Int(a.grey[i]) - Int(b.grey[i])) > 40 { moved += 1 }
+                    if a.grey[i] > 180 { bright += 1 }
+                }
+            }
+            #expect(bright > 20, "\(shape) \(app): no Stop where the layout puts it")
+            #expect(moved <= 12, "\(shape) \(app): \(moved) pixels of Stop moved")
+        }
+    }
+
+    /// Recording is beside the cutout before anything is pointed at, and
+    /// still there with the arrow out, on every shape.
+    @Test(arguments: Shape.allCases)
+    func recordingIsShownWithTheArrowAndWithout(shape: Shape) throws {
+        let pose: (inout Conductor.SnapshotState) -> Void = { $0.meeting = .recording(since: Date()) }
+        for arrow in [false, true] {
+            let v = try view(shape, arrow: arrow, pose)
+            #expect(v.ears.left == .recording(paused: false, whisper: false))
+            let p = try render(v)
+            let y = Int((v.capsule?.midY ?? 12) * 2)
+            let from = Int((IslandEars.windowReach - v.foldedExtent.left) * 2)
+            let bright = (from..<(from + 160)).filter { p.grey[y * p.width + $0] > 120 }.count
+            #expect(bright > 4, "\(shape), arrow \(arrow): no Recording drawn")
+        }
+    }
+}
+
+/// The real `NotchIsland`: what pointing, leaving and clicking do.
+@MainActor
+struct NotchArrowTests {
+    private func island(_ hover: NotchHover, _ pose: (inout Conductor.SnapshotState) -> Void = { _ in }) async throws
+        -> (NotchIsland, IslandHostingView) {
+        try StallGuardConductorTests.requireScratchHome()
+        _ = NSApplication.shared
+        var config = Config()
+        config.notchHover = hover
+        var s = Conductor.SnapshotState()
+        pose(&s)
+        let c = Conductor(config: config)
+        c.pose(s)
+        let island = NotchIsland(conductor: c)
+        island.hide() // folded, and built without being put on the screen
+        let panel = try #require(island.panel, "no display to build the island on")
+        panel.staysOffScreen = true
+        try await wait(0.4)
+        return (island, try #require(panel.contentView as? IslandHostingView))
+    }
+
+    private func wait(_ t: TimeInterval) async throws { try await Task.sleep(nanoseconds: UInt64(t * 1e9)) }
+
+    /// Long enough that an arrow on its way would be out: many turns of the
+    /// main actor, where one sleep can end before the delay has even begun.
+    private func settle() async throws {
+        for _ in 0..<20 { try await wait(0.05) }
+    }
+
+    /// Other suites hold the main actor for seconds at a time, so this looks
+    /// again rather than trusting one sleep.
+    private func untilArrow(_ island: NotchIsland) async throws {
+        for _ in 0..<200 where !island.arrowOut { try await wait(0.05) }
+    }
+
+    @Test func pointingShowsTheArrowAndAClickOpens() async throws {
+        let (island, hosting) = try await island(.arrow)
+        let frame = try #require(island.panel).frame
+        let rest = hosting.hoverZone.width / 2 + hosting.hoverShift
+        island.setHovering(true)
+        #expect(!island.arrowOut, "it waits first")
+        try await untilArrow(island)
+        #expect(island.arrowOut && island.presentation == .collapsed)
+        #expect(hosting.rootView.showsArrow)
+        // The click zone reaches the arrow's outer edge, and the window is
+        // the size it was.
+        let outer = hosting.rootView.foldedExtent.right
+        #expect(hosting.hoverZone.width / 2 + hosting.hoverShift >= outer && outer > 0)
+        #expect(hosting.hoverZone.width / 2 + hosting.hoverShift >= rest)
+        #expect(island.panel?.frame == frame)
+        // On the arrow itself, where the hosting view takes the click.
+        let x = IslandEars.arrowSpan(outer: outer).lowerBound + IslandEars.arrowSize / 2
+        let local = NSPoint(x: hosting.bounds.midX + x, y: hosting.isFlipped ? 16 : hosting.bounds.maxY - 16)
+        let inSuper = hosting.superview.map { hosting.convert(local, to: $0) } ?? local
+        #expect(hosting.hitTest(inSuper) === hosting)
+        // Past it, the click is the menu bar's.
+        let past = NSPoint(x: hosting.bounds.midX + max(outer, rest) + 4, y: local.y)
+        #expect(hosting.hitTest(hosting.superview.map { hosting.convert(past, to: $0) } ?? past) == nil)
+        hosting.onClick?(x)
+        #expect(island.presentation == .expanded)
+        #expect(!island.arrowOut && !hosting.rootView.showsArrow)
+        island.hide()
+    }
+
+    @Test func passingOverShowsNothing() async throws {
+        let (island, _) = try await island(.arrow)
+        island.setHovering(true)
+        island.setHovering(false)
+        try await settle()
+        #expect(!island.arrowOut)
+    }
+
+    @Test func leavingTakesItBackAndComingBackKeepsIt() async throws {
+        let (island, _) = try await island(.arrow)
+        island.setHovering(true)
+        try await untilArrow(island)
+        island.setHovering(false)
+        #expect(island.arrowOut, "not before the grace period")
+        island.setHovering(true) // the notch to the arrow
+        try await wait(0.6)
+        #expect(island.arrowOut)
+        island.setHovering(false)
+        try await wait(0.8)
+        // The Mac's own pointer could be resting on the notch right now.
+        if !island.cursorIsOverIsland() { #expect(!island.arrowOut) }
+    }
+
+    @Test func theOtherChoicesShowNoArrow() async throws {
+        for hover in [NotchHover.open, .nothing] {
+            let (island, hosting) = try await island(hover)
+            island.setHovering(true)
+            #expect(island.presentation == (hover == .open ? .peek : .collapsed))
+            try await settle()
+            #expect(!island.arrowOut)
+            hosting.onClick?(0)
+            #expect(island.presentation == .expanded, "a click opens with \(hover)")
+            island.hide()
+        }
+    }
+
+    @Test func inAMeetingAClickOpensThePanel() async throws {
+        let (island, hosting) = try await island(.arrow) { $0.meeting = .recording(since: Date()) }
+        island.setHovering(true)
+        try await untilArrow(island)
+        #expect(island.arrowOut && island.presentation == .collapsed)
+        hosting.onClick?(0)
+        #expect(island.presentation == .expanded)
+        island.hide()
+    }
+
+    /// While Moe drives, the arrow opens the panel and stops nothing.
+    @Test func theArrowBesideStopOpensThePanel() async throws {
+        let (island, hosting) = try await island(.arrow) {
+            $0.mode = .thinking; $0.acting = true; $0.drivingApp = "Safari"
+        }
+        island.setHovering(true)
+        try await untilArrow(island)
+        try #require(island.arrowOut)
+        let span = IslandEars.arrowSpan(outer: hosting.rootView.foldedExtent.right)
+        // Its inner edge, the part nearest Stop.
+        hosting.onClick?(span.lowerBound + 1)
+        #expect(island.presentation == .expanded)
+        island.hide()
+    }
+
+    /// Pointing at a panel that opened by itself leaves it as it is.
+    @Test func pointingAtAnOpenPanelChangesNothing() async throws {
+        let (island, _) = try await island(.arrow)
+        island.revealOffer()
+        try #require(island.presentation == .expanded)
+        island.setHovering(true)
+        try await settle()
+        #expect(island.presentation == .expanded && !island.arrowOut)
+        island.hide()
     }
 }

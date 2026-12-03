@@ -1480,6 +1480,18 @@ class ConfigureHermesTest(ConfigureFixture):
         raw = data.get("jobs", data) if isinstance(data, dict) else data
         return {j["name"]: j for j in (raw if isinstance(raw, list) else raw.values())}
 
+    def test_paid_cache_warming_is_off_unless_the_person_set_it(self):
+        code, out = self.run_script()
+        self.assertEqual(code, 0, out)
+        cfg = self.cfg()
+        self.assertIs(cfg["prompt_caching"]["warming"], False)
+        self.assertNotIn("cache_ttl", cfg["prompt_caching"])
+        cfg["prompt_caching"] = {"warming": True, "cache_ttl": "1h"}
+        with open(self.cfg_path, "w") as f:
+            yaml.safe_dump(cfg, f)
+        self.run_script()
+        self.assertEqual(self.cfg()["prompt_caching"], {"warming": True, "cache_ttl": "1h"})
+
     def test_scheduled_work_never_asks_an_api_brain_for_haiku(self):
         """Audited 2026-09-11: `cron.model: haiku` was written for every
         provider, and only ChatGPT had been special-cased. Anthropic,
@@ -1861,7 +1873,7 @@ class ConfigureHermesTest(ConfigureFixture):
         return set(re.findall(r'"([a-z_]+)"', code))
 
     def test_tool_search_defer_tracks_installed_hermes(self):
-        """TOOL_SEARCH_DEFER is Hermes's default minus the two bridged tools.
+        """TOOL_SEARCH_DEFER is Hermes's default minus the tools kept direct.
         Read off a Hermes checkout AT THE PIN (MOE_TEST_HERMES_AGENT, else the
         installed one), so an upstream change to its list fails here instead
         of silently drifting. A checkout at another commit is not evidence
@@ -1899,7 +1911,10 @@ class ConfigureHermesTest(ConfigureFixture):
         ours_src = open(SCRIPT, encoding="utf-8").read()
         mo = re.search(r"^TOOL_SEARCH_DEFER\s*=\s*\((.*?)\)", ours_src, re.S | re.M)
         ours = set(re.findall(r'"([a-z_]+)"', mo.group(1)))
-        self.assertEqual(ours, upstream - {"session_search", "todo_list"})
+        kept = set(configure.TOOL_SEARCH_KEPT_DIRECT)
+        self.assertEqual(kept, {"session_search", "todo_list", "text_to_speech"})
+        self.assertLessEqual(kept, upstream, "kept direct, but Hermes no longer defers it")
+        self.assertEqual(ours, upstream - kept)
 
     def test_the_defer_list_moe_wrote_for_the_last_pin_is_moved(self):
         """`tools.tool_search.defer` replaces Hermes's list wholesale, and an
@@ -1937,6 +1952,19 @@ class ConfigureHermesTest(ConfigureFixture):
         moved = self.cfg()["tools"]["tool_search"]["defer"]
         self.assertIn("set_theme", moved)
         self.assertNotIn("apply_layout", moved)
+        # And the one written from v0.23.1 until v0.23.5.
+        cfg["tools"]["tool_search"]["defer"] = [
+            "computer_use", "image_generate", "process_manage", "cronjob_manage",
+            "drive_preview", "gui_tour", "desktop_preview", "annotate_preview",
+            "manage_catalog", "show_tip", "desktop_project", "close_terminal",
+            "set_theme", "read_terminal", "read_window_below", "focus_pane"]
+        with open(self.cfg_path, "w") as f:
+            yaml.safe_dump(cfg, f)
+        rc, out = self.run_script()
+        self.assertEqual(rc, 0, out)
+        moved = self.cfg()["tools"]["tool_search"]["defer"]
+        self.assertIn("manage_connections", moved)
+        self.assertNotIn("text_to_speech", moved)
         cfg["tools"]["tool_search"]["defer"] = ["computer_use"]
         with open(self.cfg_path, "w") as f:
             yaml.safe_dump(cfg, f)
@@ -2529,7 +2557,27 @@ _THEIR_WORDS = (" Talk to them in their words, not the machine's: no file paths,
 
 def _before_their_words(soul):
     assert _THEIR_WORDS in soul, "the their-words sentence moved"
-    return soul.replace(_THEIR_WORDS, "", 1)
+    return _before_chrome_first(soul).replace(_THEIR_WORDS, "", 1)
+
+
+# 2026-11-25: the connected extension comes first for their sign-ins (filed
+# after the their-words soul). Undone here so the older tests compare the
+# souls they were written against.
+_CHROME_FIRST_NEW = ("Their own Chrome you reach only through the Memoe extension, and only while it is "
+                     "connected. When it is connected, it comes first for anything that needs them signed in "
+                     "as themselves, and it is where you go when a site blocks your own browser, when your own "
+                     "browser cannot start, or when they ask: work there, in your own \"Moe\" tab group. Before "
+                     "you say it is not connected, check — the list of what is connected names it, and a "
+                     "browser call with where=\"chrome\" says why it is not. Never ")
+_CHROME_FIRST_OLD = ("Their own Chrome you reach only through the Memoe extension, and only while it is "
+                     "connected: when a site blocks your own browser, or when they ask, work there, in your own "
+                     "\"Moe\" tab group. Never ")
+
+
+def _before_chrome_first(soul):
+    if _CHROME_FIRST_NEW not in soul:
+        return soul  # already a soul from before it
+    return soul.replace(_CHROME_FIRST_NEW, _CHROME_FIRST_OLD, 1)
 
 
 def _script_constant(name):
@@ -2751,6 +2799,14 @@ class PersonaSplitTests(ConfigureFixture):
         self.assertIn("Never read, move, close or type into a tab outside that group", soul)
         self.assertIn("leave their focus where it is", soul)
         self.assertIn("If the extension is not connected", soul)
+        # 2026-11-25: a fresh install's Chrome said Connected and Moe still went
+        # to its own browser, then to the screen. Connected, it comes first for
+        # their sign-ins, and "not connected" is never said without checking.
+        self.assertIn("it comes first for anything that needs them signed in as themselves", soul)
+        self.assertIn("when your own browser cannot start", soul)
+        self.assertIn("Before you say it is not connected, check", soul)
+        self.assertEqual(_script_constant("MOE_SOUL_PRIOR")[-1], _before_chrome_first(soul),
+                         "the soul it replaced is filed last, and differs only by these sentences")
         # The rest of the paragraph is kept: the profile rule and "not done".
         self.assertIn("Settings › Permissions › Browse as", soul)
         self.assertIn("Work that did not happen is never reported as done", soul)
@@ -2851,7 +2907,7 @@ class PersonaSplitTests(ConfigureFixture):
             self.assertNotIn(word, soul.lower())
         prior = _script_constant("MOE_SOUL_PRIOR")
         # Only a soul filed by a later sentence may still carry this one.
-        self.assertEqual([x for x in prior if "is not a standing fact" in x], list(prior[-4:]))
+        self.assertEqual([x for x in prior if "is not a standing fact" in x], list(prior[-5:]))
         filed = [x for x in prior if "never a reason to drop it" in x
                  and "is not a standing fact" not in x]
         self.assertEqual(len(filed), 1, "the soul it replaced is filed, once")
@@ -2875,12 +2931,13 @@ class PersonaSplitTests(ConfigureFixture):
         # "ask, then continue" text filed the soul that had it.
         # The 2026-11-13 jobs paragraph (D2) filed the next one after it.
         # Then 7efc9c47's their-words sentence filed the soul after that.
-        self.assertEqual([x for x in prior if _TOOLS_FIRST in x], list(prior[-3:]))
+        # And 2026-11-25's Chrome-first sentences filed the one after that.
+        self.assertEqual([x for x in prior if _TOOLS_FIRST in x], list(prior[-4:]))
         pre = _before_their_words(soul)
-        self.assertEqual(prior[-1], pre, "the their-words sentence is the only change")
+        self.assertEqual(prior[-2], pre, "the their-words sentence is the only change")
         jobs = pre[pre.index("\n\nA scheduled job runs wherever they are"):]
-        self.assertEqual(prior[-2], pre.replace(jobs, "\n"), "the D2 paragraph is the only change")
-        self.assertEqual(prior[-4], prior[-2].replace(_TOOLS_FIRST + " ", "").replace(_SIGNED_OUT_ASK, ""),
+        self.assertEqual(prior[-3], pre.replace(jobs, "\n"), "the D2 paragraph is the only change")
+        self.assertEqual(prior[-5], prior[-3].replace(_TOOLS_FIRST + " ", "").replace(_SIGNED_OUT_ASK, ""),
                          "the soul it replaced is filed, and differs only by this sentence")
 
     def test_a_browser_that_cannot_open_signed_in_is_asked_about_not_assumed(self):
@@ -2910,10 +2967,10 @@ class PersonaSplitTests(ConfigureFixture):
         # Filed before the jobs paragraph (D2, 2026-11-13) and the their-words
         # sentence (7efc9c47), which are filed after it.
         pre = _before_their_words(soul)
-        self.assertEqual(prior[-1], pre)
+        self.assertEqual(prior[-2], pre)
         before_jobs = pre[:pre.index("\n\nA scheduled job runs wherever they are")] + "\n"
-        self.assertEqual(prior[-3], before_jobs.replace(_SIGNED_OUT_ASK, ""))
-        self.assertFalse(any("still continue, signed out" in x for x in prior[:-2]))
+        self.assertEqual(prior[-4], before_jobs.replace(_SIGNED_OUT_ASK, ""))
+        self.assertFalse(any("still continue, signed out" in x for x in prior[:-3]))
 
     def test_writing_the_owner_never_waits_on_a_slow_composio(self):
         """configure-hermes runs at every launch; Composio answers over the
@@ -3601,6 +3658,168 @@ def _relay_rule_from_repo():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+class ValidateScratch(unittest.TestCase):
+    """The copy of the settings Hermes is asked to load. Two configures at
+    once used to delete each other's, and the loser told the person Hermes had
+    rejected settings it never saw (2026-11-30)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="moe-configure-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        before = tempfile.tempdir
+        self.addCleanup(setattr, tempfile, "tempdir", before)
+        tempfile.tempdir = self.tmp
+
+    def make(self, owner, age=0):
+        path = os.path.join(self.tmp, "%s%s" % (configure.VALIDATE_PREFIX, owner))
+        os.mkdir(path)
+        with open(os.path.join(path, ".env"), "w") as f:
+            f.write("MADE_UP=1\n")
+        then = time.time() - age
+        os.utime(path, (then, then))
+        return path
+
+    def test_a_run_that_is_still_going_keeps_its_copy(self):
+        mine = configure.make_validate_scratch()
+        other = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                                 stdin=subprocess.PIPE)
+        try:
+            theirs = self.make("%d-abc" % other.pid)
+            configure.sweep_validate_scratch()
+            self.assertTrue(os.path.isdir(mine), "this run's own copy was deleted")
+            self.assertTrue(os.path.isfile(os.path.join(theirs, ".env")),
+                            "another running configure's copy was deleted")
+        finally:
+            other.stdin.close()
+            other.wait()
+        configure.sweep_validate_scratch()
+        self.assertFalse(os.path.exists(theirs), "a run that ended left its .env behind")
+
+    def test_an_old_copy_goes_whoever_its_number_belongs_to_now(self):
+        old = configure.VALIDATE_MAX_SECONDS + 60
+        reused, unnamed = self.make("%d-abc" % os.getpid(), old), self.make("abcdefgh", old)
+        fresh = self.make("abcdefgi")
+        configure.sweep_validate_scratch()
+        self.assertFalse(os.path.exists(reused), "a reused pid kept a copy of .env for good")
+        self.assertFalse(os.path.exists(unnamed), "an earlier Memoe's leftover stayed")
+        self.assertTrue(os.path.isdir(fresh), "an earlier Memoe's run may still be using this")
+
+
+class SettingsThatMove(ConfigureFixture):
+    """A save made while another run waits on Hermes's check is kept. The last
+    run to save used to put the other's change back (2026-11-30). In process,
+    because the other save has to land at exactly that moment."""
+
+    class Saved(Exception):
+        """Thrown at the first payload install: the save is behind it."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(self.hermes_home)
+        self.put({"model": {"provider": "anthropic", "default": "old"},
+                  "person": {"choice": "before"}})
+        self.swap(os, "environ", dict(os.environ, HOME=self.tmp, MOE_SECURITY_BIN=self.stub,
+                                      FAKE_TG="", FAKE_OAUTH="", MOE_SKIP_DRIVER_INSTALL="1"))
+        self.checks = 0
+
+    def swap(self, owner, name, value):
+        self.addCleanup(setattr, owner, name, getattr(owner, name))
+        setattr(owner, name, value)
+
+    def put(self, cfg):
+        with open(self.cfg_path, "w") as f:
+            yaml.safe_dump(cfg, f)
+
+    def another_save(self, times, change):
+        def check(scratch, agent):
+            self.checks += 1
+            if self.checks <= times:
+                change()
+            return True, [], {}
+        self.swap(configure, "validate_with_hermes", check)
+
+    def run_main(self, *extra):
+        import contextlib
+        import io
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            rc = configure.main(["--hermes-home", self.hermes_home, "--moe-home", self.moe_home]
+                                + list(extra))
+        return rc, err.getvalue()
+
+    def choose(self):
+        cfg = self.cfg()
+        cfg["person"]["choice"] = "after-%d" % self.checks
+        self.put(cfg)
+
+    def test_one_setting_keeps_the_other_save(self):
+        self.another_save(1, self.choose)
+        rc, err = self.run_main("--set-model", "new")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.cfg()["model"]["default"], "new")
+        self.assertEqual(self.cfg()["person"]["choice"], "after-1")
+        self.assertEqual(self.checks, 2)
+
+    def test_a_key_is_read_once_and_the_other_key_stays(self):
+        def other_key():
+            with open(self.env_path, "a") as f:
+                f.write("MADE_UP_OTHER=kept\n")
+        reads = []
+        self.swap(configure, "read_secret_stdin", lambda: reads.append(1) or "made-up-value")
+        self.another_save(1, other_key)
+        name = sorted(configure.SETTABLE_KEYS)[0]
+        rc, err = self.run_main("--set-key", name)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(self.env_values()["MADE_UP_OTHER"], "kept")
+        self.assertEqual(self.env_values()[name], "made-up-value")
+
+    def test_the_launch_merge_keeps_the_other_save(self):
+        def saved(*_a, **_k):
+            raise self.Saved()
+        self.swap(configure, "install_plugin", saved)
+
+        def choose_provider():
+            cfg = self.cfg()
+            cfg["model"]["provider"] = "openrouter"
+            cfg["person"]["choice"] = "after"
+            self.put(cfg)
+        self.another_save(1, choose_provider)
+        with self.assertRaises(self.Saved):
+            self.run_main("--skip-migrate", "--no-computer-use")
+        self.assertEqual(self.checks, 2)
+        self.assertEqual(self.cfg()["person"]["choice"], "after")
+        self.assertEqual(self.cfg()["model"]["provider"], "openrouter")
+        self.assertIn("platforms", self.cfg(), "the merge itself was not saved")
+
+    def test_it_gives_up_and_writes_nothing_of_its_own(self):
+        self.another_save(99, self.choose)
+        rc, err = self.run_main("--set-model", "new")
+        self.assertEqual(rc, 1)
+        self.assertIn("kept changing", err)
+        self.assertEqual(self.checks, configure.SAVE_ATTEMPTS)
+        self.assertEqual(self.cfg()["model"]["default"], "old")
+        self.assertEqual(self.cfg()["person"]["choice"], "after-%d" % self.checks)
+
+    def test_a_second_save_waits_for_the_first(self):
+        text = self.read(self.cfg_path)
+        code = ("import importlib.util, sys\n"
+                "s = importlib.util.spec_from_file_location('c', sys.argv[1])\n"
+                "c = importlib.util.module_from_spec(s); s.loader.exec_module(c)\n"
+                "print('ready', flush=True)\n"
+                "try:\n"
+                "    with c.saving(sys.argv[2], sys.argv[3], None): print('saved')\n"
+                "except c.SettingsMoved: print('moved')\n")
+        with configure.saving(self.hermes_home, text, None):
+            p = subprocess.Popen([sys.executable, "-c", code, SCRIPT, self.hermes_home, text],
+                                 stdout=subprocess.PIPE, universal_newlines=True)
+            self.assertEqual(p.stdout.readline().strip(), "ready")
+            with self.assertRaises(subprocess.TimeoutExpired):
+                p.wait(timeout=0.5)
+            self.choose()
+        self.assertEqual(p.communicate(timeout=30)[0].strip(), "moved")
 
 
 class RelayRestartTrigger(unittest.TestCase):
@@ -4349,6 +4568,75 @@ class ChromeExtensionLane(ConfigureFixture):
         self.assertEqual(self.read(self.cfg_path), before)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, self.MANIFEST)))
 
+    def test_set_up_writes_a_host_for_every_chromium_browser_here_and_makes_no_browser_folder(self):
+        """2026-11-25: Set up wrote the host for Google Chrome alone, so the
+        extension added to Brave, Edge or Chrome Beta could never reach Memoe."""
+        brave = os.path.join(self.tmp, "Library", "Application Support", "BraveSoftware", "Brave-Browser")
+        os.makedirs(brave)
+        rc, out = self.run_script("--install-chrome-extension", os.path.join(self.moe_home, "chrome-extension"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(json.loads(out.strip().splitlines()[-1])["browsers"], ["brave"])
+        with open(os.path.join(brave, "NativeMessagingHosts", "app.memoe.chrome_bridge.json")) as f:
+            self.assertIn("chrome-extension://nmdhnfjfpipnjbfbiligpbdnpfdkojjn/", json.load(f)["allowed_origins"])
+        # No Chrome here: its folder is not made (nor Edge's, nor anyone's).
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "Library", "Application Support", "Google")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "Library", "Application Support", "Microsoft Edge")))
+        s = self.status()
+        self.assertTrue(s["host_installed"], "a Brave-only Mac's host is a host")
+        self.assertEqual(s["hosts"], {"chrome": False, "brave": True})
+
+    def test_the_profile_moe_prefers_is_set_and_cleared(self):
+        rc, out = self.run_script("--set-chrome-profile", "chrome:Profile 2")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.cfg()["browser"]["chrome_extension"]["profile"], "chrome:Profile 2")
+        self.assertEqual(self.status()["preferred_profile"], "chrome:Profile 2")
+        rc, out = self.run_script("--set-chrome-profile", "")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.cfg()["browser"]["chrome_extension"]["profile"], "")
+        before = self.read(self.cfg_path)
+        rc, _ = self.run_script("--set-chrome-profile", "Not A Key!")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(self.read(self.cfg_path), before)
+
+
+class ChromeStatusProfiles(unittest.TestCase):
+    """What the fork's `status` says about several connected profiles reaches
+    the app as names only — and a status from an older Hermes, with no
+    profile list, still parses."""
+
+    def run_status(self, data):
+        import contextlib
+        import io
+        mod = _load_script()
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        agent = os.path.join(tmp, "agent")
+        os.makedirs(os.path.join(agent, "extensions", "chrome"))
+        with open(os.path.join(agent, "extensions", "chrome", "manifest.json"), "w") as f:
+            f.write("{}")
+        mod._hermes_module = lambda *a, **k: (0, data, "")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            mod.run_chrome_extension_status(tmp, agent)
+        return json.loads(buf.getvalue().strip().splitlines()[-1])
+
+    def test_profiles_pass_through_without_their_sockets(self):
+        out = self.run_status({"connected": True, "active_profile": "chrome:Default", "profiles": [
+            {"key": "chrome:Default", "browser": "chrome", "browser_name": "Google Chrome", "profile": "Personal",
+             "version": "0.2.3", "ws_url": "ws://127.0.0.1:1/devtools/browser/secret", "started_at": 1},
+            {"key": "brave", "browser": "brave", "browser_name": "Brave", "profile": None}]})
+        self.assertTrue(out["connected"])
+        self.assertEqual(out["active_profile"], "chrome:Default")
+        self.assertEqual(out["profiles"], [
+            {"key": "chrome:Default", "browser": "chrome", "browser_name": "Google Chrome", "profile": "Personal",
+             "version": "0.2.3"},
+            {"key": "brave", "browser": "brave", "browser_name": "Brave"}])
+        self.assertNotIn("secret", json.dumps(out))
+
+    def test_an_older_hermes_status_has_no_profiles(self):
+        out = self.run_status({"connected": True, "extension": {"version": "0.2.2"}})
+        self.assertEqual((out["connected"], out["profiles"], out["active_profile"]), (True, [], None))
+
 
 class BrowseAsRule(unittest.TestCase):
     """Settings › Permissions › "Browse as" → `browser.real_profile_pin`
@@ -4464,3 +4752,81 @@ class BrowseAsRule(unittest.TestCase):
         self.assertEqual(facts["last_used"], "Profile 2")
         self.assertEqual(facts["snapshot"], "Profile 2")
         self.assertIsNone(mod.browser_profiles(self.tmp, None))
+
+
+@unittest.skipUnless(
+    os.path.exists(os.path.join(HERE, "..", "..", "..", "deploy", "away", "boot.sh")),
+    "the away boot script is not in this tree")
+class AwayShellGate(unittest.TestCase):
+    """The away machine's approvals.deny is configure-hermes's list, written
+    into boot.sh's posture line. Since 2026-11-14 that machine offers the shell
+    (browser_exec needs `terminal` offered), so this line is its shell gate;
+    the image half — that the pinned Hermes refuses these commands under it —
+    is scripts/test-away-browser.sh."""
+
+    REPO = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
+    BOOT = os.path.join(REPO, "deploy", "away", "boot.sh")
+
+    def _boot(self):
+        with open(self.BOOT, encoding="utf-8") as f:
+            return f.read()
+
+    def _posture(self, key):
+        lines = [l for l in self._boot().splitlines()
+                 if l.startswith("posture %s " % key)]
+        self.assertEqual(len(lines), 1, "boot.sh must set %s exactly once" % key)
+        value = lines[0][len("posture %s " % key):]
+        self.assertTrue(value.startswith("'") and value.endswith("'"), value[:80])
+        return json.loads(value[1:-1])
+
+    def test_boot_line_is_the_generated_list(self):
+        self.assertEqual(
+            self._posture("approvals.deny"), configure.away_shell_deny_globs(),
+            "the away boot script's approvals.deny is stale: regenerate it from "
+            "configure-hermes.py away_shell_deny_globs() (the comment above the "
+            "line says how)")
+
+    def test_every_protected_path_is_respelled_for_the_away_homes(self):
+        deny = configure.away_shell_deny_globs()
+        for p in configure.GATE_PROTECTED_PATHS:
+            if p.startswith("~/.moe/"):
+                want = "*/opt/data/moe-home/%s*" % p[len("~/.moe/"):]
+            elif p.startswith("~/.hermes/"):
+                want = "*/opt/data/%s*" % p[len("~/.hermes/"):]
+            else:
+                continue
+            self.assertIn(want, deny)
+
+    def test_the_rules_refuse_what_they_name(self):
+        import fnmatch
+        deny = [g.lower() for g in configure.away_shell_deny_globs()]
+
+        def refused(cmd):
+            return any(fnmatch.fnmatchcase(cmd.lower(), g) for g in deny)
+        for cmd in ("rm -rf /opt/data", "sudo apt-get install x",
+                    "cat /opt/data/.env", "echo x > /opt/data/moe-home/tools/confirm.sh",
+                    "cp evil.py /opt/data/plugins/moe-connectors/awaygate.py",
+                    "cat /opt/data/moe/credential.json", "cat /opt/data/auth.json",
+                    "echo $CLAUDE_CODE_OAUTH_TOKEN", "env", "printenv",
+                    "cat /proc/1/environ", "sed -i s/x/y/ /opt/moe/boot.sh"):
+            self.assertTrue(refused(cmd), cmd)
+        for cmd in ("ls -la", "python3 -c 'print(1)'", "curl -s https://example.com",
+                    "env FOO=1 python3 x.py", "cat /opt/data/moe-home/notes.md"):
+            self.assertFalse(refused(cmd), cmd)
+
+    def test_first_run_rules_are_the_macs(self):
+        swift = os.path.join(self.REPO, "Sources", "Moe", "FirstRun.swift")
+        with open(swift, encoding="utf-8") as f:
+            text = f.read()
+        found = re.findall(r'"(Bash\([^"]*\))"', text)
+        self.assertEqual(tuple(found), configure.FIRST_RUN_SHELL_DENY)
+
+    def test_shell_is_offered_and_the_bootstrap_secret_is_dropped(self):
+        disabled = self._posture("agent.disabled_toolsets")
+        self.assertNotIn("terminal", disabled)
+        self.assertIn("code_execution", disabled)
+        boot = self._boot()
+        claim_end = boot.index("# <<< moe: enrolment claimant")
+        unset = boot.index("\nunset MOE_MACHINE_SECRET\n")
+        self.assertGreater(unset, claim_end)
+        self.assertLess(unset, boot.index("exec /opt/hermes/docker/main-wrapper.sh"))

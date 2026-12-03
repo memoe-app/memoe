@@ -124,6 +124,11 @@ CREATE TABLE delivery_obligations (
     updated_at REAL NOT NULL,
     adapter_profile TEXT
 );
+CREATE TABLE gateway_routing (
+    scope TEXT NOT NULL DEFAULT '', session_key TEXT NOT NULL, entry_json TEXT NOT NULL,
+    updated_at REAL NOT NULL, PRIMARY KEY (scope, session_key)
+);
+CREATE TABLE session_admissions (admission_id TEXT, target_session_id TEXT, status TEXT);
 """
 
 SLACK_SID = "6b1f2a3c-0000-4000-8000-00000000s1ac"
@@ -176,12 +181,16 @@ def seed_store(path):
                      SLACK_THINK if (sid == SLACK_SID and role == "assistant" and content) else None))
     for oid, key, plat, chat, content, state in (
         ("ob-slack-1", SLACK_KEY, "slack", "C0ABCDEF", SLACK_REPLY, "delivered"),
-        ("ob-slack-2", SLACK_KEY, "slack", "C0ABCDEF", "a reply still waiting to be sent", "pending"),
+        # Another conversation's: one owed in this one holds its words (RecoveryTest).
+        ("ob-slack-2", SLACK_KEY + ":other", "slack", "C0ABCDEF", "a reply still waiting to be sent", "pending"),
         ("ob-tg-1", TG_KEY, "telegram", "5550001107", TG_REPLY, "delivered"),
     ):
         con.execute("INSERT INTO delivery_obligations(obligation_id, session_key, platform, chat_id,"
                     " content, state, created_at, updated_at, adapter_profile) VALUES (?,?,?,?,?,?,1,1,'default')",
                     (oid, key, plat, chat, content, state))
+    for key, sid in ((SLACK_KEY, SLACK_SID), (TG_KEY, TG_SID)):
+        con.execute("INSERT INTO gateway_routing(session_key, entry_json, updated_at) VALUES (?,?,1)",
+                    (key, json.dumps({"session_key": key, "session_id": sid})))
     con.commit()
     con.close()
 
@@ -250,7 +259,8 @@ class _Scratch(unittest.TestCase):
     shapes; the helpers every test reads through."""
 
     def setUp(self):
-        self._env = {k: os.environ.get(k) for k in ("HERMES_HOME", "MOE_HOME", "MOE_NO_VERBATIM_DELAYS")}
+        self._env = {k: os.environ.get(k) for k in ("HERMES_HOME", "MOE_HOME", "MOE_NO_VERBATIM_DELAYS",
+                                                     "MOE_NO_VERBATIM_RETRY")}
         self.hermes = tempfile.mkdtemp(prefix="moe-no-verbatim-hermes-")
         self.moe = tempfile.mkdtemp(prefix="moe-no-verbatim-moe-")
         os.environ["HERMES_HOME"] = self.hermes
@@ -285,9 +295,10 @@ class _Scratch(unittest.TestCase):
 
     def settle(self):
         """The startup sweep and the deferred passes are background tasks;
-        run the loop until every one of them has finished."""
-        while self.mod._pending:
-            self.go(asyncio.gather(*list(self.mod._pending), return_exceptions=True))
+        run the loop until every one of them has finished. Not the retry
+        task: it lives as long as something is held."""
+        while self.mod._pending - {self.mod._retry_task}:
+            self.go(asyncio.gather(*(self.mod._pending - {self.mod._retry_task}), return_exceptions=True))
 
     def q(self, sql, *args):
         con = sqlite3.connect(self.db)
@@ -446,6 +457,8 @@ class NoVerbatimHookTest(_Scratch):
         con = sqlite3.connect(self.db)
         con.execute("INSERT INTO messages(session_id, role, content, timestamp) VALUES (?,?,?,?)",
                     (SLACK_SID, "user", late_ask, 6.0))
+        con.execute("INSERT INTO messages(session_id, role, content, timestamp) VALUES (?,?,?,?)",
+                    (SLACK_SID, "assistant", "Moved that one too.", 7.0))
         con.commit(); con.close()
         self.assertIn(late_ask, self.blob(), "the late row must exist before the deferred pass")
         self.go(asyncio.sleep(0.4))
@@ -456,7 +469,8 @@ class NoVerbatimHookTest(_Scratch):
         empty variable as unset and scheduled the default passes anyway."""
         os.environ["MOE_NO_VERBATIM_DELAYS"] = ""
         self.go(self.mod.handle("agent:end", SLACK_CTX))
-        self.assertEqual(len(self.mod._pending), 0)
+        # Only the retry task: the fixture has a reply still owed elsewhere.
+        self.assertEqual(self.mod._pending, {self.mod._retry_task})
         os.environ.pop("MOE_NO_VERBATIM_DELAYS")
         self.assertEqual(self.mod._delays(), [2.0, 15.0, 90.0])
         os.environ["MOE_NO_VERBATIM_DELAYS"] = "1, x, -3, 0.5"
@@ -483,7 +497,7 @@ class NoVerbatimHookTest(_Scratch):
         os.utime(self.slack_jsonl, (st.st_atime, st.st_mtime - 100))
         counts = self.mod.scrub_session(SLACK_SID)
         self.assertEqual(counts, {"sessions": 1, "messages": 0, "titles": 0, "obligations": 0,
-                                  "failed": 0, "transcript_lines": 0})
+                                  "failed": 0, "held": 0, "transcript_lines": 0})
         self.assertEqual(os.stat(self.slack_jsonl).st_mtime, st.st_mtime - 100, "the file was rewritten for nothing")
         self.assertEqual(self.rows(SLACK_SID), rows)
 
@@ -746,6 +760,327 @@ class ReviewFindingsTest(_Scratch):
                                  (("attachment", 0), ("queue-operation", 1), ("user", 2), ("assistant", 3),
                                   ("assistant", 4), ("user", 5), ("assistant", 6), ("user", 7))] + [None, None])
         self.assertEqual(glob_tmp(os.path.dirname(self.slack_jsonl)), [], "a temp file was left behind")
+
+
+class RecoveryTest(_Scratch):
+    """No word goes while Hermes could still need it. A gateway killed after
+    `agent:end` and before its reply was recorded rebuilt that reply from
+    `messages`, which this hook had already rewritten: the reply was lost and
+    MARKER was recorded as the one owed (reproduced 2026-11-29)."""
+
+    def sql(self, sql, *args):
+        con = sqlite3.connect(self.db)
+        con.execute(sql, args)
+        con.commit()
+        con.close()
+
+    def route(self, **fields):
+        self.sql("UPDATE gateway_routing SET entry_json=? WHERE session_key=?",
+                 json.dumps({"session_key": SLACK_KEY, "session_id": SLACK_SID, **fields}), SLACK_KEY)
+
+    def everything(self):
+        return (self.q("SELECT * FROM messages ORDER BY id"), self.q("SELECT * FROM sessions ORDER BY id"),
+                self.q("SELECT * FROM delivery_obligations ORDER BY obligation_id"), self.read(self.slack_jsonl))
+
+    def assertHeld(self):
+        before = self.everything()
+        for event, ctx in (("agent:end", SLACK_CTX), ("gateway:startup", {})):
+            self.go(self.mod.handle(event, ctx))
+            self.settle()
+            self.assertEqual(self.everything(), before, "words Hermes may still need were changed at " + event)
+        self.assertTrue(self.mod._waiting, "and it must be tried again")
+
+    def assertCleaned(self):
+        self.mod.scrub_session(SLACK_SID)
+        self.assertNotIn(SLACK_REPLY, self.blob())
+        self.assertNotIn(SLACK_ASK, self.read(self.slack_jsonl))
+
+    def test_a_marked_turn(self):
+        self.route(active_turn_token="t1")
+        self.assertHeld()
+        self.route()
+        self.assertCleaned()
+
+    def test_an_interrupted_turn_that_will_be_run_again(self):
+        self.route(resume_pending=True, last_resume_marked_at="2026-01-01T00:00:00")
+        self.assertHeld()          # no Hermes loaded, so no rule that says it is over
+
+    def test_an_interrupted_turn_is_over_by_hermess_own_rule(self):
+        import sys
+        import types
+        import unittest.mock as mock
+        seen = []
+        run = types.SimpleNamespace(_is_fresh_gateway_interruption=lambda at, window_secs: (
+            seen.append((at.year, window_secs)), at.year >= 2026)[1])
+        life = types.SimpleNamespace(auto_continue_freshness_window=lambda: 3600.0)
+        with mock.patch.dict(sys.modules, {"gateway.run": run, "gateway.session_lifecycle": life}):
+            self.route(resume_pending=True, last_resume_marked_at="2026-01-01T00:00:00")
+            self.assertHeld()
+            self.route(resume_pending=True, last_resume_marked_at="2025-01-01T00:00:00")
+            self.assertCleaned()
+        self.assertIn((2025, 3600.0), seen)
+
+    def test_a_reply_still_owed(self):
+        for state in ("pending", "attempting", "failed", "a state this hook has never heard of"):
+            self.sql("UPDATE delivery_obligations SET state=?, created_at=1 WHERE obligation_id='ob-slack-1'", state)
+            self.assertHeld()
+        self.sql("UPDATE delivery_obligations SET state='abandoned' WHERE obligation_id='ob-slack-1'")
+        self.assertCleaned()
+        self.assertEqual(self.q("SELECT content FROM delivery_obligations WHERE obligation_id='ob-slack-1'"), [("",)],
+                         "a reply given up on is not kept either")
+
+    def test_a_reply_past_hermess_own_limit_is_not_owed(self):
+        import sys
+        import types
+        import unittest.mock as mock
+        self.sql("UPDATE delivery_obligations SET created_at=?", __import__("time").time() - 100)
+        self.sql("UPDATE delivery_obligations SET state='attempting' WHERE obligation_id='ob-slack-1'")
+        with mock.patch.dict(sys.modules, {"gateway.delivery_ledger": types.SimpleNamespace(STALE_AFTER_SECONDS=1000)}):
+            self.assertHeld()
+        with mock.patch.dict(sys.modules, {"gateway.delivery_ledger": types.SimpleNamespace(STALE_AFTER_SECONDS=50)}):
+            self.assertCleaned()
+
+    def test_a_message_running_or_unknown(self):
+        self.sql("INSERT INTO session_admissions VALUES ('a', ?, 'started')", SLACK_SID)
+        for status in ("started", "unknown"):
+            self.sql("UPDATE session_admissions SET status=?", status)
+            self.assertHeld()
+        self.sql("UPDATE session_admissions SET status='terminal'")
+        self.assertCleaned()
+
+    def test_the_state_is_missing_or_cannot_be_read(self):
+        self.sql("UPDATE gateway_routing SET entry_json='{not json' WHERE session_key=?", TG_KEY)
+        self.assertHeld()
+        self.sql("DROP TABLE gateway_routing")
+        self.assertHeld()
+
+    def test_a_compressed_turn_holds_the_conversation_it_came_from(self):
+        self.sql("INSERT INTO sessions(id, source, parent_session_id, started_at) VALUES ('child','slack',?,2)", SLACK_SID)
+        self.route(session_id="child", active_turn_token="t1")
+        self.sql("UPDATE sessions SET session_key=NULL")      # only the parent link says so
+        self.assertHeld()
+
+    def test_another_conversations_delivered_reply_waits_for_its_own_turn(self):
+        """Hermes compares that content to avoid sending it a second time."""
+        other = SLACK_KEY + ":other"
+        self.sql("UPDATE delivery_obligations SET state='delivered' WHERE obligation_id='ob-slack-2'")
+        self.sql("INSERT INTO gateway_routing(session_key, entry_json, updated_at) VALUES (?,?,1)",
+                 other, json.dumps({"session_id": "x", "active_turn_token": "t2"}))
+        self.assertCleaned()
+        self.assertEqual(self.q("SELECT content FROM delivery_obligations WHERE obligation_id='ob-slack-2'"),
+                         [("a reply still waiting to be sent",)])
+
+    def test_a_turn_that_starts_while_the_pass_waits_for_the_store(self):
+        """The check is inside the rewriting transaction, not before it."""
+        import threading
+        con = sqlite3.connect(self.db, isolation_level=None, check_same_thread=False)
+        con.execute("BEGIN IMMEDIATE")
+        out = []
+        t = threading.Thread(target=lambda: out.append(self.mod.scrub_session(SLACK_SID)))
+        t.start()
+        t.join(0.4)
+        self.assertTrue(t.is_alive(), "the pass must be waiting for the store")
+        con.execute("UPDATE gateway_routing SET entry_json=? WHERE session_key=?",
+                    (json.dumps({"session_id": SLACK_SID, "active_turn_token": "t3"}), SLACK_KEY))
+        con.execute("COMMIT")
+        con.close()
+        t.join(5)
+        self.assertEqual((out[0]["held"], out[0]["messages"]), (1, 0))
+        self.assertIn(SLACK_REPLY, self.blob())
+
+    def test_what_was_held_is_cleaned_with_no_other_message_or_restart(self):
+        self.sql("DELETE FROM delivery_obligations WHERE obligation_id='ob-slack-2'")
+        for event, ctx in (("agent:end", SLACK_CTX), ("gateway:startup", {})):
+            with self.subTest(event):
+                os.environ["MOE_NO_VERBATIM_RETRY"] = "0.1"
+                self.sql("UPDATE messages SET content=? WHERE session_id=? AND role='assistant'"
+                         " AND tool_calls IS NULL", SLACK_REPLY, SLACK_SID)
+                self.route(active_turn_token="t1")
+                self.go(self.mod.handle(event, ctx))
+                self.go(asyncio.sleep(0.35))
+                self.assertIn(SLACK_REPLY, self.blob(), "several tries, still held")
+                self.route()
+                self.go(asyncio.sleep(0.5))
+                self.assertNotIn(SLACK_REPLY, self.blob())
+                self.assertTrue(self.mod._retry_task.done(), "nothing left, so nothing keeps running")
+        self.assertEqual(len(self.read(os.path.join(self.moe, "logs", "no-verbatim.jsonl")).splitlines()), 2,
+                         "a try that changed nothing leaves no receipt")
+
+
+    # -- state Hermes keeps outside the store ---------------------------------
+    def spool(self, **payload):
+        d = os.path.join(self.hermes, "pending_messages")
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, "pending-1.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        return p
+
+    def test_messages_hermes_has_still_to_write_to_the_store(self):
+        for payload in ({"session_key": SLACK_KEY, "reason": "shutdown", "data": {"text": "x"}},
+                        {"session_key": SLACK_SID, "reason": "transcript_cap_drop",
+                         "data": {"session_id": SLACK_SID, "message": {"role": "user", "content": "x"}}}):
+            path = self.spool(**payload)
+            self.assertHeld()
+        os.unlink(path)
+        self.assertCleaned()
+
+    def test_a_snapshot_hermes_never_replays_holds_nothing(self):
+        self.spool(session_key=SLACK_KEY, reason="shutdown-with-unpersisted-agent-history", messages=[])
+        self.assertCleaned()
+
+    def test_a_message_nobody_has_answered_is_kept_until_somebody_does(self):
+        self.mod.scrub_session(SLACK_SID)
+        ask = "and is the Oslo one still on"
+        self.sql("INSERT INTO messages(session_id, role, content, timestamp) VALUES (?,'user',?,6)", SLACK_SID, ask)
+        self.sql("INSERT INTO messages(session_id, role, content, tool_calls, timestamp)"
+                 " VALUES (?,'assistant','Let me look.',?,7)", SLACK_SID, TOOL_ARGS)
+        self.assertHeld()          # a step on the way is not an answer
+        self.sql("INSERT INTO messages(session_id, role, content, timestamp) VALUES (?,'assistant','It is.',8)", SLACK_SID)
+        self.mod.scrub_session(SLACK_SID)
+        self.assertNotIn(ask, self.blob())
+
+    def test_an_unanswered_message_goes_when_the_conversation_has_ended(self):
+        self.mod.scrub_session(SLACK_SID)
+        self.sql("ALTER TABLE sessions ADD COLUMN ended_at REAL")
+        ask = "never mind about Oslo"
+        self.sql("INSERT INTO messages(session_id, role, content, timestamp) VALUES (?,'user',?,6)", SLACK_SID, ask)
+        self.assertHeld()
+        self.sql("UPDATE sessions SET ended_at=9 WHERE id=?", SLACK_SID)
+        self.mod.scrub_session(SLACK_SID)
+        self.assertNotIn(ask, self.blob())
+
+    def mirror(self, text):
+        os.makedirs(os.path.join(self.hermes, "sessions"), exist_ok=True)
+        with open(os.path.join(self.hermes, "sessions", "sessions.json"), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_a_turn_marked_only_in_sessions_json(self):
+        entry = {"session_id": SLACK_SID, "active_turn_token": "t1", "active_turn_started_at": "2026-01-01T00:00:00+00:00"}
+        self.mirror(json.dumps({"_README": "x", SLACK_KEY: entry}))
+        self.assertCleaned()       # the table has this conversation, and it decides
+
+    def test_a_turn_marked_only_in_sessions_json_with_no_row_in_the_table(self):
+        entry = {"session_id": SLACK_SID, "active_turn_token": "t1", "active_turn_started_at": "2026-01-01T00:00:00+00:00"}
+        self.sql("DELETE FROM gateway_routing WHERE session_key=?", SLACK_KEY)
+        self.mirror(json.dumps({"_README": "x", SLACK_KEY: entry}))
+        self.assertHeld()
+        self.mirror("{not json")
+        self.assertHeld()
+        self.mirror("{}")
+        self.assertCleaned()
+
+    # -- the transcript -------------------------------------------------------
+    def test_a_transcript_that_changed_since_it_was_read_is_left_for_the_next_pass(self):
+        real = self.mod._has_words
+        prepare = self.mod._prepare_transcript
+        new = json.dumps({"type": "user", "message": {"role": "user", "content": "a new turn's line"}}) + "\n"
+
+        def late(path):
+            out = prepare(path)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(new)
+            return out
+        self.mod._prepare_transcript = late
+        self.mod.scrub_session(SLACK_SID)
+        self.assertIn(new, self.read(self.slack_jsonl), "a line written meanwhile was lost")
+        self.assertIn(SLACK_SID, self.mod._waiting)
+        self.assertEqual(glob_tmp(os.path.dirname(self.slack_jsonl)), [])
+        self.mod._prepare_transcript = prepare
+        self.mod.scrub_session(SLACK_SID)
+        self.assertNotIn(SLACK_ASK, self.read(self.slack_jsonl))
+        self.assertIs(self.mod._has_words, real)
+
+    def test_no_turn_can_start_while_the_transcript_is_swapped(self):
+        """Hermes writes to the store before a turn starts."""
+        real, tried = os.replace, []
+
+        def swap(a, b):
+            con = sqlite3.connect(self.db, timeout=0)
+            try:
+                con.execute("INSERT INTO session_admissions VALUES ('b', ?, 'started')", (SLACK_SID,))
+                tried.append("started")
+            except sqlite3.OperationalError as e:
+                tried.append(str(e))
+            finally:
+                con.close()
+            real(a, b)
+        self.mod.os.replace = swap
+        try:
+            self.mod.scrub_session(SLACK_SID)
+        finally:
+            self.mod.os.replace = real
+        self.assertEqual(tried, ["database is locked"])
+
+    # -- the retry task -------------------------------------------------------
+    def test_there_is_one_retry_task_and_an_error_does_not_end_it(self):
+        self.sql("DELETE FROM delivery_obligations WHERE obligation_id='ob-slack-2'")
+        os.environ["MOE_NO_VERBATIM_RETRY"] = "0.05"
+        self.route(active_turn_token="t1")
+        self.go(self.mod.handle("agent:end", SLACK_CTX))
+        task = self.mod._retry_task
+        for event, ctx in (("agent:end", SLACK_CTX), ("gateway:startup", {}), ("agent:end", SLACK_CTX)):
+            self.go(self.mod.handle(event, ctx))
+        self.settle()
+        self.assertIs(self.mod._retry_task, task)
+        self.assertEqual(self.mod._pending, {task})
+        good, calls = self.mod._pass, []
+
+        async def bad(*a):
+            calls.append(a)
+            raise RuntimeError("anything")
+        self.mod._pass = bad
+        self.go(asyncio.sleep(0.3))
+        self.assertGreater(len(calls), 1)
+        self.assertFalse(task.done())
+        self.mod._pass = good
+        real = self.mod._connect
+        self.mod._connect = lambda p: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O error"))
+        self.go(asyncio.sleep(0.3))
+        self.assertFalse(task.done())
+        self.mod._connect = real
+        self.route()
+        self.go(asyncio.sleep(0.4))
+        self.assertNotIn(SLACK_REPLY, self.blob())
+        self.assertTrue(task.done())
+
+    def test_the_retry_task_does_not_hold_up_shutdown(self):
+        import time
+        self.route(active_turn_token="t1")
+
+        async def gateway():
+            await self.mod.handle("agent:end", SLACK_CTX)
+            self.assertFalse(self.mod._retry_task.done())
+        at = time.monotonic()
+        asyncio.run(gateway())
+        self.assertLess(time.monotonic() - at, 2)
+        self.assertTrue(self.mod._retry_task.cancelled())
+
+    def test_a_restart_picks_up_what_was_held(self):
+        self.route(active_turn_token="t1")
+        self.assertHeld()
+        self.route()
+        self.mod = load()          # nothing remembered
+        self.go(self.mod.handle("gateway:startup", {}))
+        self.settle()
+        self.assertNotIn(SLACK_REPLY, self.blob())
+
+    def test_a_reply_whose_conversation_is_gone_is_emptied_once_sent(self):
+        self.mod.scrub_session(SLACK_SID)
+        where = "SELECT content FROM delivery_obligations WHERE obligation_id='ob-slack-2'"
+        self.assertEqual(self.q(where), [("a reply still waiting to be sent",)])
+        self.assertIn("", self.mod._waiting)
+        self.sql("UPDATE delivery_obligations SET state='delivered' WHERE obligation_id='ob-slack-2'")
+        self.mod.scrub_sessions([""])
+        self.assertEqual(self.q(where), [("",)])
+
+    def test_unreadable_state_is_said_once_and_without_words(self):
+        self.sql("UPDATE gateway_routing SET entry_json=? WHERE session_key=?", "{" + SLACK_ASK, TG_KEY)
+        with self.assertLogs("gateway.moe-no-verbatim", "WARNING") as logs:
+            self.mod.scrub_session(SLACK_SID)
+            self.mod.sweep_all()
+        self.assertEqual(len(logs.output), 1)
+        self.assertNotIn("Berlin", logs.output[0])
 
 
 def glob_tmp(d):

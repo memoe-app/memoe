@@ -75,4 +75,21 @@ struct ConfirmWaitTests {
     @Test func theReminderWaitsLongerThanAStepRepeat() {
         #expect(ConfirmWait.reminderAfter > 12)
     }
+
+    /// The signal that sets a card aside only ever goes to the card: the pid
+    /// arrives on a notification any process can post.
+    @Test func onlyTheCardIsEverSignalled() {
+        #expect(ConfirmWait.isTheCard(processNamed: "moe-confirm"))
+        #expect(ConfirmWait.isTheCard(processNamed: "MoeConfirm"))
+        #expect(!ConfirmWait.isTheCard(processNamed: "Moe"))
+        #expect(!ConfirmWait.isTheCard(processNamed: "Telegram"))
+        #expect(!ConfirmWait.isTheCard(processNamed: ""))
+    }
+
+    /// Spoken over, the card is closed and the brain is told so — never that
+    /// anything was sent, and never the words (the app does not have them).
+    @Test func theBrainIsToldTheCardWasClosedUnsent() {
+        #expect(ConfirmWait.setAsideNote.contains("nothing was sent or done"))
+        #expect(ConfirmWait.setAsideNote.contains("ask again"))
+    }
 }

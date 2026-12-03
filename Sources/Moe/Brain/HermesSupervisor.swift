@@ -123,6 +123,9 @@ final class HermesSupervisor {
     /// PID of the gateway itself, as reported by the wrapper. The wrapper's
     /// own PID is `process.processIdentifier`. 0 until parsed.
     private var gatewayPID: pid_t = 0
+    /// The last gateway was one this Moe started, not one it adopted: only
+    /// then is the browser that gateway drives Moe's to close.
+    private var startedGateway = false
     private var firstStdoutLinePending = true
     private var stdoutRemainder = Data()
     private var waiters: [(Result<Void, Failure>) -> Void] = []
@@ -517,8 +520,11 @@ final class HermesSupervisor {
         var wrapper: Process?
         var gateway: pid_t = 0
         var leftovers: [(wrapper: Process, gateway: pid_t)] = []
+        var closeBrowsers = false
         queue.sync {
             shuttingDown = true
+            closeBrowsers = startedGateway
+            startedGateway = false
             restartTimer?.cancel(); restartTimer = nil
             quietRetryTimer?.cancel(); quietRetryTimer = nil
             adoptedWatch?.cancel(); adoptedWatch = nil
@@ -554,7 +560,11 @@ final class HermesSupervisor {
             }
             Log.write("hermes gateway: stopped")
         }
-        sweepDrivenBrowsers()
+        // An adopted gateway goes on running, and so does its browser. A
+        // supervisor that never started one has no browser either: until
+        // 2026-11-30 a command-line run that only called stop() closed the
+        // browser a running Moe was using.
+        if closeBrowsers { sweepDrivenBrowsers() }
         // Dropping the lifeline last: if the wrapper somehow survived all of
         // the above, its stdin closing is one more reason for it to leave.
         queue.sync {
@@ -645,6 +655,7 @@ final class HermesSupervisor {
 
     private func becomeReadyLocked(owned: Bool) {
         state = .ready(owned: owned)
+        if !owned { startedGateway = false }
         if quietRetries > 0 {
             Log.write("hermes gateway: back, on silent attempt \(quietRetries) after giving up")
             quietRetries = 0
@@ -863,6 +874,7 @@ final class HermesSupervisor {
         }
 
         process = p
+        startedGateway = true
         launchedAt = Date()
         gatewayPID = 0
         lifeline = life
@@ -1401,11 +1413,14 @@ enum HermesKey {
         config.hermesKey.isEmpty ? keyFromHermesEnv() : config.hermesKey
     }
 
+    static var envURL: URL {
+        HermesHome.resolve(env: nil, userHome: FileManager.default.homeDirectoryForCurrentUser.path)
+            .appendingPathComponent(".env")
+    }
+
     /// Quotes and `export` are tolerated.
     static func keyFromHermesEnv() -> String {
-        let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".hermes/.env")
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return "" }
+        guard let text = try? String(contentsOf: envURL, encoding: .utf8) else { return "" }
         for raw in text.split(whereSeparator: \.isNewline) {
             var line = raw.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("export ") { line = String(line.dropFirst(7)) }

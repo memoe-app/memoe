@@ -1176,9 +1176,19 @@ def composio_connections(cfg, max_age=0, timeout=25):
     subprocess answers for every service at once — a call per row would make
     opening Connections cost five round trips.
     """
-    if "composio" not in (cfg.get("mcp_servers") or {}):
-        return []
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "composio.py")
+    brain_off = "composio" not in (cfg.get("mcp_servers") or {})
+    if brain_off:
+        # No server in the brain. Usually that is simply no Composio — and
+        # then nothing, offline. But with a Composio key on this Mac it is
+        # configure-hermes.py having dropped the server (no session could be
+        # made), and the person's Google sign-ins at Composio are still live:
+        # their rows read "connected" from Composio's record while the brain
+        # could not reach one of them. So they are listed, as needs-setup,
+        # and the reason is said once at the top of the screen.
+        why = composio_brain_off_why()
+        if why is None or not os.path.exists(script):
+            return []
     if not os.path.exists(script):
         return []
     try:
@@ -1218,14 +1228,16 @@ def composio_connections(cfg, max_age=0, timeout=25):
         # INITIALIZING is the exception and the reason this is three cases and
         # not two: a sign-in that was begun and never finished IS unfinished
         # business of yours, and the person is the only one who can finish it.
-        if connected:
+        if connected and brain_off:
+            state, detail = "needs-setup", "signed in, but Moe can't use it yet — press Connect to try again"
+        elif connected:
             state, detail = "ok", "connected"
         elif started:
             state, detail = "needs-setup", "sign-in started but not finished"
         else:
             state, detail = "not-connected", "not connected — sign in once and Moe can use it"
         tools = row.get("tools")
-        if connected and tools:
+        if connected and tools and not brain_off:
             detail = "signed in — %s things Moe can do here" % tools
         # Moe's cleanup at the broker is still pending for it (composio.py
         # rows(), `cleanup_pending`). The app keeps Disconnect on such a row
@@ -1246,7 +1258,27 @@ def composio_connections(cfg, max_age=0, timeout=25):
             # a personal and a work account cannot tell them apart.
             "accounts": row.get("accounts") or [],
         })
+    if brain_off and any(r["state"] == "needs-setup" for r in out):
+        # The screen's one warning line (ConnectionsModel: kind "hermes").
+        out.append({"kind": "hermes", "name": "composio", "label": "Composio", "auth": "none",
+                    "state": "needs-setup", "detail": composio_brain_off_why()})
     return out
+
+
+COMPOSIO_BRAIN_OFF = ("Your Google and other Composio sign-ins are fine, but Moe's brain could not "
+                      "connect to them, so it cannot use them yet. Press Connect on one to try again, "
+                      "or quit Memoe and open it again.")
+
+
+def composio_brain_off_why():
+    """The sentence for a Composio key on this Mac with no Composio server in
+    the brain, or None when there is no key (no Composio at all, nothing to
+    fix). The cause stays where a developer looks — configure's to-do, in
+    moe-configure-todo.json and `composio.py brain` — because it is a stderr line;
+    the screen says what is wrong and what fixes it."""
+    if "COMPOSIO_API_KEY" not in env_keys():
+        return None
+    return COMPOSIO_BRAIN_OFF
 
 
 def all_connections(kinds=None, composio_max_age=0, composio_timeout=25):
@@ -1602,6 +1634,58 @@ def github_cli_signed_in():
     return False
 
 
+# ── Moe in your Chrome ───────────────────────────────────────────────────
+# The extension lane (the Hermes fork's tools/browser_chrome_extension.py) is
+# not a connector, an MCP server or a Composio service, so nothing above
+# named it — and this file tells the model "do not tell the person something
+# is not connected without checking this list first". On a fresh install the
+# Connections pane said Connected and Moe, reading this list, said it was not.
+# So the lane gets a line, built from two facts only: the switch and whether
+# any profile's host is live. Never a profile count or name — those change
+# when the person opens a window, and a changed prompt respawns the child.
+
+
+def _chrome_bridge_live(path):
+    """One host's handshake file: ours (owner, 0600), loopback, its pid alive."""
+    try:
+        st = os.stat(path)
+        if st.st_uid != os.getuid() or st.st_mode & 0o077:
+            return False
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        url = str(data.get("ws_url") or "")
+        pid = data.get("pid")
+        if not url.startswith("ws://127.0.0.1:") or type(pid) is not int or pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass
+        return True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def chrome_lane_state(cfg=None):
+    """"connected" (on, and some profile's extension is live), "not_connected"
+    (on, none live), or None (off, or never set up). Reads files only."""
+    cfg = config() if cfg is None else cfg
+    ce = ((cfg.get("browser") or {}) if isinstance(cfg.get("browser"), dict) else {}).get("chrome_extension")
+    if not (isinstance(ce, dict) and ce.get("enabled") is True):
+        return None
+    d = os.path.join(H.hermes_home(), "chrome-bridge")
+    try:
+        names = [n for n in os.listdir(d)
+                 if n == "bridge.json" or (n.startswith("bridge-") and n.endswith(".json"))]
+    except OSError:
+        names = []
+    if any(_chrome_bridge_live(os.path.join(d, n)) for n in names):
+        return "connected"
+    return "not_connected"
+
+
 def cmd_brief():
     """What is connected, as a few lines for the model's prompt.
 
@@ -1653,7 +1737,8 @@ def brief_text(conns=None):
     # paragraph even when nothing else is connected — it is exactly the state
     # a new person is in the minute after their first sign-in.
     broker = "composio" in ((config() or {}).get("mcp_servers") or {})
-    if not (brokered or servers or keyed or mac or github or broker):
+    chrome = chrome_lane_state()
+    if not (brokered or servers or keyed or mac or github or broker or chrome):
         return ""
 
     say("Connected right now. Do not tell the person something is not")
@@ -1729,6 +1814,16 @@ def brief_text(conns=None):
             say("  - GitHub, through the gh command: ~/.moe/tools/git.sh repos, recent,")
             say("    commits, prs, issues, activity, search, show (and local, status, log,")
             say("    diff for the repos on this Mac)")
+        say("")
+    if chrome == "connected":
+        say("Their own Chrome, through Moe's extension: connected. browser_exec")
+        say("with where=\"chrome\" works in your own Moe tab group there, signed in")
+        say("as them — use it for anything that needs their sign-ins.")
+        say("")
+    elif chrome == "not_connected":
+        say("Their own Chrome, through Moe's extension: set up, but not connected")
+        say("right now (Chrome may be closed). browser_exec with where=\"chrome\"")
+        say("says why; never say it is not set up.")
         say("")
     if keyed:
         say("Also signed in, as their own tools: " + ", ".join(sorted(

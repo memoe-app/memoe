@@ -101,7 +101,7 @@ echo "== 2. notes from the fake gateway"
 [ -f "$SCRATCH/out/1/summary.md" ] && ok "summary.md written" || bad "no summary.md"
 grep -q '^# Fake meeting notes' "$SCRATCH/out/1/summary.md" && ok "title from the reply" || bad "title missing"
 grep -q '^- Ship the meeting feature on Tuesday' "$SCRATCH/out/1/summary.md" && ok "decision listed" || bad "decision missing"
-grep -q 'them (speaker 2)\*\*: send the notes — by after the call' "$SCRATCH/out/1/summary.md" && ok "action item with who/what/when" || bad "action item missing"
+grep -q 'Speaker 2\*\*: send the notes — by after the call' "$SCRATCH/out/1/summary.md" && ok "action item with who/what/when" || bad "action item missing"
 python3 -c '
 import json, sys
 r = json.load(open(sys.argv[1]))
@@ -157,12 +157,18 @@ echo "== 2b. the minute scan's action items reach the notes"
 # (MOE_FAKE_MEETING_ACTIONS, told apart by <new-lines>) with one item the
 # summary also finds, spelled differently — "Send the notes." vs "send the
 # notes" — and one only it saw. The first must not appear twice; the second
-# must survive into summary.md.
+# is a candidate for the full read (below).
 grep -q '<new-lines>' "$REQLOG" && ok "the scan reached the gateway" || bad "no minute-scan request"
 grep -q 'You watch a meeting transcript as it grows' "$REQLOG" && ok "scan prompt sent" || bad "scan prompt missing"
 grep -q 'minute scan found 2 action item' "$SCRATCH/err" && ok "the scan parsed both items" || bad "scan: $(grep -o 'minute scan.*' "$SCRATCH/err")"
-grep -q '^- \*\*you\*\*: book the follow-up — by Friday' "$SCRATCH/out/1/summary.md" \
-  && ok "the live-only item is in the notes" || bad "live item missing from summary.md"
+# Since 2026-12-02 the scan's items are candidates the full read judges
+# (MeetingSummaryPrompt.Context), not lines appended after it: the item only
+# the scan saw must reach the notes request, and — the fake's canned notes
+# do not keep it — must not be in summary.md.
+grep -q 'a quick pass that saw two minutes at a time' "$REQLOG" && grep -q 'book the follow-up — by Friday' "$REQLOG" \
+  && ok "the live-only item went to the full read as a candidate" || bad "live item never reached the notes request"
+! grep -q 'book the follow-up' "$SCRATCH/out/1/summary.md" \
+  && ok "an item the full read did not keep is not appended" || bad "live item appended to summary.md"
 # Only the action-item lines ("- **who**: …"); a bookmark label near 00:07
 # quotes the same words and is not a duplicate.
 [ "$(grep -ci '^- \*\*.*send the notes' "$SCRATCH/out/1/summary.md")" = 1 ] \
@@ -171,8 +177,8 @@ python3 -c '
 import json, sys
 r = json.load(open(sys.argv[1]))
 what = [a["what"] for a in r["notes"]["action_items"]]
-assert what == ["send the notes", "book the follow-up"], what
-' "$SCRATCH/out/1/meeting.json" && ok "meeting.json has both, summary first" || bad "action items in meeting.json wrong"
+assert what == ["send the notes"], what
+' "$SCRATCH/out/1/meeting.json" && ok "meeting.json has what the full read returned" || bad "action items in meeting.json wrong"
 
 echo "== 3. a reply that is not notes"
 printf 'Sorry, I cannot summarise this meeting.' > "$SCRATCH/prose"

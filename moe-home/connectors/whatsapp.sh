@@ -24,7 +24,9 @@
 # Redirection for tests: HERMES_HOME (the session and the store live under
 # it), MOE_WHATSAPP_DB (the store file, else the path the bridge reports in
 # /health, else the default), MOE_WHATSAPP_BRIDGE_URL (default
-# http://127.0.0.1:3000), MOE_TRANSCRIBE_BIN (the binary `voice` transcribes
+# http://127.0.0.1:3000; this Mac only, and a bridge that needs its key is
+# only given it on port 3000 or the port the engine recorded in bridge.pid),
+# MOE_TRANSCRIBE_BIN (the binary `voice` transcribes
 # with, default the installed Moe), MOE_WHATSAPP_SETTLING_SECONDS (how long a
 # link that is not connected yet reads as coming up rather than as dropped).
 set -uo pipefail
@@ -60,11 +62,288 @@ SETTLING_SECONDS="${MOE_WHATSAPP_SETTLING_SECONDS:-90}"
 # A group keeps its jid when it has no subject; there is no contact to ask.
 WHO="COALESCE(NULLIF(replace(replace(c.name, char(10), ' '), char(13), ' '),''), CASE WHEN c.jid LIKE '%@s.whatsapp.net' THEN substr(c.jid, 1, instr(c.jid, '@') - 1) ELSE c.jid END)"
 
-# GET /health from the bridge, as one JSON object on stdout; exit 1 when the
-# bridge does not answer. The bridge binds loopback and checks the Host
-# header, so the URL is spelled with 127.0.0.1 or localhost, never else.
+# ── Talking to the bridge ─────────────────────────────────────────────────
+#
+# There are two bridges. Up to Hermes d05f0eed03 it answers anyone on
+# loopback. Since upstream 57893add23 (v0.23.5) every route but
+# `GET /auth-proof` wants `Authorization: Bearer <token>`. The token is in
+# .bridge-token beside creds.json, and changes every time a bridge is started.
+#
+# So, for EVERY request, on ONE connection:
+#   1. read the token fresh; it is never kept and never in a shell variable;
+#   2. send a new random nonce to /auth-proof. The answer must be
+#      HMAC-SHA256(token, nonce), the check Hermes's own adapter makes;
+#   3. only then send the token and the request, down the connection that
+#      answered. A program that takes the port after the proof gets neither:
+#      a dropped connection is never reopened.
+#
+# Which bridge is it? Nothing the listener says can decide that, because an
+# impostor would just claim to be the old one. The session directory does:
+#   - no .bridge-token and no .bridge-token.lock: no v0.23.5 has run on this
+#     session, so a listener without /auth-proof (a 404) is used the old way,
+#     with exactly the trust it always had;
+#   - either file there: the proof is required. Neither version ever removes
+#     them, so after going back to an older Hermes they are still here and
+#     the old bridge cannot prove anything. It is used only when the kernel
+#     says the far end of THIS connection is the process Hermes recorded in
+#     bridge.pid (pid, start time and port). macOS only: anywhere that cannot
+#     be checked, nothing is sent and the person is told.
+#
+# The token stays out of every command line, variable, temporary file and
+# `set -x` trace; a request's body goes in on stdin. http.client follows no redirect and
+# reads no proxy setting, and only 127.0.0.1 is ever dialled (`localhost` can
+# resolve to ::1, which is somebody else's listener). A relay on another port
+# could pass on a real proof, so the token goes only to port 3000 or the port
+# in bridge.pid, whatever MOE_WHATSAPP_BRIDGE_URL says.
+#
+# This stays inside this file, and is reached only from the verbs below. As
+# a script of its own it would be a way to send with the token and without
+# the confirmation.
+IFS= read -r -d '' BRIDGE_PY <<'PY' || true
+import calendar, hashlib, hmac, http.client, json, os, re, secrets, signal, stat, subprocess, sys, time
+from urllib.parse import urlsplit
+
+DOWN, UNPROVEN, MISSING, UNREADABLE, REFUSED, ADDRESS, BROKEN, UNSURE = range(10, 18)
+LIMIT = 4 * 1024 * 1024
+base, session, seconds, method, path = sys.argv[1:6]
+names = sys.argv[6:]
+safe = path != "/send"      # asking twice changes nothing
+written = False             # the request itself may have reached somebody
+
+
+class Stop(Exception):
+    def __init__(self, code, again=False):
+        Exception.__init__(self)
+        self.code, self.again = code, again
+
+
+class Late(BaseException):  # not an Exception: no handler below may eat it
+    pass
+
+
+def late(*_):
+    raise Late()
+
+
+def own_file(name, private):
+    """A regular file of ours that nobody else can write (or, when private,
+    read): its bytes, or None when it is not there."""
+    try:
+        fd = os.open(os.path.join(session, name),
+                     os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise Stop(UNREADABLE)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() \
+                or st.st_mode & (0o077 if private else 0o022):
+            raise Stop(UNREADABLE)
+        return os.read(fd, 4096)
+    except OSError:
+        raise Stop(UNREADABLE)
+    finally:
+        os.close(fd)
+
+
+def read_token():
+    """The token; "" when there was one and it is gone; None when no bridge
+    that uses one has ever run on this session."""
+    raw = own_file(".bridge-token", True)
+    if raw is None:
+        return "" if os.path.lexists(os.path.join(session, ".bridge-token.lock")) else None
+    try:
+        token = raw.decode("utf-8-sig").strip()
+    except ValueError:
+        raise Stop(UNREADABLE)
+    # What Hermes writes (secrets.token_urlsafe), and the 32 characters below
+    # which it replaces a token itself. Nothing else goes in a header.
+    if not re.match(r"[A-Za-z0-9_-]{32,512}\Z", token):
+        raise Stop(UNREADABLE)
+    return token
+
+
+def bridge_pid():
+    """(pid, start, port) as the adapter records them, or None."""
+    try:
+        raw = own_file("bridge.pid", False)
+        pid, start, port = [int(x) for x in (raw or b"").decode("utf-8-sig").split()]
+    except (Stop, ValueError):
+        return None
+    return (pid, start, port) if pid > 1 else None
+
+
+def is_recorded_bridge(sock, port):
+    """Whether the far end of this very connection is the recorded process."""
+    rec = bridge_pid()
+    if not rec or rec[2] != port:
+        return False
+    try:
+        mine = sock.getsockname()[1]
+        env = {"LC_ALL": "C", "TZ": "UTC0"}
+        def run(*argv):
+            return subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, env=env, timeout=3).stdout.decode("utf-8", "replace")
+        began = calendar.timegm(time.strptime(
+            " ".join(run("/bin/ps", "-o", "lstart=", "-p", str(rec[0])).split()), "%a %b %d %H:%M:%S %Y"))
+        # Recorded in hundredths of a second; ps answers in whole ones.
+        if abs(rec[1] / 100.0 - began) > 1.5:
+            return False
+        held = run("/usr/sbin/lsof", "-nP", "-a", "-p", str(rec[0]),
+                   "-iTCP@127.0.0.1:%d" % mine, "-sTCP:ESTABLISHED", "-Fn")
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return False
+    return "n127.0.0.1:%d->127.0.0.1:%d" % (port, mine) in held.split()
+
+
+def dial(port):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=float(seconds))
+    try:
+        conn.connect()
+    except OSError:
+        raise Stop(DOWN)
+    conn.auto_open = 0      # never quietly reconnect to somebody else
+    return conn
+
+
+def ask(conn, verb, where, body, headers):
+    conn.request(verb, where, body=body, headers=headers)
+    resp = conn.getresponse()
+    data = resp.read(LIMIT + 1)
+    if len(data) > LIMIT:
+        raise ValueError("too long")
+    return resp.status, data
+
+
+def attempt(port, body):
+    global written
+    token = read_token()
+    conn = dial(port)
+    try:
+        nonce = secrets.token_urlsafe(24)
+        try:
+            status, data = ask(conn, "GET", "/auth-proof", None, {"X-Hermes-Bridge-Challenge": nonce})
+        except (OSError, ValueError, http.client.HTTPException):
+            raise Stop(BROKEN, True)
+        proof = None
+        if status == 200:
+            try:
+                proof = json.loads(data.decode("utf-8")).get("authProof")
+            except (ValueError, AttributeError, RecursionError):
+                pass
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        if status == 404:
+            if token is None:
+                if read_token() is not None:    # one was made while we asked
+                    raise Stop(UNPROVEN, True)
+                if conn.sock is None:           # an old listener may hang up
+                    conn = dial(port)
+            elif conn.sock is None or not is_recorded_bridge(conn.sock, port):
+                raise Stop(UNPROVEN if token else MISSING, True)
+        elif not token:
+            raise Stop(MISSING if isinstance(proof, str) else UNPROVEN, True)
+        else:
+            want = hmac.new(token.encode("utf-8"), nonce.encode("utf-8"), hashlib.sha256).hexdigest()
+            # As bytes: comparing text raises on anything that is not ASCII.
+            if not isinstance(proof, str) or not hmac.compare_digest(
+                    proof.encode("utf-8", "surrogatepass"), want.encode("utf-8")):
+                raise Stop(UNPROVEN, True)
+            rec = bridge_pid()
+            if port != 3000 and not (rec and rec[2] == port):
+                raise Stop(ADDRESS)     # a good proof, but maybe a relayed one
+            headers["Authorization"] = "Bearer " + token
+        if conn.sock is None:       # it hung up after the proof; nothing sent
+            raise Stop(BROKEN, True)
+        written = True
+        try:
+            status, data = ask(conn, method, path, body, headers)
+        except (OSError, ValueError, http.client.HTTPException):
+            raise Stop(BROKEN if safe else UNSURE, True)
+        if status == 401:           # turned away before anything was done
+            raise Stop(REFUSED if "Authorization" in headers else MISSING, True)
+        if method == "GET" and status != 200:
+            raise Stop(BROKEN, True)
+        if not safe and 200 <= status < 300:
+            try:
+                json.loads(data.decode("utf-8"))
+            except (ValueError, RecursionError):
+                raise Stop(UNSURE)
+        return data.replace(token.encode("utf-8"), b"") if token else data
+    finally:
+        conn.close()
+
+
+def main():
+    try:
+        url = urlsplit(base)
+        port = url.port or 80
+        ok = (url.scheme == "http" and url.hostname in ("127.0.0.1", "localhost")
+              and "@" not in url.netloc and url.path in ("", "/") and not url.query and not url.fragment)
+    except ValueError:
+        ok = False
+    if not ok:
+        return ADDRESS
+    body = None
+    if names:
+        parts = [p.decode("utf-8", "surrogateescape") for p in sys.stdin.buffer.read().split(b"\0")]
+        body = json.dumps(dict(zip(names, parts))).encode("utf-8")
+    signal.signal(signal.SIGALRM, late)
+    signal.setitimer(signal.ITIMER_REAL, float(seconds))    # for all of it
+    tries = 2
+    while True:
+        tries -= 1
+        try:
+            data = attempt(port, body)
+            break
+        except Stop as e:
+            # Once more, from the token on: the bridge may have just been
+            # restarted. A send only while nothing of it has been written.
+            if not (tries and e.again and (safe or not written)):
+                return e.code
+            time.sleep(0.3)
+    signal.setitimer(signal.ITIMER_REAL, 0)
+    sys.stdout.buffer.write(data)
+    return 0
+
+
+try:
+    code = main()
+except Late:
+    code = UNSURE if written and not safe else BROKEN
+except Exception:           # never a traceback: it could quote a header
+    code = UNSURE if written and not safe else BROKEN
+sys.exit(code)
+PY
+
+# Set here, never taken from the environment. `send` uses the fixed one.
+BRIDGE_PYTHON=python3
+
+# bridge_call <seconds> <GET|POST> <path> [field…]: the answer's body on
+# stdout and 0, or one of the codes above and nothing. The fields' values
+# arrive on stdin, NUL-separated. -I: no PYTHON* variable and no file in the
+# current directory can change what runs.
+bridge_call() {
+  "$BRIDGE_PYTHON" -I -c "$BRIDGE_PY" "$BRIDGE" "$SESSION" "$@" 2>/dev/null
+}
+
+# What a bridge_call code means and what to do about it. Never the word
+# "token": ConnectionsCatalog.humanDetail turns it into "sign-in".
+bridge_problem() { # <code>
+  case "$1" in
+    11) echo "Moe could not confirm that what is answering is its own WhatsApp link, so it did not use it. Quit Memoe and open it again; if that does not help, restart this Mac" ;;
+    12) echo "the private key for Moe's WhatsApp link is missing. Quit Memoe and open it again to make a new one" ;;
+    13) echo "Moe cannot use the private key for its WhatsApp link. Quit Memoe and open it again to make a new one" ;;
+    14) echo "Moe's WhatsApp link turned Moe down, which can happen while it restarts. Try again in a moment; if it keeps happening, quit Memoe and open it again" ;;
+    15) echo "the address set for Moe's WhatsApp link is not one Moe can trust. Remove that custom address, then quit Memoe and open it again" ;;
+    *)  echo "Moe's WhatsApp link is not running right now. Quit Memoe and open it again" ;;
+  esac
+}
+
+# GET /health from the bridge, as one JSON object on stdout; otherwise one of
+# bridge_call's codes.
 bridge_health() {
-  curl -s --max-time 4 "$BRIDGE/health" 2>/dev/null
+  bridge_call 4 GET /health </dev/null
 }
 
 # One field of /health, read with a Python one-liner so a half-written or
@@ -269,7 +548,16 @@ status)
   # How long ago the bridge last wrote the session. Read once, before the
   # bridge is asked anything, because both answers below turn on it.
   link_age="$(age_seconds "$SESSION/creds.json")" || link_age=""
-  if ! health="$(bridge_health)" || [ -z "$health" ]; then
+  health="$(bridge_health)"; link=$?
+  case "$link" in
+    11|12|13|14|15)
+      # Something answered (or would have) and Moe cannot use it. Neither
+      # "connected" nor "dropped" is known, so it says neither, and it never
+      # asks for another scan: the link to the phone may be perfectly well.
+      echo "unavailable: your phone is linked, but $(bridge_problem "$link")"
+      exit 1 ;;
+  esac
+  if [ "$link" -ne 0 ] || [ -z "$health" ]; then
     # Linked, and nothing is holding the link: the bridge runs inside Moe's
     # brain and starts with it. Not "needs-setup" — there is nothing to set
     # up — and not a dropped link, which the bridge would report itself.
@@ -589,10 +877,21 @@ for rec in open(sys.argv[1], "rb").read().split(b"\0"):
   # refused). Read what came back, and believe it: plain `curl -s` exits 0
   # on a 500, so this used to print "sent to …" for a message that never
   # left. 70 s, because the bridge itself gives one send 60.
-  resp="$(curl -sS --max-time 70 -X POST "$BRIDGE/send" \
-    -H 'Content-Type: application/json' \
-    -d "$(python3 -c 'import json,sys; print(json.dumps({"chatId": sys.argv[1], "message": sys.argv[2]}))' "$jid" "$msg")" 2>&1)" || {
-    echo "not sent — Moe's WhatsApp link is not running right now. Quit Memoe and open it again."; exit 1; }
+  #
+  # Posted once. Nothing here asks again after any of the message may have
+  # been written: "it may have gone" is something a person can check, and a
+  # second copy is not something they can take back.
+  BRIDGE_PYTHON=/usr/bin/python3
+  resp="$(printf '%s\0%s' "$jid" "$msg" | bridge_call 70 POST /send chatId message)"; link=$?
+  case "$link" in
+    0) ;;
+    17) echo "not sent — Moe's WhatsApp link stopped answering while sending, so it may have gone after all; look in the conversation before sending it again."; exit 1 ;;
+    *)
+      if [ "$link" -ne 14 ] && [ "$link" -ne 15 ] && [ ! -f "$SESSION/creds.json" ]; then
+        echo "not sent — your phone has not linked this Mac yet. Link it in Settings › Connections."; exit 1
+      fi
+      echo "not sent — $(bridge_problem "$link")."; exit 1 ;;
+  esac
   if printf '%s' "$resp" | python3 -c 'import json,sys
 try:
     d = json.load(sys.stdin)
@@ -637,9 +936,10 @@ voice)
     label=$(printf '%s' "$who" | python3 "$HOME/.moe/tools/name-numbers.py" 2>/dev/null || echo "$who")
     echo "── $when — $label"
 
-    reply=$(curl -s --max-time 90 -X POST "$BRIDGE/history/download" \
-      -H 'Content-Type: application/json' \
-      -d "$(python3 -c 'import json,sys; print(json.dumps({"messageId": sys.argv[1], "chatId": sys.argv[2]}))' "$id" "$jid")" 2>/dev/null)
+    reply="$(printf '%s\0%s' "$id" "$jid" | bridge_call 90 POST /history/download messageId chatId)"; link=$?
+    case "$link" in
+      11|12|13|14|15) echo "   ($(bridge_problem "$link"))"; continue ;;
+    esac
 
     path=$(printf '%s' "$reply" | python3 -c "
 import json,sys

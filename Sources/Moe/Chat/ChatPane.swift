@@ -386,6 +386,11 @@ struct ChatPane: View {
                                         ? { startEditing(turn) } : nil,
                                     beingEdited: editing == turn.id)
                                 .id(turn.id)
+                            // The jobs this reply handed off, live, right
+                            // under it (`HandoffBook`).
+                            ForEach(conductor.handoffs.filter { $0.replyTurn == turn.id.uuidString }) { h in
+                                ChatHandoffRow(handoff: h)
+                            }
                         }
                         if !conductor.partial.isEmpty {
                             TurnRow(turn: Turn(role: .you, text: conductor.partial),
@@ -400,7 +405,9 @@ struct ChatPane: View {
                         }
                         if let label = workingLabel {
                             ChatWorkingLine(label: label, since: conductor.workingSince,
-                                            stop: { conductor.stopEverything() })
+                                            stop: { conductor.stopEverything() },
+                                            quiet: conductor.noProgressLabel,
+                                            tryAgain: { conductor.tryAgainAfterNoProgress() })
                                 .id("working")
                         }
                         Color.clear.frame(height: 1).id("bottom")
@@ -659,7 +666,8 @@ struct ChatPane: View {
     private var workingLabel: String? {
         guard conductor.isWorking else { return nil }
         let answering = conductor.turns.last.map { $0.role == .moe && $0.isStreaming && !$0.text.isEmpty } ?? false
-        guard !answering else { return nil }
+        // Gone quiet mid-answer is still gone quiet: the line comes back.
+        guard !answering || conductor.noProgressFor != nil else { return nil }
         return WorkingRow.label(step: conductor.workingStep)
     }
 

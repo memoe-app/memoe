@@ -139,6 +139,28 @@ class TestGate(unittest.TestCase):
             approved, _ = tg.confirm("Bob", "hi")
             self.assertFalse(approved)
 
+    def test_the_ask_key_pipe_reaches_the_gate(self):
+        """Away, the key that checks a yes arrives on a pipe the plugin opened
+        (MOE_ASK_KEY_FD). subprocess closes every other fd by default, so a
+        connector that does not hand it on leaves confirm-away.py keyless and
+        every send is refused. The stub approves only if it can read the key."""
+        import tempfile
+        reads_key = ("#!/bin/bash\nexec python3 -c 'import os,sys; "
+                     "d=os.read(int(os.environ[\"MOE_ASK_KEY_FD\"]),128); "
+                     "sys.exit(0 if d==b\"k\"*64 else 7)'\n")
+        r, w = os.pipe()
+        os.write(w, b"k" * 64)
+        os.close(w)
+        os.environ["MOE_ASK_KEY_FD"] = str(r)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                self._stub(tmp, reads_key)
+                approved, _ = tg.confirm("Bob", "hi")
+        finally:
+            os.environ.pop("MOE_ASK_KEY_FD", None)
+            os.close(r)
+        self.assertTrue(approved)
+
     def test_only_a_clean_yes_is_a_yes(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:

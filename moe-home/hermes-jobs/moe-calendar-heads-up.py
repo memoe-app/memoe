@@ -189,6 +189,31 @@ def moe_home():
     return os.environ.get("MOE_HOME") or os.path.expanduser("~/.moe")
 
 
+def use_mac_zone(moe):
+    """Read the calendar in the zone it was written in.
+
+    The calendar copy's times carry no zone: they are the Mac's local time.
+    On a machine whose clock is UTC, ``time.localtime`` read "12:00 PM" as
+    noon UTC and the heads-up came five hours early (2026-11-23). The Mac
+    writes its zone to ``tz.json`` and it travels with the calendar, so take
+    it from there. On the Mac it names the zone the OS already uses. An
+    absent or unreadable file leaves the process's zone alone."""
+    try:
+        with open(os.path.join(moe, "tz.json"), encoding="utf-8") as f:
+            iana = json.load(f).get("iana")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not (isinstance(iana, str) and _ZONE.match(iana)):
+        return None
+    if os.environ.get("TZ") != iana:
+        os.environ["TZ"] = iana
+        time.tzset()
+    return iana
+
+
+_ZONE = re.compile(r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,3}$")
+
+
 def clock():
     """Now, in epoch seconds.
 
@@ -526,6 +551,7 @@ def main():
         return 0
     if not may_speak(moe):
         return 0
+    use_mac_zone(moe)
     now = clock()
     lines = read_calendar(moe, now)
     if lines is None:

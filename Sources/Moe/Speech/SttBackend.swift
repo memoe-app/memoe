@@ -199,15 +199,27 @@ final class SpeechRouter: Sendable {
     /// and the polish prompt, which is a request that was already happening.
     /// The standing vocabulary, which changes about never, keeps the spotter.
     private let contextTerms: @Sendable () -> [String]
+    /// The standing vocabulary a *meeting* boosts with: only the words the
+    /// person put there themselves, never the names cached from memory or
+    /// Contacts. A meeting brings its own names (the invite, the voices the
+    /// person named), and two hundred more turn ordinary speech into them:
+    /// on 2026-12-03, against Wispr Flow's transcript of the same two calls,
+    /// "yeah" came out as a contact's name 27 times, and "else", "more",
+    /// "desk", "other" as four more of them — about a third of every word
+    /// Memoe got different. A dictation is a sentence aimed at a name; a
+    /// meeting is an hour of "yeah" and "more".
+    private let meetingStanding: @Sendable () -> [String]
 
     init(parakeet: ParakeetBackend = ParakeetBackend(),
          whisper: WhisperBackend = WhisperBackend(),
          terms: @escaping @Sendable () -> [String] = { [] },
          contextTerms: @escaping @Sendable () -> [String] = { [] },
+         meetingStanding: (@Sendable () -> [String])? = nil,
          cloud: Bool = false) {
         self.parakeet = parakeet
         self.whisper = whisper
         self.terms = terms
+        self.meetingStanding = meetingStanding ?? terms
         self.contextTerms = contextTerms
         let box = agentContext
         self.cloud = cloud
@@ -258,6 +270,13 @@ final class SpeechRouter: Sendable {
     /// The vocabulary as the boost wants it. `SpeechModels` needs the same
     /// list the dictation path uses and has no business holding its own copy.
     func termsForBoost() -> [String] { VocabularyBoost.usable(terms()) }
+    /// The same, with a meeting's own terms first so the cap never drops them.
+    func termsForBoost(adding first: [String]) -> [String] {
+        // `MOE_MEETING_BOOST=all` (debug builds): the whole vocabulary, as
+        // before 2026-12-03, for measuring one against the other.
+        let standing = TestHooks.env("MOE_MEETING_BOOST") == "all" ? terms() : meetingStanding()
+        return VocabularyBoost.usable(first + standing)
+    }
 
     /// A router wired to the user's vocabulary — what every path that
     /// transcribes *for the user* should use. The bare `init` leaves the
@@ -266,6 +285,7 @@ final class SpeechRouter: Sendable {
     static func forUser() -> SpeechRouter {
         SpeechRouter(terms: { Vocabulary.shared.promptTerms(limit: VocabularyBoost.maxTerms) },
                      contextTerms: { LiveVocabulary.shared.current() },
+                     meetingStanding: { Vocabulary.ownWords.promptTerms(limit: VocabularyBoost.maxTerms) },
                      cloud: true)
     }
 
@@ -367,20 +387,38 @@ final class SpeechRouter: Sendable {
     /// first, because a threshold picked before seeing the distribution is
     /// how the addressee anchor shipped a line that could never fire.
     func transcribeScored(samples16k: [Float], locale: String)
-        async throws -> (text: String, confidence: Float?)
+        async throws -> (text: String, confidence: Float?, engine: TurnEngine)
     {
-        if let heard = await cloudTranscribe(samples16k: samples16k, locale: locale) { return heard }
+        // `engine` is the one whose words these are, not the one asked
+        // first: a cloud read that fell back is the local engine's
+        // (`TurnEngine`, and the per-turn line in `VoiceEngine`).
+        if let heard = await cloudTranscribe(samples16k: samples16k, locale: locale) {
+            return (heard.text, heard.confidence, .cloud)
+        }
+        let local = Self.localEngine(for: locale)
         let hint = hint(for: locale)
         if SpeechLanguages.usesWhisper(locale) {
-            return (try await localTranscribe(samples16k: samples16k, locale: locale), nil)
+            return (try await localTranscribe(samples16k: samples16k, locale: locale), nil, local)
         }
         let (text, timings, confidence) = try await parakeet.transcribeScored(samples16k: samples16k,
                                                                               language: hint)
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return (clean, confidence) }
+        guard !clean.isEmpty else { return (clean, confidence, local) }
         let boosted = await boost.boost(text: clean, timings: timings,
                                         samples: samples16k, terms: terms())
-        return ((boosted ?? clean).trimmingCharacters(in: .whitespacesAndNewlines), confidence)
+        return ((boosted ?? clean).trimmingCharacters(in: .whitespacesAndNewlines), confidence, local)
+    }
+
+    /// The on-device engine a locale is read by when the cloud does not.
+    static func localEngine(for locale: String) -> TurnEngine {
+        SpeechLanguages.usesWhisper(locale) ? .universal : .accurate
+    }
+
+    /// Whether the cloud recogniser will read this locale's turns right now
+    /// — the plan, the setting, the locale and its rest after a failure.
+    /// Cheap and local; the island's hearing note and the turn's gate ask it.
+    func cloudReads(locale: String) -> Bool {
+        cloud?.shouldHandle(locale: locale) ?? false
     }
 
     /// Microphone audio at whatever rate the graph runs at.
@@ -455,6 +493,16 @@ final class SpeechRouter: Sendable {
         }
     }
 
+    /// The vocabulary changed outside a turn (`MemoryVocabulary`): build the
+    /// boost's spotter now, detached, so the next turn finds it ready rather
+    /// than building it inline while the person waits for their words.
+    func warmBoost(locale: String) {
+        guard !SpeechLanguages.usesWhisper(locale) else { return }
+        let terms = terms()
+        guard !terms.isEmpty else { return }
+        Task.detached(priority: .utility) { [boost] in await boost.warmUp(terms: terms) }
+    }
+
     /// Linear-interpolation resample to 16 kHz. Both engines want exactly
     /// that, and the microphone graph usually runs at 48 kHz.
     static func resample(_ samples: [Float], from rate: Double) -> [Float] {
@@ -476,14 +524,86 @@ final class SpeechRouter: Sendable {
 
 // MARK: - Parakeet (FluidAudio)
 
-/// Parakeet TDT 0.6B v3, CC-BY-4.0, ~600 MB int8. Downloaded by FluidAudio
-/// into ~/Library/Application Support/FluidAudio/Models on first use, exactly
-/// as the earlier English-only model was.
+/// Which build of the accurate on-device model to load, and in what order.
+///
+/// The preferred one is Parakeet Ultra — a post-training of TDT 0.6B v3 with
+/// the same 25 languages, tokenizer and decode contract, measured on Moe's
+/// own voice-turn bench at 8.8 / 8.8 / 16.2 % WER (clean / room / second
+/// talker) against v3's 7.9 / 9.6 / 28.5 % (docs/BUNDLE.md §2). v3 stays as
+/// the fallback, because the one thing this must never do is leave a turn
+/// with no accurate read at all:
+///
+/// - Ultra on disk (a release carries it; an earlier download): Ultra, then v3.
+/// - Only v3 on disk (an install from before Ultra, a build that carries no
+///   models): v3 **now**, so the first turn is not a 600 MB wait, and Ultra
+///   fetched quietly in the background for the next launch.
+/// - Neither: Ultra, then v3 — each a download, the second only if the first
+///   failed.
+///
+/// Pure, so the order is tested without a model (`AccurateModelPlanTests`).
+enum AccurateModel {
+    static let preferred: AsrModelVersion = .ultra
+    static let earlier: AsrModelVersion = .v3
+
+    struct Plan: Equatable {
+        /// Tried in turn; the first that loads is the model.
+        let order: [AsrModelVersion]
+        /// Download the preferred model in the background once something has
+        /// loaded, so the next launch can use it.
+        let fetchPreferredLater: Bool
+    }
+
+    static func plan(preferredPresent: Bool, earlierPresent: Bool) -> Plan {
+        if preferredPresent { return Plan(order: [preferred, earlier], fetchPreferredLater: false) }
+        if earlierPresent { return Plan(order: [earlier, preferred], fetchPreferredLater: true) }
+        return Plan(order: [preferred, earlier], fetchPreferredLater: false)
+    }
+
+    static func isPresent(_ version: AsrModelVersion) -> Bool {
+        AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: version), version: version)
+    }
+
+    /// For the log and `--stt-engines`: never shown to the person.
+    static func name(_ version: AsrModelVersion) -> String {
+        switch version {
+        case .ultra: return "ultra"
+        case .v3: return "v3"
+        default: return "\(version)"
+        }
+    }
+
+    /// One background fetch of the preferred model per process.
+    private static let fetchStarted = FetchLatch()
+    final class FetchLatch: @unchecked Sendable {
+        private let lock = NSLock()
+        private var started = false
+        func claim() -> Bool { lock.lock(); defer { lock.unlock() }; if started { return false }; started = true; return true }
+    }
+
+    static func fetchPreferredInBackground() {
+        guard fetchStarted.claim() else { return }
+        Task.detached(priority: .background) {
+            do {
+                _ = try await AsrModels.download(version: preferred)
+                Log.write("stt: the newer accurate model is downloaded; it is used from the next launch")
+            } catch {
+                Log.write("stt: could not fetch the newer accurate model (\(error.localizedDescription)); keeping the earlier one")
+            }
+        }
+    }
+}
+
+/// The accurate on-device transcriber: Parakeet Ultra, or TDT 0.6B v3 when
+/// Ultra cannot load (`AccurateModel`). CC-BY-4.0, ~600 MB int8. Downloaded
+/// by FluidAudio into ~/Library/Application Support/FluidAudio/Models on
+/// first use when the build does not carry it.
 actor ParakeetBackend: SttBackend {
     nonisolated let displayName = "Fast (English & European)"
 
     private var manager: AsrManager?
     private var loading: Task<Void, Error>?
+    /// Which build loaded, once one has.
+    private(set) var loadedVersion: AsrModelVersion?
 
     nonisolated func supportsLanguage(_ code: String) -> Bool {
         SpeechLanguages.parakeetCodes.contains(code.lowercased())
@@ -495,21 +615,41 @@ actor ParakeetBackend: SttBackend {
         if manager != nil { return }
         if let loading { try await loading.value; return }
         let task = Task<Void, Error> {
-            // FluidAudio reports a "downloading" phase per file even when
-            // every file is already on disk, so only show it when a download
-            // is actually about to happen.
-            let present = AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: .v3), version: .v3)
-            let models = try await AsrModels.downloadAndLoad(version: .v3) { p in
-                switch p.phase {
-                case .listing, .downloading:
-                    if !present { progress?("downloading speech model… \(Int(p.fractionCompleted * 100))%") }
-                case .compiling:
-                    progress?("loading speech model…")
+            let plan = AccurateModel.plan(preferredPresent: AccurateModel.isPresent(AccurateModel.preferred),
+                                          earlierPresent: AccurateModel.isPresent(AccurateModel.earlier))
+            var lastError: Error?
+            for version in plan.order {
+                // FluidAudio reports a "downloading" phase per file even when
+                // every file is already on disk, so only show it when a
+                // download is actually about to happen.
+                let present = AccurateModel.isPresent(version)
+                do {
+                    let models = try await AsrModels.downloadAndLoad(version: version) { p in
+                        switch p.phase {
+                        case .listing, .downloading:
+                            if !present { progress?("downloading speech model… \(Int(p.fractionCompleted * 100))%") }
+                        case .compiling:
+                            progress?("loading speech model…")
+                        }
+                    }
+                    let m = AsrManager(config: .default)
+                    try await m.loadModels(models)
+                    manager = m
+                    loadedVersion = version
+                    if version != plan.order.first {
+                        Log.write("stt: accurate model \(AccurateModel.name(version)) loaded after \(AccurateModel.name(plan.order[0])) failed")
+                    }
+                    if plan.fetchPreferredLater, version != AccurateModel.preferred {
+                        AccurateModel.fetchPreferredInBackground()
+                    }
+                    return
+                } catch {
+                    if error is CancellationError { throw error }
+                    Log.write("stt: accurate model \(AccurateModel.name(version)) did not load — \(error.localizedDescription)")
+                    lastError = error
                 }
             }
-            let m = AsrManager(config: .default)
-            try await m.loadModels(models)
-            manager = m
+            throw lastError ?? CancellationError()
         }
         loading = task
         defer { loading = nil }
@@ -584,6 +724,8 @@ actor ParakeetBackend: SttBackend {
 struct SpeechModels: MeetingAsr {
     let router: SpeechRouter
     let locale: String
+    /// This meeting's names and title (`MeetingVocabulary`), when there is one.
+    var meetingTerms: MeetingTerms? = nil
 
     func transcribeTimed(_ samples16k: [Float]) async throws -> [TimedToken] {
         // Meetings run on Parakeet regardless of the voice's language:
@@ -605,10 +747,12 @@ struct SpeechModels: MeetingAsr {
         // and those are applied to the tokens, leaving every timestamp where
         // it was — the timeline, the speaker attribution and the
         // hallucination filter all key off those times.
-        let terms = router.termsForBoost()
+        let terms = router.termsForBoost(adding: meetingTerms?.current() ?? [])
         guard !terms.isEmpty, !result.text.isEmpty, !result.timings.isEmpty else { return tokens }
         let fixes = await router.boost.corrections(text: result.text, timings: result.timings,
                                                    samples: samples16k, terms: terms)
+            .filter { TestHooks.env("MOE_MEETING_BOOST") == "all"
+                || VocabularyBoost.keepInMeeting(from: $0.from, to: $0.to) }
         guard !fixes.isEmpty else { return tokens }
         return TokenRewrite.apply(fixes, to: tokens)
     }

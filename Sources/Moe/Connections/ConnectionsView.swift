@@ -1846,7 +1846,58 @@ final class ConnectFlow: ObservableObject {
     var needsAccount: (() -> Bool)?
     /// Signs in, founds or joins the tenant, stores the Composio key, and
     /// returns when `.env` carries it. Returns the address signed in with.
-    var signInToAccount: (() async throws -> String)?
+    /// Tells the sheet each step as it starts (`AccountStep`): the three are
+    /// slow for different reasons, and one label over all of them read as a
+    /// hang (2026-11-25). A failure it can name is thrown as
+    /// `AccountFailure`, whose sentence is shown as it is.
+    var signInToAccount: ((@escaping @MainActor (AccountStep) -> Void) async throws -> String)?
+
+    /// The three slow steps before a brokered service can be connected.
+    enum AccountStep: Equatable, Sendable {
+        /// Google's page, in the browser.
+        case signingIn
+        /// The account and its connections project, on Moe's service.
+        case settingUp
+        /// Moe's brain picking up the new key.
+        case finishing
+
+        var label: String {
+            switch self {
+            case .signingIn: return "Signing you in with Google — finish in your browser…"
+            case .settingUp: return "Setting up your connections account…"
+            case .finishing: return "Getting Moe ready to use your connections…"
+            }
+        }
+
+        /// A failure nothing more specific explains, in plain words.
+        var failed: String {
+            switch self {
+            case .signingIn: return "Couldn't sign you in with Google. Nothing was connected; try again."
+            case .settingUp: return "You're signed in, but Moe couldn't set up your connections account. Nothing was connected; try again in a minute."
+            case .finishing: return "You're signed in, but Moe couldn't finish getting ready to use your connections. Try again."
+            }
+        }
+    }
+
+    /// A sign-in failure the caller can say plainly ("You cancelled the
+    /// sign-in in your browser").
+    struct AccountFailure: Error, Equatable { let sentence: String }
+
+    static let unreachable = "Couldn't reach the sign-in service. Check your internet connection, then try again."
+
+    /// What the sheet says when the account step fails. Never the error's
+    /// own text: that is written for a log (it went to moe.log), and it
+    /// used to reach the sheet as "Couldn't sign you in: <raw error>".
+    static func accountFailureWords(_ error: Error, at step: AccountStep) -> String {
+        if let named = error as? AccountFailure { return named.sentence }
+        if CertificateFailure.matches("\(error)") { return CertificateFailure.sentence }
+        if let url = error as? URLError, [.notConnectedToInternet, .timedOut, .cannotFindHost,
+                                          .cannotConnectToHost, .networkConnectionLost,
+                                          .dnsLookupFailed].contains(url.code) {
+            return unreachable
+        }
+        return step.failed
+    }
     /// D9.14: where the button that is starting this flow is, set by that
     /// button in its own action (`ConnectPressButton`) and good for exactly
     /// one `start` — `takePressPlace` hands it over and forgets it, so a
@@ -1864,13 +1915,16 @@ final class ConnectFlow: ObservableObject {
 
     /// The sheet in one of its steps without anything having run, for
     /// `--settings-snapshot`.
-    func pose(_ c: Connection, phase: Phase, removing: Bool = false) {
+    func pose(_ c: Connection, phase: Phase, removing: Bool = false, pairingQuiet: Bool = false) {
         connection = c
         self.phase = phase
         self.removing = removing
+        self.pairingQuiet = pairingQuiet
     }
 
     private var child: ScriptRunner.Child?
+    /// Which account step is running, for the failure's words.
+    private var accountStep: AccountStep = .signingIn
     private var pollTask: Task<Void, Never>?
     private var needsRestart = false
 
@@ -1891,6 +1945,26 @@ final class ConnectFlow: ObservableObject {
                                started: $6, onLine: $7)
     }
     var checkConnected: @Sendable (String) -> Bool = { ScriptRunner.isConnected($0) }
+    /// Whether the live gateway runs a chat platform, on a transition at or
+    /// after the date (`GatewayPlatforms`). Pairing the Telegram bot waits
+    /// for it. Replaced by tests like the three above.
+    var platformRunning: @Sendable (_ platform: String, _ since: Date) -> Bool = { name, since in
+        GatewayPlatforms.relayHoldsPlatforms() || GatewayPlatforms.running(name, since: since)
+    }
+    /// How long the restart has to bring the bot up, and how long the
+    /// pairing step waits for a phone's hello before it says what to try.
+    var gatewayDeadline: TimeInterval = 90
+    var pairingDeadline: TimeInterval = ConnectFlow.pairingWait
+    static let pairingWait: TimeInterval = 120
+    /// The pairing step heard nothing for `pairingDeadline`: the hint shows.
+    @Published private(set) var pairingQuiet = false
+    /// The live gateway has said the bot is running; only then is the phone
+    /// asked to say hello (it used to be asked before the bot could hear).
+    private var gatewayConfirmed = false
+
+    static let startingBot = "Starting your bot…"
+    static let pairingHint = "No message yet. In Telegram, open the bot you just made and send it any message, like “hi”. If it still doesn't show up, press Look again."
+    static let botNotStarted = "Your bot is made, but Moe couldn't start it yet. Wait a minute, then click “Check again” at the bottom of this screen."
     /// learn/consent.sh `grant|revoke NAME`, for an opt-in source's switch.
     /// Replaced by tests the same way, so none of them writes a consent file.
     var runConsent: @Sendable (_ verb: String, _ name: String) -> ScriptRunner.Result = { verb, name in
@@ -1933,6 +2007,8 @@ final class ConnectFlow: ObservableObject {
         waiting = []
         approved = []
         needsRestart = false
+        gatewayConfirmed = false
+        pairingQuiet = false
         changed = false
         presented = true
         if c.kind == .mac {
@@ -2000,17 +2076,22 @@ final class ConnectFlow: ObservableObject {
     /// thing is done at once.
     private func withAccount(_ c: Connection, then: @escaping () -> Void) {
         guard needsAccount?() == true, let signInToAccount else { then(); return }
-        phase = .working("Signing you in with Google, so your connections stay yours…")
+        accountStep = .signingIn
+        phase = .working(AccountStep.signingIn.label)
         Task { @MainActor [weak self] in
             do {
-                let address = try await signInToAccount()
+                let address = try await signInToAccount { step in
+                    guard let self, self.presented else { return }
+                    self.accountStep = step
+                    self.phase = .working(step.label)
+                }
                 Log.write("connect: signed in (\(address.isEmpty ? "no address" : "an address")); on to \(c.name)")
                 guard self?.presented == true else { return }
                 then()
             } catch {
-                self?.phase = .failed(CertificateFailure.matches("\(error)")
-                    ? CertificateFailure.sentence
-                    : "Couldn't sign you in: \(error). Nothing was connected; try again.")
+                let step = self?.accountStep ?? .signingIn
+                Log.write("connect: the account step '\(step)' failed: \(BrainTrouble.redacted("\(error)"))")
+                self?.phase = .failed(Self.accountFailureWords(error, at: step))
             }
         }
     }
@@ -2272,21 +2353,35 @@ final class ConnectFlow: ObservableObject {
             case .working, .qr: settled = false
             default: settled = true
             }
-            if !settled { phase = .working("Restarting Moe's brain so it picks this up…") }
+            if !settled { phase = .working(waitsForGateway ? Self.startingBot : "Restarting Moe's brain so it picks this up…") }
+            let restartedAt = Date()
             restartGateway?()
             if settled { return }
             let name = connectName
             let check = checkConnected
+            let platform = waitsForGateway ? connection?.name : nil
+            let running = platformRunning
+            let wait = gatewayDeadline
             let ok = await ScriptRunner.offMain { () -> Bool in
-                let deadline = Date().addingTimeInterval(90)
+                let deadline = Date().addingTimeInterval(wait)
                 while Date() < deadline {
                     Thread.sleep(forTimeInterval: 3)
-                    if name.isEmpty || check(name) { return true }
+                    // The row reading connected is the token in .env; the
+                    // bot is up only once the restarted gateway says so.
+                    if (name.isEmpty || check(name)) && (platform.map { running($0, restartedAt) } ?? true) {
+                        return true
+                    }
                 }
                 return false
             }
             guard presented else { return }
-            if ok { succeed() } else { phase = .failed("Moe is taking a while to come back. Wait a minute, then click “Check again” at the bottom of this screen.") }
+            if ok {
+                gatewayConfirmed = true
+                succeed()
+            } else {
+                phase = .failed(waitsForGateway ? Self.botNotStarted
+                                : "Moe is taking a while to come back. Wait a minute, then click “Check again” at the bottom of this screen.")
+            }
             return
         }
         if case .done = phase { return }
@@ -2298,6 +2393,24 @@ final class ConnectFlow: ObservableObject {
             ok = await ScriptRunner.offMain { check(connectName) }
         }
         guard presented else { return }
+        if ok, waitsForGateway, !gatewayConfirmed {
+            // No restart asked for (the bot was already set up): pair once
+            // the gateway that is running says the bot is up.
+            let platform = connection?.name ?? ""
+            let running = platformRunning
+            let wait = gatewayDeadline
+            let up = await ScriptRunner.offMain { () -> Bool in
+                let deadline = Date().addingTimeInterval(wait)
+                while true {
+                    if running(platform, .distantPast) { return true }
+                    if Date() >= deadline { return false }
+                    Thread.sleep(forTimeInterval: 3)
+                }
+            }
+            guard presented else { return }
+            if up { gatewayConfirmed = true; succeed() } else { phase = .failed(Self.botNotStarted) }
+            return
+        }
         if ok { succeed(); return }
         if case .done = phase { return }
         if result.timedOut { phase = .failed("That took too long. Try again."); return }
@@ -2309,6 +2422,12 @@ final class ConnectFlow: ObservableObject {
         pollTask?.cancel()
         changed = true
         justConnected = connection
+        if waitsForGateway, !gatewayConfirmed {
+            // The status poll saw the token before the restart: the bot is
+            // not listening yet. finishAfterScript pairs once it is.
+            phase = .working(Self.startingBot)
+            return
+        }
         if connection?.authKind == .oneClick {
             startPairing()
         } else {
@@ -2363,11 +2482,33 @@ final class ConnectFlow: ObservableObject {
 
     // MARK: Pairing (the phone says hello, the user lets it in)
 
+    /// The Telegram bot: pairing waits for the live gateway to run it.
+    private var waitsForGateway: Bool {
+        connection?.authKind == .oneClick && connection?.name == "telegram"
+    }
+
+    /// Nothing has said hello within the deadline: stop waiting, and say
+    /// what to try (`pairingHint`). Pure, for the tests.
+    static func pairingTimedOut(startedAt: Date, now: Date, heard: Bool, deadline: TimeInterval = pairingWait) -> Bool {
+        !heard && now.timeIntervalSince(startedAt) >= deadline
+    }
+
+    /// Look again, from the hint.
+    func lookAgainForPairing() { startPairing() }
+
     private func startPairing() {
         phase = .pairing
+        pairingQuiet = false
         pollTask?.cancel()
+        let startedAt = Date()
+        let deadline = pairingDeadline
         pollTask = Task {
             while !Task.isCancelled {
+                if Self.pairingTimedOut(startedAt: startedAt, now: Date(),
+                                        heard: !self.waiting.isEmpty || !self.approved.isEmpty, deadline: deadline) {
+                    self.pairingQuiet = true
+                    return
+                }
                 if let model {
                     let found = await model.refreshPairings()
                     if Task.isCancelled { return }
@@ -3110,7 +3251,11 @@ struct ConnectSheet: View {
                  ? "Confirm it's you. Moe on this Mac has to say yes before anything written in that Slack reaches Moe. Say yes only to a workspace and name you recognise."
                  : "Now pair your phone: open the bot Telegram just showed you and send it any message. It appears here — approve it and you are done.")
                 .font(.caption).fixedSize(horizontal: false, vertical: true)
-            if flow.waiting.isEmpty {
+            if flow.waiting.isEmpty, flow.pairingQuiet {
+                Text(slack ? "Nothing from Slack yet. Finish adding Moe in Slack, then press Look again." : ConnectFlow.pairingHint)
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button("Look again") { flow.lookAgainForPairing() }
+            } else if flow.waiting.isEmpty {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text(slack ? "Waiting for Slack…" : "Waiting for your message…").font(.caption).foregroundStyle(.secondary) }
             }
             ForEach(flow.waiting) { p in

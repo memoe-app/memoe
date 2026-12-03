@@ -96,6 +96,11 @@ enum SettingsCatalogue {
 
     static func entry(_ id: String) -> Entry? { all.first { $0.id == id } }
 
+    /// Ids that were replaced, and by what. Nothing is changed under an old
+    /// one: its on and off do not say which of the new choices is meant.
+    /// moe-screen's `settings.py` holds the same table.
+    static let replaced = ["notchHoverOpens": "notchHover"]
+
     /// **The values Moe may set without the send gate asking** — each one only
     /// makes Moe do, say or listen less, or changes how an answer is shown.
     /// Any other change of a `.moe` setting (turning speech, nudges or offers
@@ -121,8 +126,10 @@ enum SettingsCatalogue {
         "typedRepliesReadAsText": ["on", "off"],
         "panelOnReply": ["always", "silent", "never"],
         "typedAnswersOpenChat": ["on", "off"],
-        "notchHoverOpens": ["on", "off"],
+        "notchHover": ["arrow", "open", "nothing"],
         "tenMinuteCheck": ["off"],
+        // How fast it speaks, either way.
+        "speakingSpeed": ["1", "1.2", "1.5", "1.7", "2"],
     ]
 
     /// Values that live outside config.json and cost a process to read (a

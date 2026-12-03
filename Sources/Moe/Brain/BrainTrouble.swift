@@ -195,17 +195,30 @@ enum BrainTrouble {
     ///   - retryable: `hermes.failure_retryable`, when the pin carries it.
     ///   - message: the brain's own error text — always present.
     ///   - provider: whose account this turn was spending.
+    ///   - resetsAt: `hermes.failure_resets_at` (epoch seconds), when the pin
+    ///     carries it — when a limit lifts (`UsageLimit`).
     static func verdict(reason: String?, retryable: Bool?, message: String,
-                        provider: BrainProviderKind) -> Verdict {
+                        provider: BrainProviderKind, resetsAt: Double? = nil,
+                        now: Date = Date()) -> Verdict {
         // Hermes's own classification wins over anything read out of prose.
         // It saw the status code, the structured error body and the provider;
         // this side has a string.
         if let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
             if reason == thisRequestReason { return .thisRequest(blockedSentence(provider)) }
+            // A plan has no credit to top up: its "billing" wall is a usage
+            // window, and it lifts by itself.
+            if reason == "billing", provider.access == .claudeSignIn || provider.access == .codexSignIn,
+               UsageLimit.isCap(message) || resetsAt != nil,
+               let words = UsageLimit.sentence(message, provider: provider, resetsAt: resetsAt, now: now) {
+                return .temporary(words)
+            }
             if let kind = hardReasons[reason] { return .hard(kind, sentence(kind, provider)) }
             if let kind = addressReasons[reason] { return atThatAddress(kind, provider) }
             // A reason Hermes calls retryable is temporary however it reads.
-            if retryable == true { return .temporary(temporarySentence(provider)) }
+            if retryable == true {
+                return .temporary(UsageLimit.sentence(message, provider: provider, resetsAt: resetsAt, now: now)
+                                  ?? temporarySentence(provider))
+            }
             return .unknown
         }
         // No structured verdict (today's pin): the narrow prose fallback.
@@ -218,8 +231,17 @@ enum BrainTrouble {
         // the point-free form makes the compiler choose between String's
         // Character and StringProtocol overloads with no context, and the
         // markers are Strings.
+        //
+        // A plan's usage limit is temporary too, but not "a few minutes":
+        // say when it lifts, for every provider (`UsageLimit`). A structured
+        // billing code still wins — that is credit, not a window.
+        if UsageLimit.isCap(m), !outOfCreditMarkers.contains(where: { m.contains($0) }),
+           let words = UsageLimit.sentence(message, provider: provider, resetsAt: resetsAt, now: now) {
+            return .temporary(words)
+        }
         if temporaryMarkers.contains(where: { m.contains($0) }) {
-            return .temporary(temporarySentence(provider))
+            return .temporary(UsageLimit.sentence(message, provider: provider, resetsAt: resetsAt, now: now)
+                              ?? temporarySentence(provider))
         }
         if rejectedMarkers.contains(where: { m.contains($0) }) {
             return .hard(.credentialRejected, sentence(.credentialRejected, provider))

@@ -13,13 +13,77 @@ public struct MeetingNotes: Equatable, Codable, Sendable {
         /// Ticked in the Meetings tab: a Reminder was created for it.
         /// Optional so records written before it existed still load.
         public var reminded: Bool?
+        /// When in the meeting it was said, and the line (`MeetingEvidence`).
+        /// Absent when no line was a plain match, and in older records.
+        public var said: Double?
+        public var quote: String?
         public init(who: String, what: String, when: String) {
             self.who = who; self.what = what; self.when = when
         }
         public var line: String {
-            var s = "- **\(who.isEmpty ? "Someone" : who)**: \(what)"
+            var s = "- **\(owner.isEmpty ? "Someone" : owner)**: \(what)"
             if !when.isEmpty { s += " — by \(when)" }
             return s
+        }
+
+        /// `who`, as a person reads it: "You", "Speaker 2", "Dan".
+        ///
+        /// `who` itself stays in the transcript's own grammar — `you`,
+        /// `them (speaker 2)` — because that is what a rename looks for
+        /// (`SpeakerRename`). On a page it read as a variable name: the
+        /// owner's notes listed "**them (speaker 2)**: Fix the skill-edit
+        /// review screen" and "**you**: Take on the cost and trace work".
+        public var owner: String {
+            let w = who.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch w.lowercased() {
+            case "you", "me", "i": return "You"
+            case "them", "they", "someone", "somebody", "unknown", "unclear": return ""
+            default: break
+            }
+            let prefix = "them (speaker "
+            if w.lowercased().hasPrefix(prefix), w.hasSuffix(")"),
+               let n = Int(w.dropFirst(prefix.count).dropLast()) { return "Speaker \(n)" }
+            if w.lowercased().hasPrefix("speaker "), let n = Int(w.dropFirst("speaker ".count)) {
+                return "Speaker \(n)"
+            }
+            return w
+        }
+
+        /// Exactly what a page puts beside the tick box.
+        public var label: String {
+            (owner.isEmpty ? "" : "\(owner): ") + what + (when.isEmpty ? "" : " — by \(when)")
+        }
+
+        /// What a model writes when nobody said when. The prompt asks for
+        /// an empty string and the cheap model of the live scan answers in
+        /// words anyway: the owner's 7 October notes carry "— by not
+        /// specified" eight times and "— by later" three, which is a
+        /// deadline nobody set, printed as one.
+        static let noDeadline: Set<String> = [
+            "not specified", "unspecified", "none", "n/a", "na", "tbd", "tba", "unknown",
+            "not given", "not stated", "not mentioned", "no deadline", "none given",
+            "later", "at some point", "sometime", "eventually", "null", "nil",
+            // Done on the spot, in the meeting: "— by now" is not a date.
+            "now", "right now", "-", "\u{2014}", "?",
+        ]
+
+        /// The item with a "when" that is not one removed.
+        public var tidied: ActionItem {
+            var item = self
+            var w = when.trimmingCharacters(in: .whitespacesAndNewlines)
+            // "by Friday" would print as "— by by Friday".
+            if w.lowercased().hasPrefix("by ") { w = String(w.dropFirst(3)).trimmingCharacters(in: .whitespaces) }
+            item.when = Self.noDeadline.contains(w.lowercased()) ? "" : w
+            return item
+        }
+    }
+
+    /// One subject the meeting covered, and what was actually said about it.
+    public struct Topic: Equatable, Codable, Sendable {
+        public var heading: String
+        public var points: [String]
+        public init(heading: String, points: [String]) {
+            self.heading = heading; self.points = points
         }
     }
 
@@ -35,20 +99,30 @@ public struct MeetingNotes: Equatable, Codable, Sendable {
     /// it survives.
     public var todos: [String]
     public var openQuestions: [String]
+    /// The meeting subject by subject, in the order it went.
+    ///
+    /// The summary is two to five sentences whatever the meeting was, so an
+    /// 87-minute walkthrough and a three-minute check-in got the same
+    /// paragraph, and everything that was not a decision or somebody's task
+    /// — the numbers, the reasons, what was shown — survived only in the
+    /// transcript. This is where it goes. Empty on every record written
+    /// before it existed, and for a meeting with nothing in it.
+    public var topics: [Topic]
 
     public init(title: String, summary: String, decisions: [String] = [],
                 actionItems: [ActionItem] = [], todos: [String] = [],
-                openQuestions: [String] = []) {
+                openQuestions: [String] = [], topics: [Topic] = []) {
         self.title = title
         self.summary = summary
         self.decisions = decisions
         self.actionItems = actionItems
         self.todos = todos
         self.openQuestions = openQuestions
+        self.topics = topics
     }
 
     enum CodingKeys: String, CodingKey {
-        case title, summary, decisions, todos
+        case title, summary, decisions, todos, topics
         case actionItems = "action_items"
         case openQuestions = "open_questions"
     }
@@ -64,6 +138,7 @@ public struct MeetingNotes: Equatable, Codable, Sendable {
         actionItems = try c.decodeIfPresent([ActionItem].self, forKey: .actionItems) ?? []
         todos = try c.decodeIfPresent([String].self, forKey: .todos) ?? []
         openQuestions = try c.decodeIfPresent([String].self, forKey: .openQuestions) ?? []
+        topics = ((try? c.decodeIfPresent([Topic].self, forKey: .topics)) ?? nil) ?? []
     }
 
     /// The brain's reply as notes, or nil. Accepts the bare object, a
@@ -98,18 +173,32 @@ public struct MeetingNotes: Equatable, Codable, Sendable {
             return ActionItem(who: ((d["who"] as? String) ?? (d["owner"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
                               what: what,
                               when: ((d["when"] as? String) ?? (d["due"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+                .tidied
+        }
+        // A subject with nothing under it is a heading, not a note; one
+        // with no heading still says something and keeps its points.
+        let topics = ((obj["topics"] as? [Any]) ?? (obj["discussion"] as? [Any]) ?? []).compactMap { item -> Topic? in
+            guard let d = item as? [String: Any] else { return nil }
+            let heading = ((d["heading"] as? String) ?? (d["title"] as? String) ?? (d["topic"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let points = ((d["points"] as? [Any]) ?? (d["bullets"] as? [Any]) ?? (d["notes"] as? [Any]) ?? [])
+                .compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            guard !points.isEmpty else { return nil }
+            return Topic(heading: heading, points: points)
         }
         return MeetingNotes(title: title.isEmpty ? "Meeting" : title, summary: summary,
                             decisions: strings("decisions"), actionItems: actions,
                             todos: strings("todos") + strings("to_do") + strings("needs_doing"),
-                            openQuestions: strings("open_questions") + strings("openQuestions"))
+                            openQuestions: strings("open_questions") + strings("openQuestions"),
+                            topics: topics)
     }
 
     static func jsonObject(in reply: String) -> [String: Any]? {
         func decode(_ s: Substring) -> [String: Any]? {
             (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any]
         }
-        let trimmed = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = NotesInParts.withoutThinking(reply).trimmingCharacters(in: .whitespacesAndNewlines)
         if let o = decode(trimmed[...]) { return o }
         guard let open = trimmed.firstIndex(of: "{"), let close = trimmed.lastIndex(of: "}"), open < close else { return nil }
         return decode(trimmed[open...close])
@@ -135,6 +224,13 @@ public struct MeetingNotes: Equatable, Codable, Sendable {
         }
         if !openQuestions.isEmpty {
             md += "## Open questions\n\n" + openQuestions.map { "- \($0)" }.joined(separator: "\n") + "\n\n"
+        }
+        if !topics.isEmpty {
+            md += "## Discussion\n\n"
+            for topic in topics {
+                if !topic.heading.isEmpty { md += "### \(topic.heading)\n\n" }
+                md += topic.points.map { "- \($0)" }.joined(separator: "\n") + "\n\n"
+            }
         }
         if !bookmarks.isEmpty {
             md += "## Bookmarks\n\n" + bookmarks.map { "- \($0.line)" }.joined(separator: "\n") + "\n\n"
@@ -197,6 +293,18 @@ public struct MeetingRecord: Equatable, Codable, Sendable {
     /// The call app Moe noticed the meeting in ("Zoom"), when it was
     /// started from the offer rather than by hand.
     public var callApp: String?
+    /// What the calendar called the meeting, when there was an event. Kept
+    /// so the notes can be written again later with the same context.
+    public var eventTitle: String?
+    /// A room whose voices were told apart, and none of them was plainly
+    /// the owner's: every line is numbered, and the page asks which one is
+    /// theirs ("This is me"). False on every meeting that has a `you`.
+    public var ownerVoiceUnknown: Bool = false
+    /// A fingerprint of each numbered voice (`VoicePrint`), so a voice
+    /// named later can be remembered although the audio is gone.
+    public var voiceprints: [VoicePrint]?
+    /// What the voice book made of this meeting, for the log. Not saved.
+    public var voiceLine: String?
 
     /// The names as one book, for formatting a transcript or labelling a row.
     public var nameBook: SpeakerNameBook { SpeakerNameBook(names: speakerNames) }
@@ -257,12 +365,16 @@ public struct MeetingRecord: Equatable, Codable, Sendable {
         speakerNames = opt([SpeakerName].self, .speakerNames) ?? []
         captures = opt([CaptureRecord].self, .captures) ?? []
         callApp = opt(String.self, .callApp)
+        eventTitle = opt(String.self, .eventTitle)
+        ownerVoiceUnknown = opt(Bool.self, .ownerVoiceUnknown) ?? false
+        voiceprints = opt([VoicePrint].self, .voiceprints)
     }
 
     enum CodingKeys: String, CodingKey {
         case startedAt, durationSeconds, folder, transcriptFile, summaryFile, notes, speakers, driftNote
         case summarised, summaryFailure, recordingsDeleted, recordingsKeptReason, recordingsDeletedNote
-        case taker, bookmarks, offTheRecord, incomplete, attendees, speakerNames, captures, callApp
+        case taker, bookmarks, offTheRecord, incomplete, attendees, speakerNames, captures, callApp, eventTitle, ownerVoiceUnknown
+        case voiceprints
     }
 
     public static func encoder() -> JSONEncoder {

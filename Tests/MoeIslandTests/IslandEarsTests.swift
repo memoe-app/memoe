@@ -232,10 +232,122 @@ struct CapsuleEarsTests {
     @Test func theStopChipIsFoundInsideTheCap() {
         let measure: (String) -> CGFloat = { CGFloat($0.count) * 6 }
         let right = IslandEars.Right.driving(String(repeating: "x", count: 80))
-        let outer = 29 + CapsuleIsland.maximumRightReach
+        // Short of the cap by the arrow's room (`IslandEars.rightReach`).
+        let outer = 29 + CapsuleIsland.maximumRightReach - IslandEars.gap - IslandEars.arrowSize
         #expect(IslandEars.hitsStop(xFromCentre: outer - 12, notchWidth: 58, right: right,
                                     maximumReach: CapsuleIsland.maximumRightReach, measure: measure))
         #expect(!IslandEars.hitsStop(xFromCentre: outer + 2, notchWidth: 58, right: right,
                                      maximumReach: CapsuleIsland.maximumRightReach, measure: measure))
+    }
+}
+
+/// The arrow that comes out on the right while the pointer is on the folded
+/// island (`NotchHover.arrow`).
+@Suite struct IslandArrowTests {
+    private let measure: (String) -> CGFloat = { CGFloat($0.count) * 6 }
+
+    private func ears(capsule: Bool, arrow: Bool = true, _ f: (inout IslandEars.Inputs) -> Void = { _ in })
+        -> (left: IslandEars.Left?, right: IslandEars.Right?) {
+        var i = IslandEars.Inputs()
+        i.capsule = capsule
+        i.arrow = arrow
+        f(&i)
+        return IslandEars.of(i)
+    }
+
+    @Test func atRestNothingChanges() {
+        #expect(ears(capsule: false, arrow: false).right == .presence)
+        #expect(ears(capsule: false, arrow: false) { $0.waiting = true }.right == .waiting)
+        #expect(ears(capsule: true, arrow: false).right == nil)
+        #expect(ears(capsule: true, arrow: false) { $0.waiting = true }.right == nil)
+    }
+
+    /// Out, it replaces the dim dot and stands beside the white one.
+    @Test func theWaitingDotSitsBesideItOnEveryShape() {
+        for capsule in [false, true] {
+            #expect(ears(capsule: capsule).right == nil)
+            #expect(ears(capsule: capsule) { $0.waiting = true }.right == .waiting)
+        }
+        #expect(IslandEars.reach(nil, arrow: true, measure: measure) == 39)
+        #expect(IslandEars.reach(.waiting, arrow: true, measure: measure) == 50)
+        #expect(IslandEars.reach(nil, arrow: false, measure: measure) == 0)
+    }
+
+    @Test func whatIsAlreadyThereStaysAndTheLeftNeverChanges() {
+        let poses: [(inout IslandEars.Inputs) -> Void] = [
+            { $0.driving = "Using Safari"; $0.working = true; $0.waiting = true },
+            { $0.recording = true; $0.meetingLine = "2 action items" },
+            { $0.noticeLine = "Brief"; $0.waiting = true },
+            { $0.jobs = "1 job running" },
+        ]
+        for capsule in [false, true] {
+            for f in poses {
+                let a = ears(capsule: capsule, f), b = ears(capsule: capsule, arrow: false, f)
+                #expect(a.right != nil && a.right == b.right && a.left == b.left)
+            }
+            let recording = ears(capsule: capsule) { $0.recording = true }
+            #expect(recording.left == .recording(paused: false, whisper: false))
+        }
+        #expect(ears(capsule: true) { $0.working = true; $0.workingWord = "Thinking" }.right
+                == .working("Thinking", ring: false))
+    }
+
+    @Test func anOpenPanelHasNoArrow() {
+        let e = ears(capsule: true) { $0.open = true; $0.waiting = true }
+        #expect(e.left == nil && e.right == nil)
+    }
+
+    /// Stop keeps its place and its press as the arrow comes out, at every
+    /// length of name, short of the limit, around it and past it; the arrow
+    /// is never Stop.
+    @Test func stopNeverMovesAndTheArrowIsNeverStop() {
+        for limit in [CGFloat(200), CapsuleIsland.maximumRightReach] {
+            for n in 1...80 {
+                let right = IslandEars.Right.driving(String(repeating: "x", count: n))
+                func outer(_ arrow: Bool) -> CGFloat {
+                    29 + IslandEars.rightReach(right, arrow: arrow, limit: limit, measure: measure)
+                }
+                func hits(_ x: CGFloat, _ arrow: Bool) -> Bool {
+                    IslandEars.hitsStop(xFromCentre: x, notchWidth: 58, right: right,
+                                        maximumReach: limit, arrow: arrow, measure: measure)
+                }
+                let chipEnd = outer(false) - IslandEars.outerPad
+                let span = IslandEars.arrowSpan(outer: outer(true))
+                #expect(outer(true) <= 29 + limit)
+                #expect(abs(span.lowerBound - IslandEars.gap - chipEnd) < 0.001, "Stop moved at \(n)")
+                for x in [chipEnd - 1, chipEnd - 20, chipEnd - 37] {
+                    #expect(hits(x, false) && hits(x, true), "\(n): \(x)")
+                }
+                for x in [span.lowerBound, span.lowerBound + 11, span.upperBound, outer(true)] {
+                    #expect(!hits(x, true), "\(n): the arrow stopped Moe at \(x)")
+                }
+            }
+        }
+    }
+
+    /// The fixed window holds the widest side on each shape.
+    @Test func theLimitIsInsideTheWindow() {
+        let long = IslandEars.Right.notice(String(repeating: "x", count: 200))
+        for width in [CGFloat(120), 185, 220] {
+            let limit = IslandEars.windowReach - width / 2
+            #expect(width / 2 + IslandEars.rightReach(long, arrow: true, limit: limit, measure: measure)
+                    <= IslandEars.windowReach)
+        }
+        let c = NotchGeometry.capsule(reported: CGSize(width: 59, height: 40), model: "Mac17,13")
+        for live in [false, true] {
+            let reach = IslandEars.rightReach(long, arrow: true, limit: CapsuleIsland.rightLimit(c, indicatorLive: live),
+                                              measure: measure)
+            let f = CapsuleIsland.folded(c, leftReach: 0, rightReach: reach, indicatorLive: live)
+            #expect(f.maxX <= CapsuleIsland.hardware(c).maxX + CapsuleIsland.maximumRightReach)
+            #expect(f.maxX <= IslandEars.windowReach)
+            // With the microphone open it is past macOS's pill at its largest.
+            let alone = CapsuleIsland.folded(c, leftReach: 0,
+                                             rightReach: IslandEars.reach(nil, arrow: true, measure: measure),
+                                             indicatorLive: live)
+            if live {
+                #expect(IslandEars.arrowSpan(outer: alone.maxX).lowerBound
+                        >= c.indicator.pill.maxX + CapsuleIsland.clearance)
+            }
+        }
     }
 }

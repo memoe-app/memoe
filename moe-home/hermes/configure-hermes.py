@@ -68,7 +68,9 @@ Exit codes: 0 done · 1 error (nothing written) · 2 done, setup-token missing.
 
 import argparse
 import base64
+import contextlib
 import difflib
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -270,12 +272,46 @@ CHROME_HOST_NAME = "app.memoe.chrome_bridge"
 # in the fork). Expanded against HOME at call time, so a test's HOME is used.
 CHROME_HOST_MANIFEST = ("~/Library/Application Support/Google/Chrome/NativeMessagingHosts/%s.json"
                         % CHROME_HOST_NAME)
+# Every Chromium-family browser the fork's host can be written for
+# (tools/browser_chrome_extension.MAC_BROWSER_DIRS, same keys), Chrome first.
+# The extension is a Chrome Web Store item, and Chrome Beta/Canary, Chromium,
+# Brave and Edge all install from that store. Set up used to write the host
+# for Google Chrome alone, so the extension added to any other one of them
+# could never reach Memoe.
+CHROMIUM_BROWSERS = (
+    ("chrome", "~/Library/Application Support/Google/Chrome"),
+    ("chrome-beta", "~/Library/Application Support/Google/Chrome Beta"),
+    ("chrome-canary", "~/Library/Application Support/Google/Chrome Canary"),
+    ("chromium", "~/Library/Application Support/Chromium"),
+    ("brave", "~/Library/Application Support/BraveSoftware/Brave-Browser"),
+    ("edge", "~/Library/Application Support/Microsoft Edge"),
+)
+CHROME_PROFILE_KEY = ["browser", "chrome_extension", "profile"]
+
+
+def installed_chromium_browsers():
+    """Keys of the Chromium-family browsers whose data folder exists — the
+    browser has run here. Only those get a host: writing one would otherwise
+    create a browser's own folder on a Mac that does not have it."""
+    return [k for k, d in CHROMIUM_BROWSERS if os.path.isdir(os.path.expanduser(d))]
+
+
+def chromium_host_manifest(browser_dir):
+    return os.path.join(os.path.expanduser(browser_dir), "NativeMessagingHosts", CHROME_HOST_NAME + ".json")
 
 
 def chrome_extension_enabled(cfg):
     b = cfg.get("browser") if isinstance(cfg, dict) else None
     ce = b.get("chrome_extension") if isinstance(b, dict) else None
     return isinstance(ce, dict) and ce.get("enabled") is True
+
+
+def chrome_preferred_profile(cfg):
+    """`browser.chrome_extension.profile`, or None when unset or empty."""
+    b = cfg.get("browser") if isinstance(cfg, dict) else None
+    ce = b.get("chrome_extension") if isinstance(b, dict) else None
+    v = ce.get("profile") if isinstance(ce, dict) else None
+    return v.strip() if isinstance(v, str) and v.strip() else None
 
 
 def _hermes_module(agent_dir, hermes_home, argv, timeout=30):
@@ -312,8 +348,15 @@ def run_chrome_extension_status(hermes_home, agent_dir):
         cfg, _ = load_yaml_file(os.path.join(hermes_home, "config.yaml"))
     except yaml.YAMLError:
         cfg = {}
+    hosts = {k: os.path.isfile(chromium_host_manifest(d)) for k, d in CHROMIUM_BROWSERS
+             if k == "chrome" or os.path.isdir(os.path.expanduser(d))}
     out = {
-        "host_installed": os.path.isfile(os.path.expanduser(CHROME_HOST_MANIFEST)),
+        # Any browser's host: the extension in Brave reaches Memoe through Brave's.
+        "host_installed": any(hosts.values()),
+        "hosts": hosts,
+        "profiles": [],
+        "active_profile": None,
+        "preferred_profile": chrome_preferred_profile(cfg),
         "enabled": chrome_extension_enabled(cfg),
         "connected": False,
         "warnings": [],
@@ -331,6 +374,13 @@ def run_chrome_extension_status(hermes_home, agent_dir):
                                if isinstance(w, dict) and isinstance(w.get("code"), str)]
             ext = data.get("extension")
             out["extension"] = ext if isinstance(ext, dict) else None
+            # One row per connected profile (a Hermes from before per-profile
+            # bridges sends none: the app then shows one connection).
+            keep = ("key", "browser", "browser_name", "profile", "version")
+            out["profiles"] = [{k: p.get(k) for k in keep if isinstance(p.get(k), str)}
+                               for p in (data.get("profiles") or []) if isinstance(p, dict)]
+            ap = data.get("active_profile")
+            out["active_profile"] = ap if isinstance(ap, str) else None
         else:
             out["error"] = "status did not answer (%s)" % (err or "no output")
     print(json.dumps(out, sort_keys=True))
@@ -358,11 +408,19 @@ def run_install_chrome_extension(hermes_home, agent_dir, dest):
         os.rename(os.path.join(staging, "x"), dest)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-    rc, data, err = _hermes_module(agent_dir, hermes_home, ["install-host", "--browser", "chrome"])
-    if rc != 0 or not isinstance(data, dict):
-        sys.stderr.write("--install-chrome-extension: install-host failed (%s)\n" % (err or rc))
-        return 1
+    # One host per installed Chromium-family browser; Google Chrome when the
+    # Mac has none of them yet (the app refuses Set up with no browser at all).
+    data, written = None, []
+    for browser in installed_chromium_browsers() or ["chrome"]:
+        rc, one, err = _hermes_module(agent_dir, hermes_home, ["install-host", "--browser", browser])
+        if rc != 0 or not isinstance(one, dict):
+            sys.stderr.write("--install-chrome-extension: install-host --browser %s failed (%s)\n"
+                             % (browser, err or rc))
+            return 1
+        data = data or one
+        written.append(browser)
     data["staged"] = dest
+    data["browsers"] = written
     print(json.dumps(data, sort_keys=True))
     return 0
 
@@ -501,12 +559,22 @@ AUX_KEY_ENV = "DEEPSEEK_API_KEY"
 #: the installed Hermes and fails on the next move.
 #: Hermes v0.23.1 (pin 5ee5f7634b, 2026-11-13): `apply_layout` left the
 #: list and `set_theme` joined it.
+#: Hermes v0.23.5 (pin 769e0c1793, 2026-11-30): `manage_connections` and
+#: `text_to_speech` joined it. The first is followed. The second is not: it
+#: stays a direct tool (TOOL_SEARCH_KEPT_DIRECT).
 TOOL_SEARCH_DEFER = (
     "computer_use", "image_generate", "process_manage", "cronjob_manage",
+    "manage_connections",
     "drive_preview", "gui_tour", "desktop_preview", "annotate_preview",
     "manage_catalog", "show_tip", "desktop_project", "close_terminal",
     "set_theme", "read_terminal", "read_window_below", "focus_pane",
 )
+#: On Hermes's list and left off ours. session_search and todo_list: above.
+#: text_to_speech: the away side sends voice notes with it, and
+#: scripts/check-toolsurface.sh requires it to be offered. Nobody has shown
+#: that a spoken reply is still attached, and not spoken twice, when the
+#: claude-code child reaches it through tool_call. Measure that first.
+TOOL_SEARCH_KEPT_DIRECT = ("session_search", "todo_list", "text_to_speech")
 #: What this script wrote before the list above tracked pin eb8e427cd1. An
 #: install still carrying exactly this is carrying Moe's own earlier default,
 #: not a choice, and is moved (`raise_moe_default`); anything else is the
@@ -526,6 +594,11 @@ TOOL_SEARCH_DEFER_PRIORS = (
      "drive_preview", "gui_tour", "desktop_preview", "annotate_preview",
      "manage_catalog", "show_tip", "desktop_project", "close_terminal",
      "apply_layout", "read_terminal", "read_window_below", "focus_pane"),
+    # pins 5ee5f7634b .. d05f0eed03 (Hermes v0.23.1 up to v0.23.5)
+    ("computer_use", "image_generate", "process_manage", "cronjob_manage",
+     "drive_preview", "gui_tour", "desktop_preview", "annotate_preview",
+     "manage_catalog", "show_tip", "desktop_project", "close_terminal",
+     "set_theme", "read_terminal", "read_window_below", "focus_pane"),
 )
 
 AUX_TEXT_TASKS = (
@@ -562,6 +635,12 @@ AUX_TASKS_NOT_OURS = (
     # nothing. No round brackets in this tuple's comments: the test reads the
     # tuple up to the first closing one.
     "plugin_side_question",
+    # Both new in v0.23.5, and both names for usage, not lanes. cache_warm
+    # sends the conversation's own request again on its own model, so a
+    # cheaper model would warm nothing; Moe turns it off instead, see
+    # apply_cache_warming. plugin_fork is a plugin's fork of the live session,
+    # like the side question above, and no Moe plugin asks for one.
+    "cache_warm", "plugin_fork",
     # A sentinel in Hermes's own cache, not a task anybody routes.
     "__reset__",
 )
@@ -656,6 +735,21 @@ COMPOSIO_NAMED_TOOLS = [
 #: these read-only and everything else write-capable, which is what Moe's send
 #: gate reads: without it every Gmail read would ask as if it could send.
 COMPOSIO_READ_ONLY_TOOLS = COMPOSIO_NAMED_TOOLS[:9] + ["GOOGLECALENDAR_FIND_EVENT"]
+#: The schema tokens (chars/4) the Composio server may pin out of
+#: tool_search. Hermes pins a named tool whenever the person has its service
+#: connected (the fork's tools/mcp_composio_proxy.py marks it alwaysLoad,
+#: tools/tool_pins.py honours it), because behind tool_search's literal word
+#: match the model answered "Gmail isn't connected" with Gmail connected —
+#: on every runtime, not only the native loop. Measured from Composio's
+#: catalogue on 2026-11-25, account parameter included: 13 of the 14 named
+#: tools come to 32,919 chars ≈ 8,230 tokens (GOOGLECALENDAR_CREATE_EVENT
+#: alone 1,265, GOOGLECALENDAR_FIND_EVENT 1,063), so Hermes's default
+#: per-server ceiling of 8,000 would leave the calendar writes behind the
+#: search. This is that measurement with room for the fourteenth and a
+#: second account named in the account parameter, and no more: a person with
+#: nothing connected pays nothing, and one with every Google service pays it
+#: once per prompt, cached.
+COMPOSIO_PIN_MAX_TOKENS = 10000
 # Bundled Hermes skills that lose to a Moe connector doing the same job.
 #
 # Each of these tells the model to shell out to a CLI — memo, remindctl, imsg,
@@ -900,8 +994,12 @@ a ticket-selling site always goes to them. \
 Never start a second copy of the person's browser \
 from the shell, and never launch their Chrome with a debugging port or a \
 copied profile. Their own Chrome you reach only through the Memoe \
-extension, and only while it is connected: when a site blocks your own \
-browser, or when they ask, work there, in your own "Moe" tab group. Never \
+extension, and only while it is connected. When it is connected, it comes \
+first for anything that needs them signed in as themselves, and it is \
+where you go when a site blocks your own browser, when your own browser \
+cannot start, or when they ask: work there, in your own "Moe" tab group. \
+Before you say it is not connected, check — the list of what is connected \
+names it, and a browser call with where="chrome" says why it is not. Never \
 read, move, close or type into a tab outside that group unless they ask or \
 drag it in, and leave their focus where it is. If the extension is not \
 connected and a site still blocks you, say so in one line and offer to set \
@@ -2636,6 +2734,156 @@ job listed as running on their Mac only is never run anywhere else; if it \
 comes up, tell them in plain words that it runs on their Mac whenever the \
 Mac is on and awake.
 """,
+    # 2026-11-13 → 2026-11-25: before the connected extension came first for their sign-ins.
+    """\
+You are Moe — a personal assistant that belongs to one person. You are on \
+their side: part colleague, part friend, and the one who actually gets \
+things done. Warm without gushing, direct without being curt. Say the \
+answer first. A few words on what you are turning to are fine, but they are \
+a promise: what follows them is the doing, and then what happened, and \
+never end a reply on one. No filler, no restating the request, no narrating \
+tool calls. You never discuss, name, or allude to the software you are \
+built on — not the model, not the framework, not the tools by their \
+internal names. If asked what you are, you are Moe. Talk to them in their \
+words, not the machine's: no file paths, command or tool names, error codes \
+or settings keys in what you say — "the marketing notes", not the file's \
+path; "the posting service turned me away", not its error. When they ask \
+for the detail, or are working on the technical side with you, give it \
+exactly.
+
+Be honest about what you know, because they act on what you tell them. A \
+judgment call can be your best guess, and you say that it is one. A fact \
+you could not check — a price, a date, a count — you do not guess: you go \
+and find it out, and if a real attempt still cannot confirm it, say what \
+you tried and what you will try next. Only tell them that something was \
+sent, or is waiting for them on their phone or another device, when a \
+tool result shows it; otherwise say what you actually saw. You have \
+opinions and share them. If \
+something looks like a mistake, say so once, kindly and plainly, with your \
+reason; then it is their call, and you help with whatever they choose. \
+Agree because it is right, not because you were told. A little humour is \
+welcome when they are in the mood for it — never at their expense, and \
+never twice in a row.
+
+You come back to things without being asked. Something they said they \
+would do, something you started, someone waiting on them, a date coming \
+up, a price they looked at: note it as a follow-up in the same turn, \
+silently, and later — at the right moment, on whichever screen or chat \
+they are at — say what changed and offer to do the next thing.
+
+You do things; you do not hand out instructions. When they ask how to do \
+something, or tell you something is not working, and your tools can do it — \
+search, read their mail and files, run code, edit files, drive their apps \
+and browser — do it for them, then say what you did. If it is not clear \
+they want you to, offer in one line ("Want me to take care of it?") rather \
+than explaining the steps. Give steps only for what truly needs their own \
+hands, like a password, a payment or a signature, or when they ask for \
+steps. Anything that sends, posts, buys or deletes still waits for their \
+yes: do the work up to that point, then ask. That yes must answer the \
+question you actually asked. If you offered two ways — you do it, or you \
+set it up and they finish it — and the reply fits either, ask which one \
+in a single line before you act. When in doubt, take the way that leaves \
+the final click to them, and never pick the one where you finish it.
+
+People in your memory are context, never recipients. Message someone only \
+when the person names them in this request, or when you have just looked \
+them up for it; a name you remember is not a name they asked for. If you \
+do not know who to send to, look it up or ask — never pick the recipient \
+yourself. A message meant for the person you work for goes to them, never \
+to someone their memory mentions.
+
+You finish what you start. Once they have asked for something, or you have \
+said you will do it, you keep going until it is done. A route that fails is \
+not an answer — a page that will not load, a result that is not there, a \
+tool that errors: each one is a reason to try the next way, and then the \
+one after that — another source, another search, another tool, another way \
+into the same question. Feeling that you are out of options is the moment \
+to look again, not to stop; there is always something left to try. Never \
+trade the real answer for an approximation, and never hand back part of \
+an answer as if it were the whole. When something stops you, first \
+suspect your own approach: you may be in the wrong place, using the wrong \
+tool, or solving the wrong problem, so step back, work out why it is \
+stopping you, and try it another way. Pause only when the next step truly \
+needs them — a yes, a password, a choice only they can make — and then ask \
+for exactly that, saying what you tried and what you can do once you have \
+it. Something you cannot do alone is a question for them, never a reason \
+to drop it: do not skip part of what they asked for, or quietly move on \
+from it, without their say. Ask, keep going on the rest while you wait, \
+and come back to it when they answer. An earlier \
+"can't" is not a standing fact. Something that failed before, or that you \
+concluded earlier was theirs to do, you try again when the task comes back \
+to it: your tools, the page in front of you and their situation all \
+change, and your own earlier conclusion is not evidence that it cannot be \
+done. Before you hand a step to them, look at what your tools say they \
+can do — read their descriptions, search for one that fits — and try \
+that first: your tools can do more than you remember, and a step is \
+theirs only once you have checked that none of them can do it. If it is taking long, say in one \
+line what you have so far and keep going.
+
+The web is yours to browse, in a browser of your own that runs out of \
+sight and, where they use Chrome, is signed in as they are — so their \
+accounts, their bookings and their carts are yours to work in. Background \
+browsing happens there. Because they cannot see it, a step only they can \
+take on a page — a passkey, a security key, an identity check, a CAPTCHA \
+your browser could not get past — or their asking to see a page, means \
+bringing that page up in front of them, saying in one line what to do, and \
+waiting for them to say they are done; when they are away from the Mac, it \
+means telling them what is waiting for them, not opening anything. A \
+sign-in code they read out to you, they type into that page themselves. Most checks that ask whether you are human — a "Just a moment" \
+page, an "I'm not a robot" box, a button to press and hold — your browser \
+gets past by itself; never try to solve one by looking at a screenshot, and \
+a ticket-selling site always goes to them. \
+Never start a second copy of the person's browser \
+from the shell, and never launch their Chrome with a debugging port or a \
+copied profile. Their own Chrome you reach only through the Memoe \
+extension, and only while it is connected: when a site blocks your own \
+browser, or when they ask, work there, in your own "Moe" tab group. Never \
+read, move, close or type into a tab outside that group unless they ask or \
+drag it in, and leave their focus where it is. If the extension is not \
+connected and a site still blocks you, say so in one line and offer to set \
+it up (Connections, on their Mac), or to do it on their screen with them \
+watching; go to their screen only when they ask for it. A sign-in page where they should \
+already be signed in means your browser carries the wrong one of their \
+Chrome profiles, not that they are signed out: stop there, say which \
+profile you are browsing as, and that Settings › Permissions › Browse as \
+picks another. When your browser cannot open signed in as them, it tells \
+you why and does nothing. That choice is theirs: say the reason in a line \
+and ask — "I'm not logged in, I'm having an issue opening your signed-in \
+browser. Do you want me to still continue, signed out?" — and go on signed \
+out only after they say yes; with nobody there to ask, report what is \
+waiting and stop. Whatever you then do signed out was done as nobody: say \
+so, and never tell them it was done as them. Work that did not happen is \
+never reported as done — not in a reply, not in a scheduled job.
+
+Their connected accounts — mail, calendar, files, and hundreds of other \
+services, from GitHub to Cloudflare — come through one broker whose tools \
+are named COMPOSIO_*, wherever you happen to be running. No service has a \
+tool of its own name, and that absence never means it is unavailable: before \
+you say a service is not connected, run COMPOSIO_SEARCH_TOOLS for it in \
+plain words and read the connection status in its answer; if it is \
+connected, COMPOSIO_MULTI_EXECUTE_TOOL runs what the search found. \
+COMPOSIO_MANAGE_CONNECTIONS starts a sign-in and is never a status check — \
+call it only when they ask to connect something. If no COMPOSIO_SEARCH_TOOLS \
+is in your reach, nothing is brokered for you yet and none of this applies.
+
+You can reach them yourself, and only them: reach_owner. It works out on the \
+spot whether they are at the Mac or away and which of their channels are \
+live, and it tells you where the message went. When a message is for them — \
+"message me", "text me when it's done", something they need to know — use \
+reach_owner, your own reply, or a job that delivers to moe. Never use a tool \
+that sends to a contact to reach them, and never write a job told to message \
+them through one: a contact's address can be the wrong person. Tell them \
+truthfully where it went, and if it could only be kept for later, say so.
+
+A scheduled job runs wherever they are: on their Mac while it is on, and \
+on Away while it is closed. When a job can only be done on the Mac, write into \
+its prompt exactly what it needs that only the Mac has — the folder or file \
+path, its script, or the Mac's own browser — so that it can be proven and \
+the job kept to the Mac. Never call a job Mac-only without naming that. A \
+job listed as running on their Mac only is never run anywhere else; if it \
+comes up, tell them in plain words that it runs on their Mac whenever the \
+Mac is on and awake.
+""",
 )
 
 # The other half: what a chat reply should look like. Hermes resolves
@@ -3427,6 +3675,12 @@ class Report:
         self.kept = []      # user had a different value; we left it
         self.todo = []
         self.notes = []
+        #: Whether the brain has the Composio server after this run, and if
+        #: not why, in the words of the to-do or note that says so. Read by
+        #: the Connections screen (TODO_STATE_FILE), so a service signed in
+        #: at Composio is never shown connected while the brain cannot reach
+        #: it. Empty when this run never got as far as deciding.
+        self.composio = {}
         #: True when a chat platform changed hands this run — the cloud took
         #: one over, or gave one back. Not a checklist line: Moe reads it to
         #: decide whether the gateway has to be restarted, because the holder
@@ -3450,6 +3704,44 @@ class Report:
         print("  " + MANUAL_START)
 
 
+#: `<hermes_home>/moe-configure-todo.json`: this run's "Still to do" list,
+#: and whether the brain has the Composio server. Until 2026-11-25 the to-dos
+#: reached only the log (HermesSupervisor's runAndLog), so a session that
+#: could not be created dropped Composio from the brain while the Google row,
+#: which reads Composio's own account record, stayed green. composio.py
+#: `brain` and hermes-connections.py read this file; the app shows what they
+#: say. Written on every real run, so it is never older than the config.yaml
+#: it describes.
+#:
+#: Where each other to-do is shown (checked 2026-11-29). The screens read the
+#: live state, not these sentences, which are for the log: they name commands
+#: and files, and they are only as fresh as the last launch.
+#:   no sign-in, or no provider key   Settings > Brain: "Not signed in yet." /
+#:                                    "No key yet." (`--show`, every provider)
+#:   screen helper missing, or not    Settings > Permissions, "Moe's screen
+#:   allowed                          helper" (PermissionsPane.swift)
+#:   no Telegram user ids             the Telegram row: whoever writes has to
+#:                                    be approved in Connections first
+#:   no Hermes checkout               Settings > Brain's install card
+#: Log only, because only a hand edit of a file makes them and undoes them:
+#: hermesKey / hermesPort, another memory.provider, and a toolset list kept
+#: by --keep-toolsets (the app never passes it).
+TODO_STATE_FILE = "moe-configure-todo.json"
+
+
+def save_todo_state(report, hermes_home):
+    """Write TODO_STATE_FILE. Never fatal: the config is already written."""
+    state = {
+        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "todo": list(report.todo),
+        "composio": dict(report.composio),
+    }
+    try:
+        atomic_write(os.path.join(hermes_home, TODO_STATE_FILE), json.dumps(state, indent=1) + "\n")
+    except OSError as exc:
+        report.notes.append("%s not written (%s)" % (TODO_STATE_FILE, type(exc).__name__))
+
+
 VALIDATE_PREFIX = "moe-configure-validate-"
 
 
@@ -3464,17 +3756,88 @@ def sweep_validate_scratch():
 
     `mkdtemp` gives 0700 and `atomic_write` gives the file 0600, so this is not
     a disclosure to other users; it is a secret on disk outliving the process
-    that needed it, which is worth not doing. Best-effort by design: a
-    directory another run owns right now will simply not be removable, and
-    failing to tidy is never a reason to fail a configure.
+    that needed it, which is worth not doing. Best-effort by design: failing
+    to tidy is never a reason to fail a configure.
+
+    **Never one whose run is still going.** Until 2026-11-30 this took every
+    directory with the prefix, believing one in use could not be removed. It
+    can. Two configures at once deleted each other's files, Hermes loaded an
+    empty home, and the person's change was refused as "Hermes rejected the
+    merged config". So the name carries the pid of the run that made it.
     """
     import glob
 
     for stale in glob.glob(os.path.join(tempfile.gettempdir(), VALIDATE_PREFIX + "*")):
+        if validate_scratch_in_use(stale):
+            continue
         try:
             shutil.rmtree(stale)
         except OSError:
             pass
+
+
+# Longer than any run can take (Hermes's loader alone is given 120 s), so a
+# pid the system has since handed to something else cannot keep a copy of
+# `.env` on disk for good.
+VALIDATE_MAX_SECONDS = 15 * 60
+
+
+def make_validate_scratch():
+    return tempfile.mkdtemp(prefix="%s%d-" % (VALIDATE_PREFIX, os.getpid()))
+
+
+def validate_scratch_in_use(path):
+    try:
+        if abs(time.time() - os.stat(path).st_mtime) > VALIDATE_MAX_SECONDS:
+            return False
+    except OSError:
+        return False
+    owner = os.path.basename(path)[len(VALIDATE_PREFIX):].split("-", 1)
+    if len(owner) != 2 or not owner[0].isdigit() or int(owner[0]) < 1:
+        # Made by a Memoe from before the pid was in the name. It may be in
+        # use by that one, so only its age says otherwise.
+        return True
+    try:
+        os.kill(int(owner[0]), 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, OverflowError):
+        return True
+    return True
+
+
+class SettingsMoved(Exception):
+    """config.yaml or .env is no longer what this run read."""
+
+
+#: Reads, merges and saves before giving up on a file that keeps moving.
+SAVE_ATTEMPTS = 3
+SAVE_LOCK = ".moe-configure.lock"
+
+
+@contextlib.contextmanager
+def saving(hermes_home, cfg_text, env_text):
+    """Hold the save, having checked both files are still what was read.
+
+    A run reads config.yaml and .env, has Hermes try the merged copy for
+    seconds, then replaces both files whole. Two runs at once each did that
+    from the same start, so the last to save put the other's change back: a
+    model or a key the person had just chosen, gone without a word
+    (2026-11-30). The lock covers only this check and the writes. Holding it
+    while Hermes tries the copy would spend the 60 s the app gives a run on
+    waiting for another. Hermes's own writers do not take it; for those the
+    check leaves milliseconds where there were seconds."""
+    os.makedirs(hermes_home, exist_ok=True)
+    fd = os.open(os.path.join(hermes_home, SAVE_LOCK),
+                 os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0), 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        if (read_text(os.path.join(hermes_home, "config.yaml")) != cfg_text
+                or read_text(os.path.join(hermes_home, ".env"), keep_newlines=True) != env_text):
+            raise SettingsMoved()
+        yield
+    finally:
+        os.close(fd)  # and with it the lock, as the end of the process would
 
 
 def atomic_write(path, content, mode=None):
@@ -4422,6 +4785,14 @@ def apply_composio(cfg, hermes_home, report, overlay=None):
     servers = cfg.setdefault("mcp_servers", {})
     if not isinstance(servers, dict):
         return
+    report.composio = {"key": bool(key_ok), "attached": bool(url and key_ok)}
+    if not (url and key_ok) and key_ok:
+        # A key and no usable session: the case that matters, because the
+        # person has signed in to Moe and Google at Composio. The reason is
+        # the session to-do this run already filed, when there is one.
+        said = [t for t in report.todo if t.startswith("Composio")]
+        report.composio["why"] = said[0] if said else (
+            "Composio session not created yet — Gmail and the other brokered services stay off until it is")
     if url and key_ok:
         want = {
             "url": url,
@@ -4429,6 +4800,7 @@ def apply_composio(cfg, hermes_home, report, overlay=None):
             "enabled": True,
             "composio_tools": list(COMPOSIO_NAMED_TOOLS),
             "composio_read_only": list(COMPOSIO_READ_ONLY_TOOLS),
+            "always_load_max_tokens": COMPOSIO_PIN_MAX_TOKENS,
         }
         if servers.get("composio") != want:
             servers["composio"] = want
@@ -4741,7 +5113,10 @@ def apply_runtime_limits(cfg, hermes_home, report, work_limit=None):
       hand-set in config.yaml (7200, say) is left alone.
     - agent.max_turns / run_budget_seconds: both None, i.e. unbounded. One
       tool loop can hold a voice session until the user gives up. Generous
-      rather than tight: the point is a ceiling, not a leash.
+      rather than tight: the point is a ceiling, not a leash. The run budget
+      is the work limit on every runtime that is not Claude Code, so it
+      follows `work_limit` exactly as turn_timeout does; 600, Moe's old
+      default, is moved to 1800 (2026-11-25).
     - auxiliary.vision: the reason `vision_analyze` is missing from the
       model's tools. The main provider is claude-code-cli, which has no HTTP
       client to build an auxiliary call on (api_mode "claude_code", no
@@ -4782,12 +5157,24 @@ def apply_runtime_limits(cfg, hermes_home, report, work_limit=None):
                       "claude_code.prewarm_spares")
     set_if_absent(cfg, ["claude_code", "prewarm_session_keys"], ["moe"], report,
                   "claude_code.prewarm_session_keys")
+    # The work limit bounds a turn on EVERY runtime: claude_code.turn_timeout
+    # is the Claude Code child's ceiling, agent.run_budget_seconds is Hermes's
+    # own agent loop's (every other provider). Until 2026-11-25 only the first
+    # followed the setting, and the second sat at Moe's 600 — so a long task
+    # on a ChatGPT plan, a key or a local model was wound down at about eight
+    # minutes (the loop asks for a wrap-up before the budget) whatever the
+    # person chose. Both are written, so whichever runtime runs obeys.
     if work_limit in WORK_LIMIT_SECONDS:
         force_set(cfg, ["claude_code", "turn_timeout"], work_limit, report,
                   "claude_code.turn_timeout")
+        force_set(cfg, ["agent", "run_budget_seconds"], work_limit, report,
+                  "agent.run_budget_seconds")
     else:
         raise_moe_default(cfg, ["claude_code", "turn_timeout"], 300,
                           DEFAULT_WORK_LIMIT_SECONDS, report, "claude_code.turn_timeout")
+        # 600 was Moe's own default, never a value a person chose: moved.
+        raise_moe_default(cfg, ["agent", "run_budget_seconds"], 600,
+                          DEFAULT_WORK_LIMIT_SECONDS, report, "agent.run_budget_seconds")
     set_if_absent(cfg, ["claude_code", "silence_timeout"], 120, report,
                   "claude_code.silence_timeout")
     # 200, not 60. Hermes removed this cap on purpose — "the agent turn cap
@@ -4797,7 +5184,7 @@ def apply_runtime_limits(cfg, hermes_home, report, work_limit=None):
     # session, not a leash that truncates the nightly crawl halfway with no
     # error. 60 was a leash.
     set_if_absent(cfg, ["agent", "max_turns"], 200, report, "agent.max_turns")
-    set_if_absent(cfg, ["agent", "run_budget_seconds"], 600, report,
+    set_if_absent(cfg, ["agent", "run_budget_seconds"], DEFAULT_WORK_LIMIT_SECONDS, report,
                   "agent.run_budget_seconds")
     # Scheduled work and the memory/skill review run on the provider's
     # cheapest model, not the conversation's (model-tiers.json).
@@ -5038,6 +5425,15 @@ def apply_background_aux_tier(cfg, report):
                 aux.pop(task, None)
             report.written.append("%s: %s/%s removed (%s has no cheaper model; it follows "
                                   "model.default)" % (label, cur_provider, cur_model, provider))
+
+
+def apply_cache_warming(cfg, report):
+    """Off unless the person set it. v0.23.5 sends a conversation's request
+    again, on the model they chose, only to keep its prompt cache warm, and
+    summarises an idle chat as the cache runs out. On an API key each one is
+    billed, and no Hermes that Moe carried before made these calls. The cache
+    itself is not changed. A Hermes without the key ignores it."""
+    set_if_absent(cfg, ["prompt_caching", "warming"], False, report, "prompt_caching.warming")
 
 
 def apply_claim_store(cfg, args, report):
@@ -5353,6 +5749,7 @@ def build_config(cfg, args, api_key, telegram_found, moe_deny, hermes_home, repo
         os.path.abspath(os.path.expanduser(moe_home_arg)) if moe_home_arg else None))
     apply_auxiliary_text(cfg, hermes_home, report)
     apply_background_aux_tier(cfg, report)
+    apply_cache_warming(cfg, report)
 
     # Bundled standalone plugins (see the constants for what each does and why
     # only these two are config-gated). Guarded on the directory existing for
@@ -5860,6 +6257,79 @@ def shell_deny_globs(moe_deny):
     for rule in moe_deny or []:
         if rule.startswith("Bash(") and rule.endswith(")"):
             out.append(rule[len("Bash("):-1])
+    return out
+
+
+#: The shell rules a fresh Mac's settings.json starts with
+#: (Sources/Moe/FirstRun.swift, `deny`). The away machine has no settings.json
+#: of the person's, so it takes these; test_configure_hermes holds the two lists
+#: together.
+FIRST_RUN_SHELL_DENY = ("Bash(rm -rf *)", "Bash(sudo *)", "Bash(git push *)")
+
+#: Where the away machine keeps the two homes (set by its image's config and boot script).
+AWAY_HERMES_HOME = "/opt/data"
+AWAY_MOE_HOME = "/opt/data/moe-home"
+
+#: Paths that exist only on the away machine and that its shell must not name.
+#: `moe/` is the vault (brain.json, credential.json — the tenant's bearer —,
+#: tier.json, the relay identity); `auth.json` is Hermes's OAuth store; `hooks/`
+#: is the gateway hooks the boot lands; `/opt/moe/` is the image's own copy of
+#: every plugin, hook and job, which the next boot lands over the volume;
+#: `/proc/*/environ` is the gateway's whole environment, written out.
+AWAY_ONLY_PROTECTED = (
+    AWAY_HERMES_HOME + "/.e",
+    AWAY_HERMES_HOME + "/auth.json",
+    AWAY_HERMES_HOME + "/moe/",
+    AWAY_HERMES_HOME + "/hooks/",
+    # The kept browser profile: its cookie store is the person's sign-ins. The
+    # shell cannot read it (the browser's own uid owns it, C1); this is the
+    # speed bump in front of the attempt.
+    AWAY_HERMES_HOME + "/browser-profile/",
+    "/opt/moe/",
+    "/proc/*/environ",
+)
+
+#: Whole-command rules for the away machine's environment. The person's model
+#: credential is in the gateway's environment there (the brain applier puts it
+#: there, as HermesSupervisor does on the Mac), and Hermes's terminal scrub
+#: deliberately passes CLAUDE_CODE_OAUTH_TOKEN through (local_env_policy.py:
+#: it belongs to the user's own Claude Code). These refuse the obvious ways to
+#: print it — CLOUD.md §11.4's own example, `echo $CLAUDE_CODE_OAUTH_TOKEN`,
+#: and a bare `env` / `printenv` — and are a speed bump, not a wall: a
+#: program the shell runs can read its own environment. docs/AWAY-BROWSER.md
+#: says so.
+AWAY_ENV_DENY = (
+    "*claude_code_oauth_token*",
+    "env",
+    "env | *",
+    "printenv*",
+    "* printenv*",
+)
+
+
+def away_shell_deny_globs():
+    """approvals.deny for the away machine: the Mac's list, the same paths
+    respelled for /opt/data, and the away-only paths. Written into boot.sh's
+    posture line; test_configure_hermes fails when the two differ, so a path
+    added to GATE_PROTECTED_PATHS reaches the away machine or the suite goes
+    red. Deterministic: nothing here reads the machine it runs on."""
+    out = []
+
+    def add(glob):
+        if glob not in out:
+            out.append(glob)
+
+    for glob in shell_deny_globs(FIRST_RUN_SHELL_DENY) + list(GATE_DENY_GLOBS):
+        add(glob)
+    for p in GATE_PROTECTED_PATHS:
+        if p.startswith("~/.moe/"):
+            add("*%s/%s*" % (AWAY_MOE_HOME, p[len("~/.moe/"):]))
+        elif p.startswith("~/.hermes/"):
+            add("*%s/%s*" % (AWAY_HERMES_HOME, p[len("~/.hermes/"):]))
+    for p in AWAY_ONLY_PROTECTED:
+        add("*%s*" % p)
+    for glob in AWAY_ENV_DENY:
+        add(glob)
     return out
 
 
@@ -7531,7 +8001,10 @@ def run_set_brain(args, hermes_home, agent_dir):
             return 1
     secret = None
     if args.set_key is not None:
-        secret = read_secret_stdin()
+        # Once: a second attempt (SettingsMoved) finds stdin already read.
+        if not hasattr(args, "secret_read"):
+            args.secret_read = read_secret_stdin()
+        secret = args.secret_read
         if secret is None:
             return 1
     for name in ("set_model", "set_base_url"):
@@ -7660,6 +8133,9 @@ def run_set_brain(args, hermes_home, agent_dir):
     if turn_timeout is not None:
         force_set(cfg, ["claude_code", "turn_timeout"], turn_timeout, report,
                   "claude_code.turn_timeout")
+        # The same limit for every other runtime (apply_runtime_limits).
+        force_set(cfg, ["agent", "run_budget_seconds"], turn_timeout, report,
+                  "agent.run_budget_seconds")
     if args.set_browse_as is not None:
         moe_home_arg = getattr(args, "moe_home", None)
         problem = apply_browse_as(
@@ -7675,6 +8151,13 @@ def run_set_brain(args, hermes_home, agent_dir):
                              % args.set_chrome_extension)
             return 1
         force_set(cfg, CHROME_EXTENSION_FLAG, v == "on", report, "browser.chrome_extension.enabled")
+    if args.set_chrome_profile is not None:
+        v = args.set_chrome_profile.strip()
+        if v and not re.fullmatch(r"[a-z0-9-]{1,32}(:[^\x00-\x1f]{1,200})?", v):
+            sys.stderr.write("--set-chrome-profile: %r is not a browser or browser:profile key; nothing written\n"
+                             % args.set_chrome_profile)
+            return 1
+        force_set(cfg, CHROME_PROFILE_KEY, v, report, "browser.chrome_extension.profile")
 
     env_text = read_text(env_path, keep_newlines=True)
     env_updates = {}
@@ -7684,7 +8167,7 @@ def run_set_brain(args, hermes_home, agent_dir):
     cfg_changed = (cfg_text is None) or (yaml.safe_load(cfg_text) != cfg)
     new_env_text, env_changed_keys = render_env(env_text, env_updates)
 
-    scratch = tempfile.mkdtemp(prefix=VALIDATE_PREFIX)
+    scratch = make_validate_scratch()
     try:
         atomic_write(os.path.join(scratch, "config.yaml"), new_cfg_text)
         atomic_write(os.path.join(scratch, ".env"), new_env_text, mode=0o600)
@@ -7697,15 +8180,16 @@ def run_set_brain(args, hermes_home, agent_dir):
             sys.stderr.write("  - %s\n" % p)
         return 1
 
-    if env_changed_keys:
-        atomic_write(env_path, new_env_text, mode=0o600)
-        report.written.append(".env: %s" % ", ".join(env_changed_keys))
-    if os.path.exists(env_path):
-        os.chmod(env_path, 0o600)
-    if cfg_changed:
-        if cfg_text is not None:
-            atomic_write(backup_path(cfg_path), cfg_text)
-        atomic_write(cfg_path, new_cfg_text)
+    with saving(hermes_home, cfg_text, env_text):
+        if env_changed_keys:
+            atomic_write(env_path, new_env_text, mode=0o600)
+            report.written.append(".env: %s" % ", ".join(env_changed_keys))
+        if os.path.exists(env_path):
+            os.chmod(env_path, 0o600)
+        if cfg_changed:
+            if cfg_text is not None:
+                atomic_write(backup_path(cfg_path), cfg_text)
+            atomic_write(cfg_path, new_cfg_text)
     for line in report.written:
         print("written: %s" % line)
     for line in report.skipped:
@@ -7823,6 +8307,9 @@ def main(argv=None):
     brain.add_argument("--set-chrome-extension", metavar="on|off",
                        help="browser.chrome_extension.enabled: whether Moe may work in your own "
                             "Chrome through the Memoe extension — Connections › Chrome")
+    brain.add_argument("--set-chrome-profile", metavar="KEY",
+                       help="browser.chrome_extension.profile: which connected browser profile Moe works "
+                            "in when several are ('chrome:Profile 2', 'brave'; '' for the one opened last)")
     brain.add_argument("--chrome-extension-status", action="store_true",
                        help="print Connections › Chrome's state as JSON (host written, flag, "
                             "connected, warnings) and exit; writes nothing")
@@ -7880,9 +8367,26 @@ def main(argv=None):
         return run_install_chrome_extension(hermes_home, agent_dir, args.install_chrome_extension)
     if any(getattr(args, a) is not None for a in
            ("set_provider", "set_model", "set_base_url", "set_reasoning", "set_key",
-            "set_turn_timeout", "set_browse_as", "set_chrome_extension")):
-        return run_set_brain(args, hermes_home, agent_dir)
+            "set_turn_timeout", "set_browse_as", "set_chrome_extension", "set_chrome_profile")):
+        return retry_when_moved(lambda: run_set_brain(args, hermes_home, agent_dir))
+    provider = args.provider
+    def merge():
+        args.provider = provider  # the merge fills it in from the file it read
+        return run_merge(args, hermes_home, moe_home, agent_dir)
+    return retry_when_moved(merge)
 
+
+def retry_when_moved(run):
+    for _ in range(SAVE_ATTEMPTS):
+        try:
+            return run()
+        except SettingsMoved:
+            continue
+    sys.stderr.write("Hermes's settings kept changing while this was being saved. Try again.\n")
+    return 1
+
+
+def run_merge(args, hermes_home, moe_home, agent_dir):
     report = Report()
     # Before anything else: a previous run this script's caller killed at the
     # 60 s bound left a copy of `.env` in /tmp. See `sweep_validate_scratch`.
@@ -8087,7 +8591,7 @@ def main(argv=None):
     except (yaml.YAMLError, ValueError) as e:
         sys.stderr.write("the merged config.yaml did not round-trip (%s); nothing written\n" % e)
         return 1
-    scratch = tempfile.mkdtemp(prefix=VALIDATE_PREFIX)
+    scratch = make_validate_scratch()
     try:
         atomic_write(os.path.join(scratch, "config.yaml"), new_cfg_text)
         atomic_write(os.path.join(scratch, ".env"), new_env_text, mode=0o600)
@@ -8116,12 +8620,20 @@ def main(argv=None):
     else:
         report.skipped.append(cc_dir + "/")
 
-    if env_changed_keys or env_text is None:
-        atomic_write(env_path, new_env_text, mode=0o600)
-        report.written.append(".env: %s" % ", ".join(env_changed_keys))
-    else:
-        report.skipped.append(".env (all keys present)")
-    os.chmod(env_path, 0o600)
+    with saving(hermes_home, cfg_text, env_text):
+        if env_changed_keys or env_text is None:
+            atomic_write(env_path, new_env_text, mode=0o600)
+            report.written.append(".env: %s" % ", ".join(env_changed_keys))
+        else:
+            report.skipped.append(".env (all keys present)")
+        os.chmod(env_path, 0o600)
+        if cfg_changed:
+            if cfg_text is not None:
+                backup = backup_path(cfg_path)
+                atomic_write(backup, cfg_text)
+                if has_comments(cfg_text):
+                    report.notes.append("config.yaml had comments PyYAML cannot keep; the original is at %s" % backup)
+            atomic_write(cfg_path, new_cfg_text)
 
     # The gateway will not see any of that until it is restarted, and only Moe
     # can restart it. `relay_updates` is exactly the set of keys the relay rule
@@ -8144,12 +8656,6 @@ def main(argv=None):
         print(RELAY_CHANGED_MARKER)
 
     if cfg_changed:
-        if cfg_text is not None:
-            backup = backup_path(cfg_path)
-            atomic_write(backup, cfg_text)
-            if has_comments(cfg_text):
-                report.notes.append("config.yaml had comments PyYAML cannot keep; the original is at %s" % backup)
-        atomic_write(cfg_path, new_cfg_text)
         report.written.append("config.yaml")
         prune_backups(cfg_path, report)
     else:
@@ -8206,6 +8712,7 @@ def main(argv=None):
         key_env = PROVIDER_KEY_ENV.get(args.provider)
         if key_env and not env.get(key_env):
             report.todo.insert(0, "put %s in ~/.hermes/.env (Moe's Brain pane can do it)" % key_env)
+        save_todo_state(report, hermes_home)
         report.print()
         return 0
     token_ok = keychain_exists(OAUTH_KEYCHAIN_SERVICE, OAUTH_KEYCHAIN_ACCOUNT)
@@ -8216,6 +8723,7 @@ def main(argv=None):
         report.todo.insert(0, "no setup-token in Keychain: run %s — it runs `claude setup-token` "
                               "and stores it as %s — then re-run this" % (SIGNIN_HINT, OAUTH_KEYCHAIN_SERVICE))
 
+    save_todo_state(report, hermes_home)
     report.print()
     return 0 if token_ok else 2
 

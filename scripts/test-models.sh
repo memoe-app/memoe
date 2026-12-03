@@ -242,21 +242,21 @@ echo "5. a real download is never replaced by a link"
 # model directory there, guarded by a flag. Neither step needs the real root:
 # `--link-models <dir>` is the same code with the roots named.
 R56="$SCRATCH/roots56"
-mkdir -p "$R56/appsupport/parakeet-tdt-0.6b-v3"
-printf 'not ours\n' > "$R56/appsupport/parakeet-tdt-0.6b-v3/marker"
+mkdir -p "$R56/appsupport/parakeet-ultra"
+printf 'not ours\n' > "$R56/appsupport/parakeet-ultra/marker"
 out5="$("$BIN" --link-models "$R56" 2>&1)"
-[ -f "$R56/appsupport/parakeet-tdt-0.6b-v3/marker" ] && [ ! -L "$R56/appsupport/parakeet-tdt-0.6b-v3" ] \
+[ -f "$R56/appsupport/parakeet-ultra/marker" ] && [ ! -L "$R56/appsupport/parakeet-ultra" ] \
   && ok "the existing directory is left exactly as it was" \
   || bad "a real model directory was replaced: $out5"
 case "$out5" in *"linked $((WANT - 1))"*) ok "…and the other $((WANT - 1)) were linked around it" ;; *) bad "unexpected: $out5" ;; esac
 
 echo "6. a stale link is repointed"
-rm -rf "$R56/appsupport/parakeet-tdt-0.6b-v3"
-ln -s /nowhere/at/all "$R56/appsupport/parakeet-tdt-0.6b-v3"
+rm -rf "$R56/appsupport/parakeet-ultra"
+ln -s /nowhere/at/all "$R56/appsupport/parakeet-ultra"
 "$BIN" --link-models "$R56" >/dev/null 2>&1
-target=$(readlink "$R56/appsupport/parakeet-tdt-0.6b-v3" 2>/dev/null)
+target=$(readlink "$R56/appsupport/parakeet-ultra" 2>/dev/null)
 case "$target" in
-  "$MODELS/parakeet-tdt-0.6b-v3") ok "a link to an app that moved is repaired" ;;
+  "$MODELS/parakeet-ultra") ok "a link to an app that moved is repaired" ;;
   *) bad "still points at: $target" ;;
 esac
 

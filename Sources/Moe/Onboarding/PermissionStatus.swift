@@ -124,3 +124,76 @@ enum PermissionStatus {
             ? .granted : .denied
     }
 }
+
+/// CuaDriver's two grants, asked of CuaDriver. It has its own identity in
+/// macOS's list, so nothing this process can ask about itself answers for it.
+enum DriverPermissions {
+    enum Reading {
+        /// No helper on this Mac yet, so there is nothing to allow.
+        case notInstalled
+        case states([String: PermissionStatus.State])
+    }
+
+    static var command: String { NSHomeDirectory() + "/.local/bin/cua-driver" }
+
+    /// Waits on a process for up to five seconds: never on the main thread.
+    static func read() -> Reading {
+        guard FileManager.default.isExecutableFile(atPath: command) else { return .notInstalled }
+        return .states(states(from: status()))
+    }
+
+    /// One state for each of `PermissionGuide.driver`. Only a real yes or no
+    /// is one: with its helper not running CuaDriver answers "unknown", and
+    /// that must not read as a refusal.
+    static func states(from status: [String: Any]?) -> [String: PermissionStatus.State] {
+        var out: [String: PermissionStatus.State] = [:]
+        for guide in PermissionGuide.driver {
+            guard case .driverPermission(let key) = guide.probe else { continue }
+            switch status?[key] as? Bool {
+            case true?:  out[guide.id] = .granted
+            case false?: out[guide.id] = .denied
+            case nil:    out[guide.id] = .unknown
+            }
+        }
+        return out
+    }
+
+    /// `cua-driver permissions status --json`. Read-only: it never prompts.
+    static func status() -> [String: Any]? {
+        guard FileManager.default.isExecutableFile(atPath: command) else { return nil }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: command)
+        p.arguments = ["permissions", "status", "--json"]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return nil }
+        let deadline = Date().addingTimeInterval(5)
+        while p.isRunning, Date() < deadline { usleep(50_000) }
+        if p.isRunning { p.terminate(); return nil }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    /// `cua-driver permissions grant`: CuaDriver asks macOS under its own
+    /// name, which is also what puts it on the two lists in System Settings.
+    /// Opening a list it is not on yet would show no switch to turn on.
+    /// Returns when it has finished, or after two minutes so a dialog left
+    /// unanswered doesn't hold the button; it is left running. Never on the
+    /// main thread.
+    static func ask() {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: command)
+        p.arguments = ["permissions", "grant"]
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch {
+            Log.write("permissions: could not ask for CuaDriver (\(error.localizedDescription))")
+            return
+        }
+        let deadline = Date().addingTimeInterval(120)
+        while p.isRunning, Date() < deadline { usleep(250_000) }
+        Log.write("permissions: CuaDriver asked macOS (\(p.isRunning ? "still open" : "exit \(p.terminationStatus)"))")
+    }
+}

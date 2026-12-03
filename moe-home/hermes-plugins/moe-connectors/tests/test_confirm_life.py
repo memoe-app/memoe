@@ -196,6 +196,35 @@ class TheCardIsToldWhoIsWaiting(unittest.TestCase):
         self.assertIn("requester= deadline=", text)
 
 
+READS_ASK_KEY = ("#!/usr/bin/env python3\nimport os\n"
+                 "fd = os.environ.get('MOE_ASK_KEY_FD', '')\n"
+                 "try:\n    n = len(os.read(int(fd), 256))\nexcept (ValueError, OSError):\n    n = -1\n"
+                 "print('keylen=%d env=%s' % (n, 'MOE_ASK_KEY' in os.environ))\n")
+
+
+class TheAskKeyTravelsOnAPipe(unittest.TestCase):
+    """Away, a send's connector gets the gate's key on an inherited pipe and
+    never in its environment (2026-11-14 audit, C1)."""
+
+    def test_the_connector_can_read_the_key_and_the_env_has_none(self):
+        hermes_home = tempfile.mkdtemp()
+        old = os.environ.get("HERMES_HOME")
+        os.environ["HERMES_HOME"] = hermes_home
+        try:
+            with Presence({"live": True, "why": "the person's own turn"}), \
+                    Home("probe", "status send", READS_ASK_KEY):
+                os.environ["MOE_RUNS_IN"] = "cloud"
+                text, failed = plugin.run_verb("probe", "send", [])
+        finally:
+            if old is None:
+                os.environ.pop("HERMES_HOME", None)
+            else:
+                os.environ["HERMES_HOME"] = old
+            shutil.rmtree(hermes_home, ignore_errors=True)
+        self.assertFalse(failed, text)
+        self.assertIn("keylen=64 env=False", text)
+
+
 SEND_MARKS = "#!/bin/sh\ntouch \"$MOE_HOME/ran\"\necho sent\n"
 
 

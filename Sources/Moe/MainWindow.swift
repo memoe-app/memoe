@@ -1,6 +1,7 @@
 import AppKit
 import MoeDesign
 import MoeErase
+import os
 import SwiftUI
 
 /// The actual app window.
@@ -593,13 +594,25 @@ enum Launchd {
         return found
     }
 
+    /// What a test run asked `set` for.
+    static let setInTests = OSAllocatedUnfairLock<[String]>(initialState: [])
+
     /// Turn a background job on or off.
     ///
     /// Enabling has to WRITE the job description first. The previous version
     /// asked launchd to load a file that had never been created, which failed
     /// silently — so the switches in the UI did nothing at all.
+    ///
+    /// A test run changes nothing: launchd, and ~/Library/LaunchAgents, have
+    /// no scratch copy. Until 2026-11-30 the settings test wrote the real
+    /// com.moe.jobs to run the *test helper* every ten minutes, started it,
+    /// and left it on (the value it put back was "unknown").
     @discardableResult
     static func set(label: String, enabled: Bool) -> Bool {
+        if TestHooks.isTestRun() {
+            setInTests.withLock { $0.append("\(label) \(enabled ? "on" : "off")") }
+            return true
+        }
         let dir = NSHomeDirectory() + "/Library/LaunchAgents"
         let plist = dir + "/\(label).plist"
         let uid = getuid()

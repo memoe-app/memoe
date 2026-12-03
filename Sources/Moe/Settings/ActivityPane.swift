@@ -230,6 +230,7 @@ struct ActivityPane: View {
         case .elsewhere: return "📱"
         case .job: return "⏰"
         case .incident: return "⚠️"
+        case .handedOff: return "🤝"
         }
     }
 

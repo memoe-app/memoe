@@ -546,13 +546,14 @@ struct BrainPane: View {
 
     // MARK: - Work limit
 
-    /// docs/DEFAULTS.md row 32. Only on the Claude plan:
-    /// `claude_code.turn_timeout` bounds the Claude Code child's turn and
-    /// nothing else, so on a key or a local server this row would promise a
-    /// limit that is not there.
+    /// docs/DEFAULTS.md row 32. On every provider since 2026-11-25: the
+    /// choice is written to the key the provider's runtime reads
+    /// (`WorkLimit.configKey(for:)`). It used to show only on the Claude
+    /// plan, while every other provider stopped long tasks at Moe's own
+    /// fixed ten-minute run budget.
     @ViewBuilder
     private var workLimitGroup: some View {
-        if provider == .claudeCode {
+        if WorkLimit.configKey(for: provider) != nil {
             SettingRow(title: "Longest it works on one thing",
                        detail: "If a task is still going when time is up, Moe stops it and tells you.") {
                 Calm.Segments(options: WorkLimit.choices.map { (String($0), $0 == 60 ? "1 hour" : "\($0) min") },

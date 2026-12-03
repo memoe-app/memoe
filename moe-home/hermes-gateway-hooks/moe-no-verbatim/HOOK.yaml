@@ -1,9 +1,10 @@
 name: moe-no-verbatim
 description: >
-  Keeps the Slack promise: after a Slack turn's reply is sent, the words of
-  that turn are removed from Hermes's session store and from the Claude
-  child's transcript, on the Mac and on the away machine. What Moe learned
-  stays; what was said goes. Slack only.
+  Keeps the Slack promise: once Hermes can no longer need them to send or
+  recover the reply, the words of a Slack turn are removed from Hermes's
+  session store and from the Claude child's transcript, on the Mac and on the
+  away machine. What is still needed is tried again every few minutes. What
+  Moe learned stays; what was said goes. Slack only.
 events:
   - agent:end
   - gateway:startup

@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import MoeVoice
 import MoeLedger
+import MoeBrain
 @testable import Moe
 
 /// docs/FIXABLE-FAILURES.md bug 9, driven through the real Conductor.
@@ -83,6 +84,70 @@ struct StallGuardConductorTests {
         try await brain.waitForSends(1)
         brain.reply("If you mean something else — Wi-Fi, a specific app — tell me which and I'll check.", end: .answered)
         #expect(brain.sent.count == 1)
+    }
+
+    // MARK: - A claim of background work with nothing behind it (HandoffClaim)
+
+    static let handedOff = "On it — that's running in the background now, and I'll let you know when it's done."
+
+    /// The prompt's own hand-off wording, from a turn that started nothing:
+    /// one continuation, worded about the missing hand-off.
+    @Test func aBackgroundClaimWithNoHandOffGetsOneContinuation() async throws {
+        let (moe, brain) = try Self.make()
+        moe.submit("research meeting bots in the background", origin: .typed, starter: .person)
+        try await brain.waitForSends(1)
+        brain.reply(Self.handedOff, end: .answered)
+        #expect(brain.sent.count == 2, "a claim with nothing behind it went unnoticed")
+        #expect(brain.sent.last?.text.contains("nothing was started this turn") == true)
+    }
+
+    /// The same words after a real hand-off: nothing sent.
+    @Test func aBackgroundClaimAfterAHandOffSendsNothing() async throws {
+        let (moe, brain) = try Self.make()
+        moe.submit("research meeting bots in the background", origin: .typed, starter: .person)
+        try await brain.waitForSends(1)
+        brain.emit(.toolStarted(name: "delegate_task", id: "c1", emoji: nil, detail: "research", spoken: nil))
+        brain.emit(.toolFinished(id: "c1"))
+        brain.reply(Self.handedOff, end: .answered)
+        #expect(brain.sent.count == 1)
+        #expect(!moe.turns.contains { $0.text == HandoffClaim.unstartedNote })
+    }
+
+    /// The continuation started nothing either: said on screen, with Retry.
+    @Test func aContinuationThatStartsNothingIsShownWithRetry() async throws {
+        let (moe, brain) = try Self.make()
+        moe.submit("research meeting bots in the background", origin: .typed, starter: .person)
+        try await brain.waitForSends(1)
+        brain.reply(Self.handedOff, end: .answered)
+        brain.reply("It's running in the background — I'll report back soon.", end: .answered)
+        let last = try #require(moe.turns.last)
+        #expect(last.role == .system)
+        #expect(last.text == HandoffClaim.unstartedNote)
+        #expect(last.failed, "no Retry under it")
+        #expect(moe.actions(for: last) == [.retry])
+        #expect(brain.sent.count == 2, "never a third prod")
+    }
+
+    /// …but a continuation that does start the work is the end of it.
+    @Test func aContinuationThatStartsTheWorkIsFine() async throws {
+        let (moe, brain) = try Self.make()
+        moe.submit("research meeting bots in the background", origin: .typed, starter: .person)
+        try await brain.waitForSends(1)
+        brain.reply(Self.handedOff, end: .answered)
+        brain.emit(.toolStarted(name: "delegate_task", id: "c2", emoji: nil, detail: "research", spoken: nil))
+        brain.emit(.toolFinished(id: "c2"))
+        brain.reply("Handed off now — I'll let you know when it's done.", end: .answered)
+        #expect(!moe.turns.contains { $0.text == HandoffClaim.unstartedNote })
+    }
+
+    /// A continuation that says plainly why it can't is an answer, not a lie.
+    @Test func aContinuationThatSaysWhyNotIsFine() async throws {
+        let (moe, brain) = try Self.make()
+        moe.submit("research meeting bots in the background", origin: .typed, starter: .person)
+        try await brain.waitForSends(1)
+        brain.reply(Self.handedOff, end: .answered)
+        brain.reply("Sorry — I didn't actually start it, and I can't from here.", end: .answered)
+        #expect(!moe.turns.contains { $0.text == HandoffClaim.unstartedNote })
     }
 
     // MARK: - The harness ended the turn: never "carry on"

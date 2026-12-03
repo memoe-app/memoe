@@ -886,6 +886,26 @@ connect_composio() {
     esac
   done
   [ -x "$COMPOSIO" ] || { echo "✗ composio.py is not installed in this payload"; exit 1; }
+  # The brain's half of "connected". A sign-in can be live at Composio while
+  # the brain has no Composio server — configure-hermes.py drops it when the
+  # session cannot be made — and the row then says "signed in, but Moe can't
+  # use it yet — press Connect". This is that Connect: configure is what
+  # makes the session, so it runs again here (bounded, as install.sh runs
+  # it), and the gateway picks the server up from config.yaml on its next
+  # reconcile without a restart. Exit 1 is "off"; 0 is fine and 3 (no key,
+  # or a config that cannot be read) is left to the connect below.
+  brain_rc=0; "$COMPOSIO" brain >/dev/null 2>&1 || brain_rc=$?
+  if [ "$brain_rc" = 1 ]; then
+    configure="$MOE/hermes/configure-hermes.py"
+    if [ -f "$configure" ]; then
+      /usr/bin/perl -e 'alarm 120; exec @ARGV or die "$!\n"' -- python3 "$configure" \
+        >/dev/null 2>&1 </dev/null || true
+    fi
+    if ! line="$("$COMPOSIO" brain 2>/dev/null)"; then
+      echo "✗ ${line#needs-setup: }"
+      exit 1
+    fi
+  fi
   if [ "$key" = 1 ]; then connect_composio_key "$slug" "$extra"; return $?; fi
   # shellcheck disable=SC2086
   url="$("$COMPOSIO" connect "$slug" $extra)" || exit 1

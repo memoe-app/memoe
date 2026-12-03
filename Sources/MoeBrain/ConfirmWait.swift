@@ -19,6 +19,18 @@ import Foundation
 /// and never runs this dialog, so it never posts the signal.
 public enum ConfirmWait {
 
+    /// Is a process, by the name of its program, the confirmation card? The
+    /// app only ever signals one that is: the pid it was given came on a
+    /// notification any process on the Mac can post.
+    public static func isTheCard(processNamed name: String) -> Bool {
+        name == "moe-confirm" || name == "MoeConfirm"
+    }
+
+    /// What the brain is told with the person's next words, when they spoke
+    /// over a card instead of answering it. The app never sees what the card
+    /// held, so this says only what happened to it.
+    public static let setAsideNote = "[A confirmation card for what you were about to do was on screen when I started talking. It has been closed without an answer: nothing was sent or done. If what I say next changes it, make the change and ask again; do not send or do the old version.] "
+
     public enum Kind: Equatable {
         /// A message is going to a person: Send / Cancel.
         case send

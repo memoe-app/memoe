@@ -90,7 +90,7 @@ final class HermesMeetingBrain: MeetingBrain, @unchecked Sendable {
         // it (an API key without access to that model, a ChatGPT plan that
         // lists a different small one). A refusal costs one retry on the
         // person's own model, never the scan.
-        if status != 200, brain != chosen {
+        if status != 200, brain != chosen, purpose.mayFallBackToChosenModel {
             Log.write("meeting: \(purpose.rawValue) on \(brain.model) answered HTTP \(status); "
                       + "retrying on \(chosen.model)")
             (data, status) = try await send(system: system, user: user, images: images, via: chosen)
@@ -110,6 +110,20 @@ final class HermesMeetingBrain: MeetingBrain, @unchecked Sendable {
                                        origin: nil)   // other people's words: never live
         let (data, response) = try await session.data(for: req)
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+    }
+}
+
+/// The voiceprint Moe already keeps for "was that you who said Hey Moe?",
+/// asked a different question: which of the voices in this room is yours
+/// (`MeetingTranscriber.diarizeRoom`). Its own instance of `OwnerVoice`, so
+/// a meeting never waits on, or disturbs, the one the voice engine holds;
+/// both read the same file. Nil whenever there is no enrolment worth the
+/// name, and then every voice in the room is numbered.
+struct MeetingOwnerVoiceprint: MeetingOwnerVoice {
+    private let voice = OwnerVoice()
+    func score(_ samples16k: [Float]) async -> Float? {
+        try? await voice.load()
+        return await voice.score(samples16k)
     }
 }
 
@@ -173,20 +187,65 @@ final class MeetingSession {
     var captures: [CaptureRecord] = []
     /// "Zoom", when the meeting was started from the call offer.
     var callApp: String?
+    /// What the calendar calls this meeting, read with the attendees.
+    var eventTitle: String?
     /// Who owns this meeting's `meeting.json`. Two things can write it —
     /// `finish` and, when `finish` misses its deadline,
     /// `transcriptOnlyOutcome` — and only the first of them may.
     let recordClaim = RecordClaim()
+    /// Settings › "Remember the voices you name".
+    var rememberVoices = true
+    /// Beside the owner's own voiceprint, and like it never synced.
+    nonisolated static var voiceBookFile: URL {
+        Config.homeDir.appendingPathComponent("voice", isDirectory: true)
+            .appendingPathComponent("people-voices.json")
+    }
+    /// A meeting's named voices into the book. Also called when a voice is
+    /// named or corrected on the meeting's page.
+    nonisolated static func rememberVoices(in record: MeetingRecord) {
+        var book = VoiceBook.load(voiceBookFile)
+        let before = book
+        let learned = book.learn(from: record)
+        guard book != before else { return }
+        book.save(voiceBookFile)
+        Log.write("meeting: voices remembered — \(learned.joined(separator: ", ")) (\(book.people.count) known)")
+    }
+    nonisolated static func forgetVoices() {
+        try? FileManager.default.removeItem(at: voiceBookFile)
+        Log.write("meeting: every remembered voice forgotten")
+    }
+    nonisolated static var knownVoices: [String] { VoiceBook.load(voiceBookFile).people.map(\.name).sorted() }
+
     var onTimeline: (([Segment]) -> Void)?
+    /// The words being said now, not yet a settled line (`onPreview`).
+    var onPreview: (([Segment]) -> Void)?
+    /// The timeline for the panel (`MeetingTranscriber.liveTimeline`).
+    var onShown: (([Segment]) -> Void)?
     /// The health line changed.
     var onHealth: ((String) -> Void)?
+    /// The readable copy of the transcript (`MeetingTranscriptCleaner`); nil runs
+    /// the meeting without one.
+    var cleaner: MeetingTranscriptCleaner?
 
     init(base: URL, asr: MeetingAsr, diarizer: MeetingDiarizer?) throws {
         folder = try MeetingRecorder.makeFolder(base: base)
         recorder = MeetingRecorder(folder: folder)
         transcriber = MeetingTranscriber(folder: folder, asr: asr, diarizer: diarizer)
+        transcriber.ownerVoice = MeetingOwnerVoiceprint()
         transcriber.onUpdate = { [weak self] segments in
-            Task { @MainActor in self?.onTimeline?(segments) }
+            // What the panel draws: the same lines without the echoes a
+            // loudspeaker call leaves on the microphone. Everything that
+            // keeps its place in the timeline by counting reads the plain
+            // one, which only ever grows.
+            let shown = self?.transcriber.liveTimeline ?? segments
+            if let cleaner = self?.cleaner { Task { await cleaner.offer(segments) } }
+            Task { @MainActor in
+                self?.onTimeline?(segments)
+                self?.onShown?(shown)
+            }
+        }
+        transcriber.onPreview = { [weak self] segments in
+            Task { @MainActor in self?.onPreview?(segments) }
         }
     }
 
@@ -199,10 +258,21 @@ final class MeetingSession {
         // asleep — and until now nothing anywhere said which device this
         // was, so a near-silent recording could not be diagnosed at all.
         Log.write("meeting: mic \(recorder.micDescription)")
+        // The first second and a half of the microphone is muted because
+        // the echo canceller is still converging and the far end leaks in
+        // at full level. With no canceller running there is nothing to
+        // wait for, and the mute simply ate the first words of the meeting
+        // ("All right, testing if" on 2026-12-02).
+        if !recorder.isEchoCancelling { transcriber.micWarmUpSeconds = 0 }
         Log.write("meeting: system tap on \(recorder.tapDescription)")
+        // A change of headphones mid-call: the tap follows it at once.
+        recorder.onOutputChange = { line in Log.write("meeting: \(line)") }
         let recorder = self.recorder
         let transcriber = self.transcriber
+        if let line = recorder.noteRoute() { Log.write("meeting: \(line)") }
+        transcriber.isolatedRanges = { [weak recorder] in recorder?.isolatedRanges ?? [] }
         ticker = Task.detached(priority: .utility) { [weak self] in
+            var ticks = 0
             while !Task.isCancelled {
                 // Two seconds, not five. The poll adds to the window's own
                 // wait — a full window can sit finished for the rest of the
@@ -210,8 +280,14 @@ final class MeetingSession {
                 // of a 30 s window was up to 35 s before a line appeared.
                 // A tick with no full window does almost nothing: it compares
                 // two frame counts and returns.
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                //
+                // Half a second since 2026-12-02: a tick is now also what
+                // shows the words being said and settles a line at its
+                // pause, so it is the pace the transcript moves at.
+                try? await Task.sleep(nanoseconds: 500_000_000)
                 guard !Task.isCancelled else { break }
+                ticks += 1
+                if ticks % 4 == 0, let line = recorder.noteRoute() { Log.write("meeting: \(line)") }
                 await transcriber.tick(available: { recorder.frames($0) }, url: { recorder.url($0) })
                 _ = self
             }
@@ -336,7 +412,17 @@ final class MeetingSession {
         // Before the stop: it releases the microphone, and the per-channel
         // measurement goes with it.
         if let channels = recorder.micChannelReport() { micChannels = channels }
+        // Read before the stop, too: which microphone it was goes with it.
+        let wireless = (AudioDevices.defaultInput()?.transport ?? "").localizedCaseInsensitiveContains("wireless")
+            || (AudioDevices.defaultInput()?.transport ?? "").localizedCaseInsensitiveContains("bluetooth")
+        let echoCancelling = recorder.isEchoCancelling
         recorder.stop()
+        let dropouts = echoCancelling ? recorder.micDropouts.onlyStalls : recorder.micDropouts
+        if dropouts.count > 0 {
+            Log.write(String(format: "meeting: microphone dropped out %d time(s), %.1f s in all%@",
+                             dropouts.count, dropouts.seconds, wireless ? " (wireless)" : ""))
+        }
+        let dropoutNote = dropouts.note(headset: wireless)
         let drift = recorder.drift
         Log.write("meeting: stopped after \(Timeline.clock(recorder.elapsed)); "
                   + "system \(recorder.frames(.system)) frames, mic \(recorder.frames(.mic)) frames"
@@ -352,10 +438,14 @@ final class MeetingSession {
         let pauses = recorder.pauses
         let segments = await transcriber.finish(available: { recorder.frames($0) }, url: { recorder.url($0) },
                                                 pauses: pauses)
+        if let line = transcriber.roomLine { Log.write("meeting: \(line)") }
         let outcome = await MeetingSummary.write(
             folder: folder, segments: segments, startedAt: recorder.epoch, duration: recorder.elapsed,
-            drift: drift, warnings: transcriber.warnings, bookmarks: bookmarks, pauses: pauses,
+            drift: drift, warnings: transcriber.warnings + [dropoutNote].compactMap { $0 },
+            bookmarks: bookmarks, pauses: pauses,
             liveActions: liveActions, attendees: attendees, youName: Self.ownerName(),
+            eventTitle: eventTitle, room: transcriber.room, oneVoice: transcriber.oneVoice,
+            voiceprints: transcriber.voiceprints, voiceBook: rememberVoices ? Self.voiceBookFile : nil,
             captures: captures, callApp: callApp,
             brain: brain, summarise: summarise, deleteRecordings: deleteRecordings,
             // Without this the keep-audio rule cannot tell a microphone
@@ -371,8 +461,13 @@ final class MeetingSession {
             return outcome
         }
         Log.write("meeting: \(outcome.message) (\(segments.count) lines, speakers \(outcome.record.speakers))")
+        // After the notes, never before them: the readable copy is for
+        // reading, and the notes do not wait on it.
+        if let cleaner { Task.detached { await cleaner.finish() } }
         let named = outcome.record.speakerNames.compactMap(\.name)
-        if !named.isEmpty { Log.write("meeting: named from the invite — \(named.joined(separator: ", "))") }
+        if !named.isEmpty { Log.write("meeting: named — \(named.joined(separator: ", "))") }
+        if let line = outcome.record.voiceLine { Log.write("meeting: \(line)") }
+        if rememberVoices { Self.rememberVoices(in: outcome.record) }
         return outcome
     }
 
@@ -491,8 +586,8 @@ final class MeetingSession {
     }
 
     static func hermesHome() -> URL {
-        ProcessInfo.processInfo.environment["HERMES_HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".hermes", isDirectory: true)
+        HermesHome.resolve(env: ProcessInfo.processInfo.environment["HERMES_HOME"],
+                           userHome: FileManager.default.homeDirectoryForCurrentUser.path)
     }
 
     // MARK: - Permission

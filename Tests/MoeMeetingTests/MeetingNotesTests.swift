@@ -46,7 +46,7 @@ struct MeetingNotesTests {
         #expect(md.hasPrefix("# Ship date for meeting mode\n"))
         #expect(md.contains("00:08_"))
         #expect(md.contains("## Decisions\n\n- Ship the meeting feature on Tuesday"))
-        #expect(md.contains("- **them (speaker 2)**: send the notes — by after the call"))
+        #expect(md.contains("- **Speaker 2**: send the notes — by after the call"))
         #expect(md.contains("## Open questions\n\n- Who tests the release?"))
         #expect(md.contains("_Clock drift: none_"))
         let bare = MeetingNotes(title: "T", summary: "S").markdown(date: Date(), duration: 0)
@@ -392,7 +392,9 @@ struct MeetingTranscriberTests {
         #expect(final.first { !$0.speaker.isYou }!.speaker == .them(1))   // B spoke first → speaker 1
         #expect(t.pending(available: frames) == [.system: 0, .mic: 0])
         let rewritten = try String(contentsOf: t.transcriptURL, encoding: .utf8)
-        #expect(rewritten == Timeline.format(final) + "\n")
+        // The file is the same lines in paragraphs; the timeline handed
+        // back stays line by line.
+        #expect(rewritten == Timeline.format(Timeline.paragraphs(final)) + "\n")
         #expect(t.warnings.isEmpty)
     }
 

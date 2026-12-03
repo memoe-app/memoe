@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreAudio
 import Foundation
+import MoeIsland
 import MoeVoice
 import MoeMeeting
 import MoeObjC
@@ -19,6 +20,14 @@ import Synchronization
 /// every other app's audio that comes with it is switched off. Everything
 /// Moe says goes out through this graph, so the canceller has Moe's voice
 /// as its reference and the microphone does not hear it.
+///
+/// That graph runs only for a turn, or while Moe's voice plays
+/// (`MicProcessing`). Between turns it is let go altogether (`closeMain`),
+/// and when the microphone must stay open anyway (the wake word's
+/// standby, the minute kept after a turn, Settings recording a sample) a
+/// second, plain engine holds it instead. A running voice-processing unit
+/// puts the built-in microphone into its processed mode for every app on
+/// the Mac, so an idle Moe must not run one.
 ///
 /// The render thread does one thing: copy channel 0 into a ring buffer and
 /// signal. No allocation, no actor hop, no lock. A dedicated task drains
@@ -90,14 +99,108 @@ final class AudioFrontEnd {
     /// The last `start()` on this engine threw.
     private var lastStartFailed = false
     private let player = AVAudioPlayerNode()
+    /// Moe's speaking speed, between the voice and the mixer: faster without
+    /// a higher pitch, applied as the audio plays, so a reply still being
+    /// spoken changes speed within a buffer (`setSpeakingSpeed`).
+    private let speed = AVAudioUnitTimePitch()
+    /// The speed last asked for, put back on `speed` whenever the engine is
+    /// renewed, so a new engine never quietly speaks at 1×.
+    private var speakingRate: Float = 1
     private let cuePlayer = AVAudioPlayerNode()
     private var playbackFormat: AVAudioFormat
     private var cueFormat: AVAudioFormat
+    /// The main engine — voice processing and playback — is running.
     private(set) var isRunning = false
+    /// The main engine is set up (tap installed, nodes connected, prepared).
+    /// Only on the way to running: it is never kept set up while idle
+    /// (`closeMain`).
+    private var mainConfigured = false
+    /// Voice processing has been asked of `engine` since it was built, so a
+    /// unit may exist in it, running or not, and the microphone may be in
+    /// its raw mode. Only `renewEngine` clears it. Kept here because asking
+    /// a never-used engine creates its input node.
+    private var voiceProcessingSetUp = false
+    /// The plain microphone, for when the microphone must be open but no
+    /// turn needs voice processing. Input only; never has voice processing,
+    /// so it never goes stale the way a toggled engine does.
+    private var plainEngine = AVAudioEngine()
+    private(set) var plainRunning = false
+    private var plainObserver: NSObjectProtocol?
+    /// Hears a turn's first words while voice processing is being set up.
+    private var bridge: BridgeMic?
+    /// A turn's voice processing being set up off the main thread
+    /// (`beginSetUp`). The bridge is hearing the turn meanwhile.
+    private final class SetUp: @unchecked Sendable {
+        let id: Int
+        let askedAt: Double
+        let done = DispatchSemaphore(value: 0)
+        private let lock = NSLock()
+        private var failure: Error?
+        init(id: Int, askedAt: Double) { self.id = id; self.askedAt = askedAt }
+        func fail(_ error: Error) { lock.lock(); failure = error; lock.unlock() }
+        var error: Error? { lock.lock(); defer { lock.unlock() }; return failure }
+    }
+    private var settingUp: SetUp?
+    private var setUpCount = 0
+    /// A cue asked for while that was under way; played once it is done.
+    private var pendingCue: Cue?
+    private static let setUpQueue = DispatchQueue(label: "moe.audio-setup", qos: .userInteractive)
+    /// Voice processing may stay set up between turns while nobody else is
+    /// on the microphone (`MicProcessing.mayKeepSetUp`). Off, it is let go
+    /// after every turn.
+    var keepsVoiceProcessingSetUp = true
+    /// Where the program of every other process on the microphone is.
+    /// Replaceable for tests.
+    var othersOnMicrophone: () -> [String?] = { MicNeighbours.otherPaths() }
+    /// Watches for anyone arriving while it is kept.
+    private let neighbours = MicNeighbours()
+    /// The devices it was kept on; on any others it is of no use.
+    private var keptDevices: [AudioDeviceID] = []
+    /// Which keeping this is, so the let-go timer of an earlier one (a turn
+    /// came and went in between) does nothing (`MicProcessing.keepForSeconds`).
+    private var keptGeneration = 0
+    /// Set up and stopped: the microphone is in its raw mode for the next
+    /// turn's sake, and `neighbours` is watching. For the probe too.
+    var voiceProcessingKept: Bool { voiceProcessingSetUp && mainConfigured && !isRunning }
+    /// A turn (or a key press about to open one) wants voice processing.
+    /// Set by `VoiceEngine` from the voice state (`needsCanceller`).
+    private(set) var turn = false
+    /// The wait before an ended turn gives the microphone back plain.
+    private var release: Task<Void, Never>?
+    /// What the microphone is now, for the log and the `--mic-probe`.
+    var source: MicProcessing.Source {
+        isRunning ? (echoCancellationActive ? .processed : .plain) : (plainRunning ? .plain : .none)
+    }
+    /// Either engine is delivering the microphone.
+    var graphUp: Bool { isRunning || plainRunning || settingUp != nil }
+    /// How long the last switch to voice processing took, from the ask to
+    /// its first buffer; for the log and the probe.
+    var lastProcessedReadyMs: Double?
+    /// For the probe: samples ever written to the ring, and at what rate.
+    var ringWritten: Int { ring.samplesWritten }
+    var ringRate: Double { ring.rate }
+    /// For the probe: a count it can read off the main thread, which
+    /// setting voice processing up blocks.
+    var ringCounter: @Sendable () -> Int {
+        let ring = self.ring
+        return { ring.samplesWritten }
+    }
+    /// For the probe: the channels the open input node reads, nil if none.
+    var inputChannels: Int? {
+        isRunning ? Int(engine.inputNode.outputFormat(forBus: 0).channelCount)
+            : plainRunning ? Int(plainEngine.inputNode.outputFormat(forBus: 0).channelCount) : nil
+    }
     /// `start()` was asked for and `stop()` has not been: what to restore
     /// after the device changes under us.
     private var wantedUp = false
     private var teardown: Task<Void, Never>?
+    /// A turn ended with nothing left listening, so the microphone was closed
+    /// rather than reopened plain (`demote`); also true for the moment between
+    /// the processed engine going and the plain one opening. Only a start, a
+    /// turn, Moe's voice or `demote` itself may open the microphone again —
+    /// not a device change. Cleared by `bringUp` and `stop`, not `takeDown`:
+    /// one device change can arrive as several notifications.
+    private(set) var resting = false
     /// The run bringing the graph back after it failed to start; nil when
     /// none is under way.
     private var recovery: Task<Void, Never>?
@@ -130,9 +233,12 @@ final class AudioFrontEnd {
         self.signal = stream
         self.wake = cont
         engine.attach(player)
+        engine.attach(speed)
         engine.attach(cuePlayer)
+        neighbours.onArrival = { [weak self] in self?.letGoKept() }
         startDrain()
         observeConfiguration()
+        observePlainConfiguration()
         listenForDefaultDeviceChanges()
     }
 
@@ -141,12 +247,33 @@ final class AudioFrontEnd {
     /// would look alive and hear nothing, and the next `play()` would throw.
     /// Bring it back if it was wanted. Per engine: a new one is observed
     /// afresh.
+    ///
+    /// No queue: the engine posts this from its own queue and waits for the
+    /// observer. Handed to the main queue, it waited for the main thread —
+    /// and the main thread, letting an engine go, waits for the engine's
+    /// queue. `Moe --mic-probe` hung there on 2026-12-02 (sampled:
+    /// `-[AVAudioEngine dealloc]` against `IOUnitConfigurationChanged`).
+    /// The observer only hops, so the engine's queue never waits.
     private func observeConfiguration() {
         if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
         configObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] _ in
             Task { @MainActor in self?.deviceChanged() }
+        }
+    }
+
+    private func observePlainConfiguration() {
+        if let plainObserver { NotificationCenter.default.removeObserver(plainObserver) }
+        plainObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: plainEngine, queue: nil
+        ) { [weak self] _ in
+            Task { @MainActor in
+                // Only a running plain engine is ours to react to; a stopped
+                // one is re-read when it next starts.
+                guard let self, self.plainRunning else { return }
+                self.deviceChanged()
+            }
         }
     }
 
@@ -157,13 +284,38 @@ final class AudioFrontEnd {
         Log.write("audio: a new audio engine — \(why)")
         let old = engine
         old.stop()
+        // Off before it is dropped, so the microphone is given back now and
+        // not whenever the last reference goes. In place leaves *this*
+        // engine's input stale (`MicEngineRenewal`), and it is never used
+        // again.
+        if voiceProcessingSetUp {
+            try? MoeObjC.catchException {
+                try? old.inputNode.setVoiceProcessingEnabled(false)
+            }
+        }
         old.detach(player)
+        old.detach(speed)
         old.detach(cuePlayer)
         engine = AVAudioEngine()
         engine.attach(player)
+        engine.attach(speed)
         engine.attach(cuePlayer)
+        // The same unit, moved: its rate is put back rather than trusted
+        // to have survived the detach.
+        speed.rate = speakingRate
         lastStartFailed = false
+        mainConfigured = false
+        voiceProcessingSetUp = false
+        isRunning = false
         observeConfiguration()
+    }
+
+    /// The plain engine, thrown away and built again (a new device, or its
+    /// input read stale).
+    private func renewPlainEngine() {
+        stopPlain()
+        plainEngine = AVAudioEngine()
+        observePlainConfiguration()
     }
 
     /// Record the microphone's health and say so on a change.
@@ -181,15 +333,11 @@ final class AudioFrontEnd {
         Log.write("audio: device configuration changed")
         let wanted = wantedUp
         let idleFuse = teardown != nil
-        if isRunning {
-            // Whatever was queued on the player is gone with the device;
-            // the pump must not wait for its completions.
-            player.stop()
-            onPlaybackLost?()
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
-            isRunning = false
-        }
+        let wasResting = resting
+        // Whatever was queued on the player is gone with the device; the
+        // pump must not wait for its completions. Both engines come down:
+        // the plain one reads the device too.
+        takeDown()
         // Is this a different device, or the same one reconfigured — which
         // is what our own restarts can look like from here (switching voice
         // processing re-shapes the unit)? Only a different device earns a
@@ -204,11 +352,13 @@ final class AudioFrontEnd {
             voiceProcessingRefused = false
             // …and is a new thing for the watchdog to judge.
             captureWatchdog = CaptureWatchdog()
+            renewPlainEngine()
         }
-        guard wanted, !externalInput else { return }
+        // Closed because nothing is listening: the next start sets it up.
+        guard wanted, !wasResting, !externalInput else { return }
         // A run already bringing the graph back on these same devices is
         // left to finish its ladder rather than sent back to the first rung.
-        if recovery != nil, !different, !isRunning { return }
+        if recovery != nil, !different, !graphUp { return }
         recover(idleFuse: idleFuse)
     }
 
@@ -273,7 +423,7 @@ final class AudioFrontEnd {
                 sleep: { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
                 stillWanted: { [weak self] in
                     guard let self, !Task.isCancelled else { return false }
-                    return self.wantedUp && !self.isRunning && !self.externalInput
+                    return self.wantedUp && !self.graphUp && !self.externalInput
                 },
                 start: { [weak self] plain in
                     guard let self else { throw CancellationError() }
@@ -314,7 +464,7 @@ final class AudioFrontEnd {
     /// `onError` has said so).
     @discardableResult
     func startOrRecover() -> Bool {
-        if recovery != nil, !isRunning {
+        if recovery != nil, !graphUp {
             // Already being brought up; a second ladder would only reset it.
             teardown?.cancel(); teardown = nil
             wantedUp = true
@@ -334,14 +484,20 @@ final class AudioFrontEnd {
     /// and wanted — which is the state a failed recovery leaves. A stopped
     /// engine is not promised a configuration-change notification, so this
     /// is what makes "try again on the next change" true.
+    private static let deviceNotices = DispatchQueue(label: "moe.audio-device-notices")
     private func listenForDefaultDeviceChanges() {
         for selector in [kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice] {
             var address = AudioObjectPropertyAddress(mSelector: selector,
                                                      mScope: kAudioObjectPropertyScopeGlobal,
                                                      mElement: kAudioObjectPropertyElementMain)
-            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main) { [weak self] _, _ in
+            // Not the main queue: Core Audio waits on the queue it is given
+            // (`MicNeighbours.notices`).
+            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, Self.deviceNotices) { [weak self] _, _ in
                 Task { @MainActor in
-                    guard let self, self.wantedUp, !self.isRunning, !self.externalInput,
+                    guard let self else { return }
+                    // Kept for a device that is no longer the one in use.
+                    if self.voiceProcessingKept, !self.graphUp { self.closeMain() }
+                    guard self.wantedUp, !self.graphUp, !self.externalInput,
                           self.recovery == nil else { return }
                     self.deviceChanged()
                 }
@@ -369,13 +525,18 @@ final class AudioFrontEnd {
 
     // MARK: - Lifecycle
 
-    /// Bring the graph up if it is not. Cheap when it already is.
+    /// Bring the microphone up if it is not: through voice processing when
+    /// a turn wants it, plain otherwise (`MicProcessing`). Cheap when it
+    /// already is.
     func start() throws {
         teardown?.cancel(); teardown = nil
         wantedUp = true
-        guard !isRunning, !externalInput else { return }
+        guard !externalInput else { return }
+        if isRunning || settingUp != nil { return }
+        // Idle and wanted idle: the plain microphone is already open.
+        if plainRunning, !turn { return }
         do {
-            try startGraph()
+            try bringUp(forPlayback: false)
             lastStartFailed = false
         } catch {
             // The next try gets a new engine (`MicEngineRenewal`).
@@ -384,19 +545,24 @@ final class AudioFrontEnd {
         }
     }
 
-    private func startGraph() throws {
-
-        // Must be set while the engine is stopped: it swaps the unit for a
-        // duplex VoiceProcessingIO and re-shapes the buses. Never while a
-        // call app holds the microphone: the call would lose the user.
+    /// Whether voice processing may be used now. Touches no engine. Never
+    /// while a call app holds the microphone: the call would lose the user.
+    private func decideVoiceProcessing() {
         // A dedicated call app is believed at once, as before; a browser is
         // left to the watchdog, which waits for it to hold (`CallMicDebounce`).
         if let call = callAppsOnMicrophone().first(where: { !$0.isBrowser }) {
             callHolding = call.name
         }
         echoCancellationHeldBy = callHolding
-        let wasActive = echoCancellationActive
         echoCancellationActive = echoCancellation && callHolding == nil && !voiceProcessingRefused
+    }
+
+    /// Set the main engine up — voice processing, nodes connected, tap
+    /// installed, prepared. Only when it is about to start: setting voice
+    /// processing up changes the microphone for every app, started or not
+    /// (`closeMain`). Must run with the main engine stopped, because it
+    /// swaps the unit for a duplex VoiceProcessingIO and re-shapes the buses.
+    private func configureMain() throws {
         // Never retry on an engine that just failed, and never switch voice
         // processing off in place: on macOS 27 that leaves the input node
         // reading 2 ch / 44.1 kHz for good (`MicEngineRenewal`).
@@ -409,7 +575,17 @@ final class AudioFrontEnd {
         var input = engine.inputNode
         var output = engine.outputNode
         if echoCancellationActive {
-            if !input.isVoiceProcessingEnabled { try input.setVoiceProcessingEnabled(true) }
+            voiceProcessingSetUp = true
+            if !input.isVoiceProcessingEnabled {
+                // The plain engine closes first. It hears nothing across the
+                // change, its configuration notice would read as a device
+                // change and end the turn, and open it makes the change
+                // slower: first processed buffer at 688 ms, against 403 ms
+                // with it closed first (2026-12-01). Opened by the press it
+                // delivered nothing before the change, so it no longer is.
+                stopPlain()
+                try input.setVoiceProcessingEnabled(true)
+            }
             if !output.isVoiceProcessingEnabled { try output.setVoiceProcessingEnabled(true) }
             // The canceller ducks every other app's audio by default. That
             // is the "music goes quiet when Moe listens" complaint, and it
@@ -446,7 +622,8 @@ final class AudioFrontEnd {
         }
         let outHW = output.inputFormat(forBus: 0)
 
-        engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
+        engine.connect(player, to: speed, format: playbackFormat)
+        engine.connect(speed, to: engine.mainMixerNode, format: playbackFormat)
         engine.connect(cuePlayer, to: engine.mainMixerNode, format: cueFormat)
         // Never nil: nil re-derives from a bus that just changed shape,
         // which is what produces -10875 "format not supported" at start().
@@ -454,10 +631,9 @@ final class AudioFrontEnd {
                        format: AVAudioFormat(standardFormatWithSampleRate: outHW.sampleRate,
                                              channels: outHW.channelCount) ?? outHW)
 
-        ring.clear()                       // samples at the old rate, if any
-        ring.rate = micFormat.sampleRate
         let ring = self.ring
         let wake = self.wake
+        let rate = micFormat.sampleRate
         // Through MoeObjC: `installTapOnBus:` raises an Objective-C exception
         // on a format mismatch after a device change, which Swift cannot
         // catch and which corrupts the concurrency runtime on its way out
@@ -469,30 +645,378 @@ final class AudioFrontEnd {
             // rest are the canceller's reference channels.
             guard let channels = buffer.floatChannelData else { return }
             let n = Int(buffer.frameLength)
-            guard n > 0 else { return }
+            guard n > 0, ring.admit(SampleRing.mainSource, rate: rate) else { return }
             ring.write(channels[0], count: n)
             wake.yield(())
         }
         }
-
         engine.prepare()
+        mainConfigured = true
+    }
+
+    /// Open the microphone the way `MicProcessing` says it should be now.
+    /// The main engine is set up only if it is the one being started.
+    private func bringUp(forPlayback: Bool) throws {
+        completeSetUpNow()
+        let wasActive = echoCancellationActive
+        let cold = !graphUp
+        resting = false
+        if cold { ring.clear() }           // samples from the last source, if any
+        // Every time: nobody watches for calls while the microphone is closed.
+        decideVoiceProcessing()
+        // Kept from the last turn, and no longer what this start may use: a
+        // call has the microphone, or the devices are not the ones it was
+        // set up on.
+        if voiceProcessingKept, !echoCancellationActive || Self.defaultDevices() != keptDevices {
+            closeMain()
+        }
+        let want = MicProcessing.source(wanted: true, available: echoCancellationActive,
+                                        turn: turn, playing: forPlayback || playbackBusy())
+        if want == .processed, turn, echoCancellationActive, !mainConfigured,
+           recovery == nil, !lastStartFailed {
+            // Voice processing has to be set up, which takes about a second
+            // on the owner's Mac (1.0–1.5 s measured, 2026-12-02). On the
+            // main thread that was a second in which a key press showed
+            // nothing. So the bridge starts hearing now, the setting up goes
+            // to its own thread, and this returns.
+            // The bridge first: everything after it here takes time (asking
+            // an engine for its input node alone did, 110 ms to the first
+            // audio against 55–92 ms with the bridge opened first).
+            let asked = callClock()
+            openBridge()
+            if let why = MicEngineRenewal.before(lastStartFailed: lastStartFailed,
+                                                 voiceProcessingOnEngine: engine.inputNode.isVoiceProcessingEnabled,
+                                                 voiceProcessingWanted: true) {
+                renewEngine(why)
+            }
+            stopPlain()
+            voiceProcessingSetUp = true
+            beginSetUp(askedAt: asked)
+            knownDevices = Self.defaultDevices()
+            noteMicrophone(dead: false)
+            if wasActive != echoCancellationActive { onEchoCancellationChanged?(echoCancellationActive) }
+            watchCallApps()
+            watchCapture()
+            return
+        }
+        if want == .processed || !echoCancellationActive {
+            let asked = callClock()
+            do {
+                if !mainConfigured {
+                    // Setting voice processing up is the slow part, and the
+                    // device changes mode during it. A turn hears through
+                    // the bridge meanwhile (`BridgeMic`), so it opens before
+                    // any of that begins.
+                    if turn, echoCancellationActive { openBridge() }
+                    try configureMain()
+                }
+                // After the bridge, which is preferred while a turn is set
+                // up. Asked for first, the processed microphone is never
+                // let in: a press with the microphone closed heard nothing
+                // until the watchdog restarted it (2026-11-30, when setting
+                // up opened the plain microphone instead).
+                ring.prefer(SampleRing.mainSource)
+                try engine.start()
+            } catch {
+                closeMain()
+                ring.prefer(SampleRing.plainSource)
+                throw error
+            }
+            isRunning = true
+            // Running, the call watchdog is what gives the microphone up.
+            neighbours.unwatch()
+            // The plain microphone, if it was open, closes once the
+            // processed one is delivering. Starting the processed one
+            // stalls it for ~100–200 ms anyway (the device changes mode),
+            // but closing it first would add its own stop to that.
+            if plainRunning { handOverToMain(askedAt: asked) } else { timeProcessedReady(askedAt: asked) }
+        } else {
+            try startPlain()
+        }
+        knownDevices = Self.defaultDevices()
+        noteMicrophone(dead: false)
+        logGraphUp()
+        // Up processed for playback alone (a restart under a reply, an
+        // aside): it goes back to plain once the sound is out, like a turn.
+        if isRunning, echoCancellationActive, !turn { scheduleRelease() }
+        if wasActive != echoCancellationActive { onEchoCancellationChanged?(echoCancellationActive) }
+        watchCallApps()
+        watchCapture()
+    }
+
+    /// What the main engine needs to be set up and started for a turn, in
+    /// a form another thread may carry.
+    private struct SetUpWork: @unchecked Sendable {
+        let engine: AVAudioEngine
+        let player: AVAudioPlayerNode
+        let speed: AVAudioUnitTimePitch
+        let cuePlayer: AVAudioPlayerNode
+        let playbackFormat: AVAudioFormat
+        let cueFormat: AVAudioFormat
+        let ring: SampleRing
+        let wake: AsyncStream<Void>.Continuation
+    }
+
+    /// `configureMain` and the start, for a turn with voice processing, on
+    /// whatever thread calls it. Touches nothing but the engine it is given.
+    nonisolated private static func setUpProcessed(_ work: SetUpWork) throws {
+        let engine = work.engine
+        let input = engine.inputNode
+        let output = engine.outputNode
+        if !input.isVoiceProcessingEnabled { try input.setVoiceProcessingEnabled(true) }
+        if !output.isVoiceProcessingEnabled { try output.setVoiceProcessingEnabled(true) }
+        input.voiceProcessingOtherAudioDuckingConfiguration =
+            AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false,
+                                                                  duckingLevel: .min)
+        let micFormat = input.outputFormat(forBus: 0)
+        guard micFormat.sampleRate > 0, micFormat.channelCount > 0 else {
+            throw NSError(domain: "Moe.Audio", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "no microphone input (is one connected?)"])
+        }
+        let outHW = output.inputFormat(forBus: 0)
+        engine.connect(work.player, to: work.speed, format: work.playbackFormat)
+        engine.connect(work.speed, to: engine.mainMixerNode, format: work.playbackFormat)
+        engine.connect(work.cuePlayer, to: engine.mainMixerNode, format: work.cueFormat)
+        engine.connect(engine.mainMixerNode, to: output,
+                       format: AVAudioFormat(standardFormatWithSampleRate: outHW.sampleRate,
+                                             channels: outHW.channelCount) ?? outHW)
+        let ring = work.ring
+        let wake = work.wake
+        let rate = micFormat.sampleRate
+        try MoeObjC.catchException {
+        input.installTap(onBus: 0, bufferSize: 1024, format: micFormat) { buffer, _ in
+            guard let channels = buffer.floatChannelData else { return }
+            let n = Int(buffer.frameLength)
+            guard n > 0, ring.admit(SampleRing.mainSource, rate: rate) else { return }
+            ring.write(channels[0], count: n)
+            wake.yield(())
+        }
+        }
+        engine.prepare()
+        try engine.start()
+    }
+
+    /// Set the main engine up and start it, off the main thread. Until
+    /// `finishSetUp` nothing on the main thread touches the engine: whatever
+    /// needs it first waits for this (`completeSetUpNow`).
+    private func beginSetUp(askedAt asked: Double) {
+        setUpCount += 1
+        let run = SetUp(id: setUpCount, askedAt: asked)
+        settingUp = run
+        let work = SetUpWork(engine: engine, player: player, speed: speed, cuePlayer: cuePlayer,
+                             playbackFormat: playbackFormat, cueFormat: cueFormat, ring: ring, wake: wake)
+        Self.setUpQueue.async { [weak self] in
+            do { try Self.setUpProcessed(work) } catch { run.fail(error) }
+            run.done.signal()
+            Task { @MainActor in self?.finishSetUp(run) }
+        }
+    }
+
+    /// The setting up is over: take the engine into the graph, or deal with
+    /// its failure the way a failed start is dealt with.
+    private func finishSetUp(_ run: SetUp) {
+        guard let current = settingUp, current === run else { return }
+        settingUp = nil
+        if let error = run.error {
+            Log.write("audio: voice processing would not start for the turn (\(error)) — restarting the microphone")
+            pendingCue = nil
+            lastStartFailed = true
+            let idleFuse = teardown != nil
+            takeDown()
+            recover(idleFuse: idleFuse)
+            return
+        }
+        mainConfigured = true
+        lastStartFailed = false
+        // The bridge keeps the ring until the processed microphone's next
+        // buffer claims it.
+        ring.prefer(SampleRing.mainSource)
+        isRunning = true
+        neighbours.unwatch()
+        timeProcessedReady(askedAt: run.askedAt)
+        logGraphUp()
+        if let cue = pendingCue {
+            pendingCue = nil
+            self.cue(cue)
+        }
+        // The press was a tap, or the turn is already over: it goes back to
+        // plain the way any turn does.
+        if !turn { scheduleRelease() }
+    }
+
+    /// Something needs the engine now. Wait for the setting up, on this
+    /// thread, and finish it here.
+    private func completeSetUpNow() {
+        guard let run = settingUp else { return }
+        run.done.wait()
+        finishSetUp(run)
+    }
+
+    private func logGraphUp() {
+        let fmt = isRunning ? engine.inputNode.outputFormat(forBus: 0) : plainEngine.inputNode.outputFormat(forBus: 0)
+        let vp: String
+        if echoCancellationActive {
+            vp = isRunning ? "\(MicProcessing.Source.processed), ducking off" : "\(MicProcessing.Source.plain)"
+        } else {
+            vp = echoCancellationHeldBy.map { "off (\($0) has the microphone)" }
+                ?? (voiceProcessingRefused ? "off (this device refused it)" : "off")
+        }
+        Log.write("audio: graph up (\(Int(fmt.sampleRate)) Hz × \(fmt.channelCount) in, voice processing \(vp))")
+    }
+
+    /// Open the plain microphone. Input only, nothing connected to the
+    /// output: it exists so that an open-but-idle microphone sounds to
+    /// every other app the way it does without Moe.
+    private func startPlain() throws {
+        guard !plainRunning else { return }
+        var input = plainEngine.inputNode
+        var format = input.outputFormat(forBus: 0)
+        if MicEngineRenewal.after(node: Self.shape(format), device: Self.defaultInputShape(),
+                                  voiceProcessing: false) != nil {
+            renewPlainEngine()
+            input = plainEngine.inputNode
+            format = input.outputFormat(forBus: 0)
+        }
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw NSError(domain: "Moe.Audio", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "no microphone input (is one connected?)"])
+        }
+        let ring = self.ring
+        let wake = self.wake
+        let rate = format.sampleRate
+        // Only when nothing processed is delivering: a plain microphone
+        // opened to take over from it claims the ring on its first buffer.
+        if !isRunning { ring.prefer(SampleRing.plainSource) }
+        try MoeObjC.catchException {
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+            guard let channels = buffer.floatChannelData else { return }
+            let n = Int(buffer.frameLength)
+            guard n > 0, ring.admit(SampleRing.plainSource, rate: rate) else { return }
+            ring.write(channels[0], count: n)
+            wake.yield(())
+        }
+        }
+        plainEngine.prepare()
         do {
-            try engine.start()
+            try plainEngine.start()
         } catch {
             input.removeTap(onBus: 0)
             throw error
         }
-        isRunning = true
-        knownDevices = Self.defaultDevices()
-        applyBypass()
-        noteMicrophone(dead: false)
-        let vp = echoCancellationActive ? "on\(voiceProcessingBypassed ? " (bypassed while idle)" : ""), ducking off"
-            : (echoCancellationHeldBy.map { "off (\($0) has the microphone)" }
-               ?? (voiceProcessingRefused ? "off (this device refused it)" : "off"))
-        Log.write("audio: graph up (\(Int(micFormat.sampleRate)) Hz × \(micFormat.channelCount) in, voice processing \(vp))")
-        if wasActive != echoCancellationActive { onEchoCancellationChanged?(echoCancellationActive) }
-        watchCallApps()
-        watchCapture()
+        plainRunning = true
+    }
+
+    private func stopPlain() {
+        guard plainRunning else { return }
+        plainEngine.inputNode.removeTap(onBus: 0)
+        plainEngine.stop()
+        plainRunning = false
+        ring.vacate(SampleRing.plainSource)
+    }
+
+    /// Both engines down and the main one no longer set up: what a device
+    /// change, a silent tap or a change of voice processing needs before
+    /// `start()` builds it again.
+    private func takeDown(lost: Bool = true, keep: Bool = false) {
+        release?.cancel(); release = nil
+        if isRunning {
+            player.stop()
+            if lost { onPlaybackLost?() }
+        }
+        closeMain(keep: keep)
+        stopPlain()
+    }
+
+    /// May the main engine stay set up now that it is stopping? Only one
+    /// that is whole, on a device that took voice processing, with nobody
+    /// else on the microphone.
+    private func mayKeepSetUp() -> Bool {
+        guard keepsVoiceProcessingSetUp, voiceProcessingSetUp, mainConfigured,
+              echoCancellation, echoCancellationActive, !lastStartFailed else { return false }
+        return MicProcessing.mayKeepSetUp(others: othersOnMicrophone())
+    }
+
+    /// Someone else has started listening to the microphone while voice
+    /// processing was kept set up: give it back to them as it is.
+    private func letGoKept() {
+        guard voiceProcessingKept else { return }
+        Log.write("audio: another app is on the microphone — voice processing let go so it hears you")
+        closeMain()
+    }
+
+    /// The main engine down, and any voice processing gone with it.
+    ///
+    /// **Stopping is not enough.** Measured on the owner's MacBook Pro
+    /// (macOS 27.2), 2026-11-30: setting voice processing up, without ever
+    /// starting the engine or opening an input, put the built-in microphone
+    /// in its raw 3-channel mode for every app. `engine.stop()` left it
+    /// there. Letting the engine go put it back to 1 channel within 10 ms
+    /// (three of three), and so did switching voice processing off. Moe kept
+    /// a stopped engine set up, so the microphone stayed raw until Moe quit.
+    /// That day the far end of a Telegram call could barely hear the owner
+    /// until they quit Moe.
+    ///
+    /// **Kept, when nobody else is listening** (`keep`, from
+    /// `mayKeepSetUp`). The raw mode costs only those on the microphone, and
+    /// setting voice processing up again costs every turn its first word
+    /// (`MicProcessing.mayKeepSetUp`). Then the engine is stopped and left
+    /// set up, and `neighbours` lets it go when anyone arrives.
+    private func closeMain(keep: Bool = false) {
+        // Never under a setting up that is still running on its own thread.
+        // (Its failure path comes back here with it already cleared.)
+        completeSetUpNow()
+        if keep, voiceProcessingSetUp, mainConfigured {
+            // Asked again of one already kept (`stop()` after a turn's
+            // rest): nothing has changed, and the watch goes on.
+            let already = !isRunning && neighbours.watching
+            engine.stop()
+            isRunning = false
+            closeBridge()
+            ring.vacate(SampleRing.mainSource)
+            if !already {
+                keptDevices = Self.defaultDevices()
+                neighbours.watch()
+                Log.write("audio: voice processing kept set up for the next turn — nobody else is on the microphone")
+                // Not for ever: while it is set up macOS keeps every other
+                // app's sound turned down (`MicProcessing.keepForSeconds`).
+                keptGeneration &+= 1
+                let generation = keptGeneration, keptAt = Date()
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(MicProcessing.keepForSeconds))
+                    guard let self, self.keptGeneration == generation, self.voiceProcessingKept,
+                          MicProcessing.shouldLetGo(keptAt: keptAt, now: Date()) else { return }
+                    Log.write(String(format: "audio: voice processing let go after %.0f s with no turn — other apps' sound is back to full volume",
+                                     MicProcessing.keepForSeconds))
+                    self.closeMain()
+                }
+            }
+            return
+        }
+        neighbours.unwatch()
+        if isRunning || mainConfigured || voiceProcessingSetUp {
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+        }
+        isRunning = false
+        mainConfigured = false
+        closeBridge()
+        if voiceProcessingSetUp { renewEngine(.microphoneClosed) }
+        ring.vacate(SampleRing.mainSource)
+    }
+
+    private func openBridge() {
+        closeBridge()
+        // Before it opens: its first buffer may arrive at once.
+        ring.prefer(SampleRing.bridgeSource)
+        bridge = BridgeMic(ring: ring, wake: wake)
+        if bridge == nil { Log.write("audio: no bridge on this microphone — a turn is heard from its first processed buffer") }
+    }
+
+    private func closeBridge() {
+        guard let open = bridge else { return }
+        open.stop()
+        bridge = nil
+        ring.vacate(SampleRing.bridgeSource)
     }
 
     // MARK: - Capture watchdog
@@ -506,7 +1030,7 @@ final class AudioFrontEnd {
         captureWatch = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
-                guard !Task.isCancelled, let self, self.isRunning, !self.externalInput else { return }
+                guard !Task.isCancelled, let self, self.graphUp, !self.externalInput else { return }
                 switch self.captureWatchdog.observe(delivered: self.ring.deliveries,
                                                     speaking: self.playbackBusy(),
                                                     now: self.callClock()) {
@@ -517,15 +1041,33 @@ final class AudioFrontEnd {
                 case .waiting:
                     continue
                 case .restart(let attempt):
-                    Log.write("audio: a running graph has stopped delivering microphone buffers — restarting it (\(attempt) of \(self.captureWatchdog.maxRestarts))")
+                    Log.write("audio: a running graph has stopped delivering microphone buffers — restarting it (\(attempt) of \(self.captureWatchdog.maxRestarts)) — \(self.microphoneFacts())")
                     self.restartForSilence()
                     return
                 case .giveUp:
-                    Log.write("audio: MICROPHONE SILENT — \(self.captureWatchdog.maxRestarts) restarts brought no buffers; leaving the graph alone until they arrive or the audio device changes")
+                    Log.write("audio: MICROPHONE SILENT — \(self.captureWatchdog.maxRestarts) restarts brought no buffers; leaving the graph alone until they arrive or the audio device changes — \(self.microphoneFacts())")
                     self.noteMicrophone(dead: true, message: Self.silentMessage)
                 }
             }
         }
+    }
+
+    /// What was true when the tap went quiet, for the log. From 2026-11-17 to
+    /// 11-29 the watchdog asked for 166 restarts, all with the voice state
+    /// off, and the log could not say why: not whether the plain
+    /// engine still ran, what the device read beside its node, or who else
+    /// had the microphone. Reads properties only; opens nothing.
+    private func microphoneFacts() -> String {
+        let open = isRunning ? engine : plainEngine
+        let device = Self.defaultInputShape().map(\.description) ?? "unknown"
+        let me = getpid()
+        let others = ((try? ProcessList.all()) ?? [])
+            .filter { $0.isRunningInput && $0.pid != me }
+            .map { $0.bundleID.isEmpty ? "pid \($0.pid)" : $0.bundleID }
+        return "\(isRunning ? "main" : "plain") engine \(open.isRunning ? "running" : "STOPPED"), "
+            + "node \(Self.shape(open.inputNode.outputFormat(forBus: 0))), device \(device), "
+            + "main engine \(mainConfigured ? "set up" : "not set up"), "
+            + "others on the microphone: \(others.isEmpty ? "none" : others.joined(separator: ", "))"
     }
 
     /// Down and up again because the tap went quiet. Playback in flight is
@@ -533,11 +1075,7 @@ final class AudioFrontEnd {
     /// for this while Moe is speaking.
     private func restartForSilence() {
         let idleFuse = teardown != nil
-        player.stop()
-        onPlaybackLost?()
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        isRunning = false
+        takeDown()
         do {
             try start()
         } catch {
@@ -559,7 +1097,7 @@ final class AudioFrontEnd {
         callWatch = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64((self?.callCheckSeconds ?? 2) * 1_000_000_000))
-                guard !Task.isCancelled, let self, self.isRunning, !self.externalInput else { return }
+                guard !Task.isCancelled, let self, self.graphUp, !self.externalInput else { return }
                 let decision = self.callDebounce.observe(
                     holders: self.callAppsOnMicrophone(),
                     cancellerOn: self.echoCancellationActive,
@@ -585,93 +1123,184 @@ final class AudioFrontEnd {
         }
     }
 
-    // MARK: - Bypass
+    // MARK: - Turns
 
-    /// Whether the canceller is currently doing nothing. Starts true: an
-    /// idle Moe has no playback to cancel.
-    private(set) var voiceProcessingBypassed = true
-
-    /// Stop the canceller working without taking it out of the graph.
+    /// A turn wants voice processing, or no longer does.
     ///
-    /// **What this is worth.** Apple's voice-processing unit runs a neural
-    /// echo canceller and noise suppressor over every buffer, on the CPU
-    /// through BNNS. Measured on this Mac with a standalone AVAudioEngine
-    /// doing nothing but rendering, three ways:
+    /// **Why the engine stops between turns, not "on, bypassed".** This
+    /// used to keep voice processing running for as long as the graph was
+    /// up and only set the unit's bypass property while idle. The bypass stops the unit's own DSP — about a fifth of a core
+    /// — but not the unit, and a running unit holds the built-in
+    /// microphone in its processed mode for every process on the Mac: a
+    /// plain client's level fell ~30 dB beside one (measured 2026-09-02).
+    /// Browser calls, Telegram, dictation apps and recorders all got a
+    /// worse microphone because Moe was idle in the menu bar, for the minute
+    /// after every turn and the whole day in wake-word mode.
     ///
-    ///     voice processing off entirely     0.2% of a core   (3 ch in)
-    ///     voice processing on, bypassed     3.5%             (7 ch in)
-    ///     voice processing on, running     20.6%             (7 ch in)
+    /// **Why the engine goes, not just stops.** From 2026-11-16 to 11-30 a
+    /// stopped engine was kept set up so the next press was fast. It held no
+    /// input, so it looked harmless; it still kept the microphone in its raw
+    /// mode (`closeMain`). So voice processing is set up when a turn or
+    /// Moe's voice needs it, and taken away after.
     ///
-    /// A stack profile of an idle Moe put **78% of its busy CPU** inside
-    /// that unit's DSP — more than every model in the app put together.
+    /// **What that costs.** Measured on the owner's MacBook Pro, 2026-11-30,
+    /// with no input open: setting it up took 243–344 ms and letting it go
+    /// 112–116 ms; with the microphone open, 0.5–1.6 s to a first processed
+    /// buffer (12-01, 12-02). The old 164–190 ms was with it already set up.
+    /// A turn does not wait for it: `BridgeMic` hears the turn meanwhile,
+    /// less the 110–389 ms the microphone itself is quiet while it changes
+    /// mode. `Moe --mic-probe` measures the whole of it.
     ///
-    /// **Why bypass rather than disable.** `setVoiceProcessingEnabled` can
-    /// only be changed with the engine stopped, so switching it costs a
-    /// full graph restart: 1–2 seconds in this Mac's own logs, playback in
-    /// flight lost, and the input channel count changes under everything.
-    /// Far too slow to flip per reply. This property can be set on the live
-    /// unit, and the measurement above did exactly that — on, bypassed, on
-    /// again — inside one run of one engine.
-    ///
-    /// **Why it is safe to bypass when idle.** The canceller exists to
-    /// subtract Moe's own speaker output from the microphone. With nothing
-    /// playing there is nothing to subtract, and the industry does the same
-    /// — always-on assistants run AEC around playback, not around the
-    /// clock. What it must never be is bypassed *while Moe is speaking*:
-    /// that is what makes barge-in possible and what stops the VAD hearing
-    /// Moe as a person. `VoiceEngine` un-bypasses on the way into a turn,
-    /// not at the moment sound starts, so the filter has the thinking pause
-    /// to converge.
-    ///
-    /// A no-op when voice processing is not active at all, which is the
-    /// case while a call app holds the microphone.
-    func setVoiceProcessingBypassed(_ bypass: Bool) {
-        guard voiceProcessingBypassed != bypass else { return }
-        guard isRunning, echoCancellationActive, let au = engine.inputNode.audioUnit else {
-            // Remember the wish: `start()` applies it once the unit exists,
-            // so a bypass asked for while the graph was down is not lost.
-            voiceProcessingBypassed = bypass
-            return
+    /// What still holds from the bypass days, and is why `needsCanceller`
+    /// keeps every capturing state on: the processed microphone is ~25 dB
+    /// louder than the plain one (its automatic gain), and the bypassed
+    /// first attempt at this halved transcription confidence. A turn is
+    /// heard through voice processing from its first processed buffer on,
+    /// and through the bridge, brought up to the same level, until then.
+    func setTurn(_ on: Bool) {
+        guard turn != on else { return }
+        turn = on
+        if on {
+            release?.cancel(); release = nil
+            promote(forPlayback: false)
+        } else {
+            scheduleRelease()
         }
-        var flag: UInt32 = bypass ? 1 : 0
-        let status = AudioUnitSetProperty(au,
-                                          kAUVoiceIOProperty_BypassVoiceProcessing,
-                                          kAudioUnitScope_Global, 0,
-                                          &flag, UInt32(MemoryLayout<UInt32>.size))
-        guard status == noErr else {
-            // Never leave the flag saying something the unit is not doing:
-            // the failure that matters is believing the canceller is on
-            // while Moe speaks, and hearing itself.
-            Log.write("audio: could not \(bypass ? "bypass" : "un-bypass") voice processing (\(status))")
-            voiceProcessingBypassed = false
-            return
-        }
-        voiceProcessingBypassed = bypass
     }
 
-    /// Push the current bypass wish at a unit that has just come up.
-    private func applyBypass() {
-        guard isRunning, echoCancellationActive, let au = engine.inputNode.audioUnit else { return }
-        var flag: UInt32 = voiceProcessingBypassed ? 1 : 0
-        let status = AudioUnitSetProperty(au,
-                                          kAUVoiceIOProperty_BypassVoiceProcessing,
-                                          kAudioUnitScope_Global, 0,
-                                          &flag, UInt32(MemoryLayout<UInt32>.size))
-        if status != noErr {
-            Log.write("audio: voice-processing bypass unavailable (\(status)); the canceller runs continuously")
-            voiceProcessingBypassed = false
+    /// Start the processed engine under an open plain microphone, or after
+    /// a release. Nothing to do while the graph is down: `start()` brings
+    /// it up the right way when it is next wanted.
+    private func promote(forPlayback: Bool) {
+        guard wantedUp, !externalInput, !isRunning, settingUp == nil, recovery == nil, graphUp || resting else { return }
+        do {
+            try bringUp(forPlayback: forPlayback)
+        } catch {
+            Log.write("audio: voice processing would not start for the turn (\(error)) — restarting the microphone")
+            let idleFuse = teardown != nil
+            takeDown()
+            recover(idleFuse: idleFuse)
         }
+    }
+
+    /// The processed engine is starting under the plain one: the plain one
+    /// keeps feeding the ring until the processed one's first buffer
+    /// claims it, then closes.
+    private func handOverToMain(askedAt asked: Double) {
+        Task { [weak self] in
+            for _ in 0..<200 {   // up to 2 s
+                guard let self, self.isRunning, self.plainRunning else { return }
+                if self.ring.owner == SampleRing.mainSource { break }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            guard let self, self.isRunning else { return }
+            self.noteProcessedReady(askedAt: asked, handedOver: self.ring.owner == SampleRing.mainSource)
+            self.stopPlain()
+        }
+    }
+
+    /// Nothing plain to hand over from: the timing to record, and the
+    /// bridge, if this start opened one, to close once the processed
+    /// microphone has the ring.
+    private func timeProcessedReady(askedAt asked: Double) {
+        guard echoCancellationActive else { return }
+        let opened = bridge
+        Task { [weak self] in
+            for _ in 0..<200 {
+                guard let self, self.isRunning else { return }
+                if self.ring.owner == SampleRing.mainSource { break }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            guard let self, self.isRunning else { return }
+            // Not a later start's: that one has its own wait.
+            if let opened, self.bridge === opened { self.closeBridge() }
+            self.noteProcessedReady(askedAt: asked, handedOver: self.ring.owner == SampleRing.mainSource)
+        }
+    }
+
+    private func noteProcessedReady(askedAt asked: Double, handedOver: Bool) {
+        let ms = (callClock() - asked) * 1000
+        lastProcessedReadyMs = handedOver ? ms : nil
+        Log.write(handedOver
+                  ? String(format: "audio: voice processing on (turn) — first processed buffer %.0f ms after the ask", ms)
+                  : "audio: voice processing on (turn) — no processed buffer within 2 s; the plain microphone stops anyway")
+    }
+
+    /// The turn is over: give the microphone back plain once Moe has
+    /// finished speaking and `MicProcessing.releaseAfterSeconds` has passed
+    /// without another turn.
+    private func scheduleRelease() {
+        guard isRunning, echoCancellationActive, release == nil else { return }
+        release = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(MicProcessing.releaseAfterSeconds * 1_000_000_000))
+            while !Task.isCancelled, let self, self.playbackBusy() {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.release = nil
+            guard !self.turn else { return }
+            await self.demote()
+        }
+    }
+
+    /// Processed → plain, or → closed if nothing wants the microphone.
+    ///
+    /// One after the other. The plain engine used to open under the
+    /// processed one, but the microphone changes mode as voice processing
+    /// goes, and that can stop an engine opened before it. A turn is over by
+    /// now, so the gap costs pre-roll, not words; in wake-word mode it is
+    /// how long after Moe stops talking the name is not yet heard.
+    private func demote() async {
+        guard isRunning, echoCancellationActive, !externalInput, !turn else { return }
+        guard wantedUp else { return }   // `stop()` took it all down already
+        // Only the idle fuse holds the graph up: nothing is listening, so
+        // there is nothing to open the plain microphone for. Closing it also
+        // skips the switch to the plain engine: from 2026-11-17 to 11-29, 58 of
+        // the watchdog's 65 first restarts came straight after one, and all
+        // 96 switches were made with the voice state off. Why that engine delivers nothing is
+        // not known; where the microphone must stay open (the wake word) it
+        // is still used, and `microphoneFacts` records what it finds.
+        // Never under Moe's voice: processing stays on for that.
+        let playing = playbackBusy()
+        if MicProcessing.source(wanted: teardown == nil || playing, available: true,
+                                turn: turn, playing: playing) == .none {
+            rest()
+            return
+        }
+        // A reply that began since the wait ended keeps it.
+        if playing {
+            scheduleRelease()
+            return
+        }
+        rest()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        // A turn, Moe's voice, a start or a stop in that moment decided for
+        // itself, and each clears `resting`.
+        guard resting, wantedUp, !externalInput, !graphUp else { return }
+        do {
+            try bringUp(forPlayback: false)
+        } catch {
+            Log.write("audio: the plain microphone would not open (\(error)) — retrying")
+            recover(idleFuse: teardown != nil)
+        }
+    }
+
+    /// Close the microphone and let voice processing go.
+    private func rest() {
+        playbackPaused = false
+        player.stop()
+        cuePlayer.stop()
+        closeMain(keep: mayKeepSetUp())
+        stopPlain()
+        resting = true
+        Log.write("audio: \(MicProcessing.Source.none) — the turn is over")
     }
 
     /// Down and up again with the current voice-processing decision.
     /// Playback in flight is lost, as on a device change.
     private func restartForVoiceProcessing() {
         let idleFuse = teardown != nil
-        player.stop()
-        onPlaybackLost?()
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        isRunning = false
+        takeDown()
         do {
             try start()
         } catch {
@@ -682,6 +1311,7 @@ final class AudioFrontEnd {
             // back, and the call watchdog then asked for voice processing
             // again every ten seconds on a device that kept refusing it.
             if echoCancellationActive { voiceProcessingRefused = true }
+            takeDown()
             do { try start() } catch {
                 Log.write("audio: plain restart failed too: \(error)")
                 voiceProcessingRefused = false
@@ -701,13 +1331,13 @@ final class AudioFrontEnd {
         captureWatch?.cancel(); captureWatch = nil
         captureWatchdog = CaptureWatchdog()
         wantedUp = false
+        resting = false
         stopPlayback()
         if isRunning { cuePlayer.stop() }
-        guard isRunning else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        isRunning = false
-        Log.write("audio: graph down")
+        guard graphUp || mainConfigured || voiceProcessingSetUp else { return }
+        let wasUp = graphUp
+        takeDown(lost: false, keep: mayKeepSetUp())
+        if wasUp { Log.write("audio: graph down") }
     }
 
     /// Let the graph go if nothing asks for it again within `seconds`.
@@ -752,16 +1382,32 @@ final class AudioFrontEnd {
 
     // MARK: - Playback
 
+    /// 1 is as the voice speaks; `SpeakingSpeed.choices` are what is offered.
+    /// The time-pitch unit takes 1/32…32; anything outside the offered range
+    /// is clamped rather than trusted.
+    func setSpeakingSpeed(_ rate: Double) {
+        speakingRate = Float(SpeakingSpeed.clamped(rate))
+        speed.rate = speakingRate
+    }
+
+    /// The rate the speed unit is running at now, for the `--mic-probe`.
+    var speakingSpeedNow: Float { speed.rate }
+
     /// The synthesiser's rate. Reconnects the player, which is safe while
     /// the engine runs as long as the player is stopped first.
     func setPlaybackRate(_ rate: Double) {
         guard rate != playbackFormat.sampleRate,
               let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1) else { return }
         stopPlayback()
+        completeSetUpNow()
         playbackFormat = format
-        if isRunning {
+        // Set up counts as well as running: a stopped main engine starts
+        // again with what is connected now, not what was.
+        if isRunning || mainConfigured {
             engine.disconnectNodeOutput(player)
-            engine.connect(player, to: engine.mainMixerNode, format: format)
+            engine.disconnectNodeOutput(speed)
+            engine.connect(player, to: speed, format: format)
+            engine.connect(speed, to: engine.mainMixerNode, format: format)
         }
     }
 
@@ -770,6 +1416,9 @@ final class AudioFrontEnd {
     /// were rendered — because that is the moment a person hears silence.
     @discardableResult
     func schedule(_ samples: [Float], tag: Int) -> Bool {
+        // Moe's voice is playback through the canceller: if the microphone
+        // is plain between turns, the processed engine comes up for it.
+        ensureProcessedForPlayback()
         guard isRunning, engine.isRunning, !samples.isEmpty,
               let buffer = AVAudioPCMBuffer(pcmFormat: playbackFormat,
                                             frameCapacity: AVAudioFrameCount(samples.count)) else { return false }
@@ -784,6 +1433,17 @@ final class AudioFrontEnd {
             Task { @MainActor in self?.onBufferHeard?(frames, tag) }
         }
         return true
+    }
+
+    /// Playback goes out of the main engine only. Between turns that engine
+    /// is stopped; start it, and let it go again once the sound is out.
+    private func ensureProcessedForPlayback() {
+        // Moe's voice cannot wait for a turn's setting up to finish by
+        // itself: it would be dropped.
+        completeSetUpNow()
+        guard !isRunning, wantedUp, !externalInput, graphUp || resting else { return }
+        promote(forPlayback: true)
+        if !turn { scheduleRelease() }
     }
 
     /// The reply, held. Buffers already scheduled stay scheduled and new
@@ -857,6 +1517,13 @@ final class AudioFrontEnd {
 
     /// A short tone through the same graph, so the canceller hears it too.
     func cue(_ kind: Cue) {
+        // A turn is being set up: the tone plays the moment it is, rather
+        // than holding the main thread until then.
+        if settingUp != nil {
+            pendingCue = kind
+            return
+        }
+        ensureProcessedForPlayback()
         guard isRunning, engine.isRunning else { return }
         let tones: [(Double, Double)]
         switch kind {
@@ -900,11 +1567,51 @@ final class SampleRing: @unchecked Sendable {
     private let rateHz = Atomic<Int>(48_000)
     private let overflowed = Atomic<Bool>(false)
     private let delivered = Atomic<Int>(0)
+    private let owning = Atomic<Int>(0)
+    private let preferred = Atomic<Int>(0)
+
+    /// The two engines and the bridge that can feed the ring. Only one writes at a time:
+    /// the one that `owner` names.
+    static let mainSource = 1
+    static let plainSource = 2
+    static let bridgeSource = 3
+
+    /// Which engine is writing now (0: none yet).
+    var owner: Int { owning.load(ordering: .acquiring) }
+
+    /// Main actor: the engine that should take the ring over. It does so on
+    /// its own first buffer, so the one before it keeps writing until then
+    /// and a switch costs no audio.
+    func prefer(_ source: Int) { preferred.store(source, ordering: .releasing) }
+
+    /// Main actor: an engine has stopped; it owns nothing any more.
+    func vacate(_ source: Int) {
+        _ = owning.compareExchange(expected: source, desired: 0, ordering: .acquiringAndReleasing)
+    }
+
+    /// Render thread, before each write: may `source` write this buffer?
+    /// The preferred engine claims the ring here. If another engine owned
+    /// it, the claiming buffer itself is dropped — one buffer, ~21 ms —
+    /// so the old writer's last write, which may be in flight on its own
+    /// render thread at this instant, finishes before the new one starts:
+    /// the ring has a single producer at any moment.
+    func admit(_ source: Int, rate: Double) -> Bool {
+        let current = owning.load(ordering: .acquiring)
+        if current == source { return true }
+        guard preferred.load(ordering: .acquiring) == source else { return false }
+        owning.store(source, ordering: .releasing)
+        rateHz.store(Int(rate), ordering: .relaxed)
+        return current == 0
+    }
 
     /// How many buffers the producer has handed over, ever. One wait-free
     /// add per buffer on the render thread; read from the main actor by the
     /// capture watchdog, which only asks whether it moved.
     var deliveries: Int { delivered.load(ordering: .relaxed) }
+
+    /// Samples ever written. For `--mic-probe`, which counts the audio a
+    /// switch between engines loses.
+    var samplesWritten: Int { written.load(ordering: .acquiring) }
 
     init(capacity: Int) {
         self.capacity = capacity

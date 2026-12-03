@@ -348,6 +348,11 @@ public enum CapsuleIsland {
                 min(max(right, 0), max(maximumRightReach - (i.right - h.maxX), 0)))
     }
 
+    /// The most the right side may reach.
+    public static func rightLimit(_ c: Capsule, indicatorLive: Bool) -> CGFloat {
+        reach(c, left: 0, right: .infinity, indicatorLive: indicatorLive).right
+    }
+
     /// The folded capsule: the hardware's own rectangle, grown sideways by
     /// what each side has to hold. With nothing to hold it is the hardware's
     /// rectangle exactly. While the microphone is open a side with something

@@ -67,13 +67,38 @@ struct ConfirmCardWiringTests {
         #expect(drag.contains("window?.performDrag(with: event)"))
     }
 
-    /// "It blocked the chat": floating when it arrives, normal once the
-    /// person has looked away — still on every Space (theCardFollowsYou…).
-    @Test func itStopsFloatingOnceThePersonLooksAway() throws {
+    /// 2026-12-02, the owner: "it shows up on the side of your screen, not
+    /// in the center. It's just not clear." It hangs from the notch, above
+    /// the island's own panel, and no longer looks at other windows.
+    @Test func itHangsFromTheNotchAboveTheIsland() throws {
         let src = try #require(Self.main)
-        #expect(src.contains("forName: NSWindow.didResignKeyNotification"))
-        #expect(src.contains("window.level = .normal"))
-        #expect(src.contains("ConfirmPlacement.origin(card:"))
+        #expect(src.contains("CGWindowLevelForKey(.statusWindow)) + 9"))
+        #expect(src.contains("ConfirmPlacement.origin(card: window.frame.size, screen: screen.frame,"))
+        #expect(!src.contains("CGWindowListCopyWindowInfo"))
+        #expect(!src.contains("window.center()"))
+        // The island is one below it (NotchIsland.swift).
+        let island = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Moe/NotchIsland.swift"), encoding: .utf8)
+        #expect(island.contains("CGWindowLevelForKey(.statusWindow)) + 8"))
+    }
+
+    /// Two cards never share a place, and a lone card is always at the notch:
+    /// a slot is a lock the kernel hands to one process.
+    @Test func aSlotIsALock() throws {
+        let src = try #require(Self.main)
+        #expect(src.contains("flock(fd, LOCK_EX | LOCK_NB) == 0"))
+    }
+
+    /// The wider yes is a tick, and only the kind of card that offers it
+    /// can give it.
+    @Test func theWiderYesIsATick() throws {
+        let sheet = try #require(Self.source("ConfirmSheet.swift"))
+        #expect(sheet.contains("if remember, request.kind == \"act\" { onAlways(); return }"))
+        #expect(sheet.contains("if remember, request.kind == \"session\" { onAllowSession(); return }"))
+        #expect(sheet.contains("@State private var remember = false"))
+        let src = try #require(Self.main)
+        #expect(src.contains("onAlways: { if Approval.ready && request.kind == \"act\" { exit(CONFIRM_ALWAYS) } },"))
     }
 
     /// Bound to its requester before anything is drawn.

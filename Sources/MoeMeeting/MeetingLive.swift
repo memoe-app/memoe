@@ -125,7 +125,8 @@ public enum ActionItemScan {
     "you" is the person whose notes these are, "them" the others. Reply with \
     ONE JSON object and nothing else: {"actions":[{"who":"…","what":"…","when":"…"}]} \
     for what was agreed in THESE lines, or {} when there is nothing new. Be \
-    strict: a task must be stated, not implied. \
+    strict: a task must be stated, not implied. "when" is the deadline as \
+    spoken, and "" when none was — never a word for "none". \
     \(MeetingChatter.rule) \
     Never call a tool.
     """
@@ -150,6 +151,7 @@ public enum ActionItemScan {
             return MeetingNotes.ActionItem(who: ((d["who"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
                                            what: what,
                                            when: ((d["when"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+                .tidied
         }
     }
 
@@ -586,6 +588,57 @@ public enum MeetingListing {
         return cut[..<space].trimmingCharacters(in: .whitespaces) + "…"
     }
 
+    // MARK: Finding one
+
+    /// The words of a search, folded: every one of them has to be there.
+    public static func terms(_ query: String) -> [String] {
+        query.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
+    /// Everything about a meeting a person might remember it by, except
+    /// its transcript: the title, when it was, who was in it, and every
+    /// line of the notes.
+    public static func haystack(_ record: MeetingRecord, locale: Locale = .current,
+                                timeZone: TimeZone = .current) -> String {
+        var parts = [title(record, locale: locale, timeZone: timeZone),
+                     dateLabel(record.startedAt, locale: locale, timeZone: timeZone),
+                     record.eventTitle ?? "", record.callApp ?? ""]
+        parts += record.speakerNames.compactMap(\.name)
+        parts += record.attendees.compactMap(\.displayName)
+        if let n = record.notes {
+            parts.append(n.summary)
+            parts += n.decisions + n.todos + n.openQuestions
+            parts += n.actionItems.map(\.label)
+            parts += n.topics.flatMap { [$0.heading] + $0.points }
+        }
+        return parts.joined(separator: "\n")
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
+
+    /// Whether `text` holds every word of the search. An empty search
+    /// matches everything.
+    public static func holds(_ text: String, terms: [String]) -> Bool {
+        terms.allSatisfy { text.contains($0) }
+    }
+
+    public static func matches(_ record: MeetingRecord, query: String, locale: Locale = .current,
+                               timeZone: TimeZone = .current) -> Bool {
+        holds(haystack(record, locale: locale, timeZone: timeZone), terms: terms(query))
+    }
+
+    /// The same question of the transcript on disk — what was actually
+    /// said, for the search that the notes do not answer. Reads the file,
+    /// so off the main thread.
+    public static func transcriptMatches(_ record: MeetingRecord, query: String) -> Bool {
+        let wanted = terms(query)
+        guard !wanted.isEmpty else { return true }
+        let url = URL(fileURLWithPath: record.folder, isDirectory: true)
+            .appendingPathComponent(TranscriptFile.safeName(record.transcriptFile))
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return false }
+        return holds(text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil), terms: wanted)
+    }
+
     /// Newest first — the order the tab lists them in.
     public static func sorted(_ records: [MeetingRecord]) -> [MeetingRecord] {
         records.sorted { $0.startedAt > $1.startedAt }
@@ -667,6 +720,23 @@ public enum TranscriptFile {
 
     public static let truncationNote =
         "\n\n… this is the first part of a long transcript. All of it is in transcript.txt, in the meeting's folder."
+
+    /// The transcript as a page shows it: one speaker's consecutive lines
+    /// as a paragraph, a blank line between turns.
+    ///
+    /// Meetings saved before 2026-12-02 are a line per breath on disk — 869
+    /// of them for one 87-minute call — and the page put that, in monospace,
+    /// in a box 260 points high. Only how it is shown: the file is not
+    /// rewritten, and a transcript with even one line this cannot read back
+    /// (a hand edit, the truncation note on a very long one) is shown
+    /// exactly as it is.
+    public static func forReading(_ text: String, names: SpeakerNameBook = SpeakerNameBook()) -> String {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let parsed = Timeline.parse(text, names: names)
+        guard !parsed.isEmpty, parsed.count == lines.count else { return text }
+        return Timeline.paragraphs(parsed).map { $0.line(names: names) }.joined(separator: "\n\n")
+    }
 
     /// `transcriptFile` off a record, trusted only as far as a plain file
     /// name inside the meeting's own folder — it comes out of a file on

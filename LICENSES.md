@@ -21,7 +21,7 @@ repo file.
 | [cua-driver](https://github.com/trycua/cua) (© 2025 Cua AI, Inc.) | Mac control through the accessibility tree; a separate program Hermes installs and runs, not linked into Memoe | MIT | Yes |
 | [OpenWhispr](https://github.com/OpenWhispr/OpenWhispr) (© 2024 OpenWhispr Team) | Transcript cleanup and dictionary prompts adapted (`PolishPrompt.swift`); no code linked | MIT | Yes |
 | [Sparkle](https://github.com/sparkle-project/Sparkle) 2.6.4 | Auto-updates; ships as `Contents/Frameworks/Sparkle.framework` | MIT (+ bundled BSD-2, MIT, zlib components) | Yes |
-| [ONNX Runtime](https://github.com/microsoft/onnxruntime) 1.24.2 via [onnxruntime-swift-package-manager](https://github.com/microsoft/onnxruntime-swift-package-manager) (© Microsoft Corporation) | Runs the Smart Turn and wake-word ONNX models in-process | MIT | Yes |
+| [ONNX Runtime](https://github.com/microsoft/onnxruntime) 1.24.2 via its Swift package, vendored in `Vendor/onnxruntime` since its upstream was removed (© Microsoft Corporation) | Runs the Smart Turn and wake-word ONNX models in-process | MIT | Yes |
 | [LiveKit WakeWord](https://github.com/livekit/livekit-wakeword) 0.2.1 (© 2026 LiveKit, Inc.) | Training pipeline for "Hey Moe"; the detector design (`WakeHead.swift` is Memoe's own port, no LiveKit code linked) | Apache-2.0 | Yes |
 
 Apache-2.0 requires shipping the licence text and retaining NOTICE content.
@@ -55,7 +55,8 @@ but we cause the download and present the output, so the obligations apply.
 
 | Model | Role | Licence | Commercial | Obligation |
 |---|---|---|---|---|
-| [nvidia/parakeet-tdt-0.6b-v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) via [FluidInference/parakeet-tdt-0.6b-v3-coreml](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml) | **Main transcriber** (English + 24 European languages) | CC-BY-4.0 | Yes | **Attribution required** |
+| [moondream/parakeet-ultra](https://huggingface.co/moondream/parakeet-ultra) via [FluidInference/parakeet-ultra-coreml](https://huggingface.co/FluidInference/parakeet-ultra-coreml) | **Main transcriber** since 2026-11-25 — a post-training of Parakeet TDT 0.6B v3 (same 25 languages and contract), int8 encoder | CC-BY-4.0 | Yes | Attribution (Moondream, and NVIDIA for the base model) |
+| [nvidia/parakeet-tdt-0.6b-v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) via [FluidInference/parakeet-tdt-0.6b-v3-coreml](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml) | Fallback transcriber, and the base of Parakeet Ultra (English + 24 European languages) | CC-BY-4.0 | Yes | **Attribution required** |
 | [openai/whisper-large-v3-turbo](https://huggingface.co/openai/whisper-large-v3-turbo) via [argmaxinc/whisperkit-coreml](https://huggingface.co/argmaxinc/whisperkit-coreml) (`openai_whisper-large-v3-v20240930_turbo`) | Transcriber for the languages Parakeet lacks; long-form audio | MIT (weights) / MIT (conversion) | Yes | Copyright + permission notice |
 | [nvidia/parakeet-tdt_ctc-110m](https://huggingface.co/nvidia/parakeet-tdt_ctc-110m) via [FluidInference/parakeet-ctc-110m-coreml](https://huggingface.co/FluidInference/parakeet-ctc-110m-coreml) | Vocabulary boosting: CTC keyword spotting over the audio so a name the main model mangles can be recovered (`VocabularyBoost`). ~99 MB, downloaded only when the user has vocabulary terms | CC-BY-4.0 | Yes | **Attribution required** (see note) |
 | [nvidia/parakeet_realtime_eou_120m-v1](https://huggingface.co/nvidia/parakeet_realtime_eou_120m-v1) via [FluidInference/parakeet-realtime-eou-120m-coreml](https://huggingface.co/FluidInference/parakeet-realtime-eou-120m-coreml) | Streaming / endpointing | NVIDIA Open Model License | Yes | NOTICE + guardrail clause |
@@ -133,7 +134,8 @@ offer: if an upstream copy ever goes away, supplying the source is on us.
 > Parakeet TDT-CTC 110M are used under
 > [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/). Parakeet Realtime
 > EOU 120M is licensed by NVIDIA Corporation under the NVIDIA Open Model
-> License. CoreML conversions by the FluidInference team. Whisper
+> License. Parakeet Ultra, Moondream's post-training of Parakeet TDT 0.6B v3,
+> is used under CC-BY-4.0. CoreML conversions by the FluidInference team. Whisper
 > large-v3-turbo © OpenAI, MIT; CoreML conversion by Argmax, Inc., MIT.
 >
 > **Speech recognition framework** — WhisperKit © 2024 Argmax, Inc., MIT.
@@ -169,7 +171,7 @@ offer: if an upstream copy ever goes away, supplying the source is on us.
 ## Constraints that affect product decisions
 
 ### 1. Attribution is not optional
-Two models are CC-BY-4.0 (Parakeet TDT v3, Parakeet TDT-CTC 110M), and Kokoro's training data
+Three models are CC-BY-4.0 (Parakeet Ultra, Parakeet TDT v3, Parakeet TDT-CTC 110M), and Kokoro's training data
 carries CC-BY credits of its own. That licence has teeth and its sole condition is
 credit. A visible **Licenses** screen in Settings satisfies it; a line in a
 GitHub README does not, because most users never see the repo. Build the

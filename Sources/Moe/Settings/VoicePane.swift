@@ -258,7 +258,7 @@ struct VoicePane: View {
     /// The three name switches as one: on when any is on, and setting it
     /// sets all three. The sheet still offers them one at a time.
     private var namesOn: Bool {
-        config.dictationContactsNames || config.dictationScreenVocabulary || config.dictationLearnCorrections
+        ContactsNames.enabled(config) || config.dictationScreenVocabulary || config.dictationLearnCorrections
     }
 
     private func setNames(_ on: Bool) {
@@ -414,6 +414,12 @@ struct VoicePane: View {
             }
             if open.contains(.voice) {
                 voiceRow
+                Calm.Row(title: "Speaking speed",
+                         detail: "Faster without a higher voice. The button beside ▶ on the notch changes it too.") {
+                    Calm.Segments(options: SpeakingSpeed.choices.map { ($0, SpeakingSpeed.label($0)) },
+                                  selection: Binding(get: { SpeakingSpeed.choices.min { abs($0 - conductor.config.speakingSpeed) < abs($1 - conductor.config.speakingSpeed) } ?? 1 },
+                                                     set: { conductor.setSpeakingSpeed($0) }))
+                }
             }
             Calm.Row(title: "How much Moe says",
                      detail: "Asking for more — “tell me everything” — always gets more.") {
@@ -555,7 +561,7 @@ struct VoicePane: View {
     private var more: some View {
         VStack(alignment: .leading, spacing: 0) {
             Rectangle().fill(Theme.rule).frame(height: 1).padding(.bottom, 4)
-            Calm.MoreToggle(open: $moreOpen, hint: "shortcut, language, the panel, sounds, Premium")
+            Calm.MoreToggle(open: $moreOpen, hint: "shortcut, language, names, the panel, sounds, Premium")
             if moreOpen {
                 VStack(alignment: .leading, spacing: 18) {
                     moreStarting
@@ -593,6 +599,21 @@ struct VoicePane: View {
                 Self.lever(model.alsoAfterHold, enabled: config.conversationMode)
             }
             Calm.Row(title: "Language", detail: languageNote) { languageMenu }
+            Calm.Row(title: "Hear the names in my Contacts", detail: contactsNamesNote) {
+                Self.lever(Binding(get: { ContactsNames.enabled(config) },
+                                   set: { conductor.setDictationContactsNames($0) }))
+            }
+        }
+    }
+
+    /// Under the Contacts row: what Moe already does without it, what this
+    /// adds, and — the one thing that can stop it — the permission.
+    private var contactsNamesNote: String {
+        let base = "Moe already listens for the names it remembers. On, it also learns the names in your Contacts, on this Mac, so it hears them right."
+        switch ContactsNames.access {
+        case .granted: return base
+        case .notAsked: return base + " macOS asks for access when you turn it on."
+        case .refused: return base + " Contacts access is off for Memoe in System Settings › Privacy & Security › Contacts."
         }
     }
 
@@ -655,9 +676,14 @@ struct VoicePane: View {
                      detail: "Off, the answer stays in the panel under the notch.") {
                 Self.lever(model.typedOpensChat)
             }
-            Calm.Row(title: "Hovering the notch opens it",
-                     detail: "Off, only a click does.") {
-                Self.lever(model.hoverOpens)
+            Calm.Row(title: "When you point at the notch",
+                     detail: "A click always opens it.") {
+                SettingMenu(value: config.notchHover.label) {
+                    Picker("", selection: model.pointing) {
+                        ForEach(NotchHover.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    .labelsHidden().pickerStyle(.inline)
+                }
             }
         }
     }
@@ -956,7 +982,7 @@ struct VoiceMoreSheet: View {
                             title: "Use my Contacts for names",
                             detail: "Spells the people and companies in your Contacts the way you have them. macOS asks once for access."
                         ) {
-                            VoicePane.lever(Binding(get: { config.dictationContactsNames },
+                            VoicePane.lever(Binding(get: { ContactsNames.enabled(config) },
                                                     set: { conductor.setDictationContactsNames($0) }), enabled: on)
                         }
                         SettingRow(

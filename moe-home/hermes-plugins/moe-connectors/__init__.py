@@ -1371,7 +1371,7 @@ class ConnectorGroup:
         timer.start()
 
 
-def run_connector(argv, stdin_text, timeout, cwd, env, group=None):
+def run_connector(argv, stdin_text, timeout, cwd, env, group=None, pass_fds=()):
     """`subprocess.run` with a process group of its own, ended whole.
 
     `subprocess.run(timeout=…)` kills the one process it started. A connector
@@ -1381,7 +1381,7 @@ def run_connector(argv, stdin_text, timeout, cwd, env, group=None):
     given, is told the group id so it can be ended from another thread."""
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, cwd=cwd, env=env,
-                            start_new_session=True)
+                            start_new_session=True, pass_fds=tuple(pass_fds or ()))
     if group is not None:
         group.started(proc.pid)
     try:
@@ -1646,6 +1646,9 @@ class _NoGate:
     def env(self):
         return {}
 
+    def pass_fds(self):
+        return ()
+
     def __enter__(self):
         return self
 
@@ -1745,7 +1748,10 @@ def run_verb(name, verb, args, stdin_text=None, origin=""):
                 return ("Not sent — %s before anything was asked, so nothing was sent."
                         % group.withdrawn), True
             try:
-                done = run_connector(argv, stdin_text, timeout, moe_home(), env, group=group)
+                # The ask key's pipe (awaygate): the connector, the gate script
+                # below it and confirm-away.py inherit it; never the key itself.
+                done = run_connector(argv, stdin_text, timeout, moe_home(), env, group=group,
+                                     pass_fds=gate.pass_fds())
             except subprocess.TimeoutExpired:
                 return "Timed out after %ds. The connector did not answer." % timeout, True
             except OSError as exc:

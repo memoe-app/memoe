@@ -33,10 +33,8 @@ struct MemoryEntry: Identifiable, Hashable, Sendable {
 enum HermesMemory {
     /// ~/.hermes/memories, honouring HERMES_HOME if the engine was relocated.
     static func dir() -> URL {
-        let home = ProcessInfo.processInfo.environment["HERMES_HOME"]
-        let base: URL = (home?.isEmpty == false)
-            ? URL(fileURLWithPath: home!, isDirectory: true)
-            : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".hermes", isDirectory: true)
+        let base = HermesHome.resolve(env: ProcessInfo.processInfo.environment["HERMES_HOME"],
+                                      userHome: FileManager.default.homeDirectoryForCurrentUser.path)
         return base.appendingPathComponent("memories", isDirectory: true)
     }
 

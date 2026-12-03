@@ -32,9 +32,23 @@ LISTS = ROOT / "scripts/fetch-models.sh"
 PINS = {
     "parakeet-ctc-110m-coreml": ("FluidInference/parakeet-ctc-110m-coreml",
                                  "accdafd8cf8a2ff1cabe3c11e54416b405d409aa"),
+    # FluidAudio's own pin since 0.15.8 (Repo.diarizer.revision), so the
+    # folder this fetches is the one the library's revision marker names
+    # (DiarizerRevision). 7eab74f3, the pin before, serves the same model
+    # files — the two differ only in README.md and NOTICE.md.
     "speaker-diarization": ("FluidInference/speaker-diarization-coreml",
-                            "7eab74f3463c736418d0eb10296261ae581146c9"),
+                            "df2625ac79a7ac6b65ad868fee6d80f320da4232"),
 }
+
+
+# Files a cache folder may carry that are not pinned. `.fluidaudio-revision` is
+# FluidAudio's local stamp of the commit a folder came from — written on the
+# Mac, never served. `provenance.json` is FluidAudio's own record of the
+# repository's files, fetched by its downloader since 0.15.8: not a model file,
+# not read by any load, and absent from every folder a Memoe build has already
+# put on a Mac. Pinning it would make each of those folders "incomplete", and
+# a slim build would refuse to use them offline over a file nothing reads.
+LOCAL_ONLY = {".DS_Store", ".fluidaudio-revision", "provenance.json"}
 
 
 def on_demand() -> list[str]:
@@ -77,7 +91,7 @@ def render(models: pathlib.Path) -> str:
         d = models / n
         if not d.is_dir():
             sys.exit(f"✗ {d} is not staged — run ./scripts/fetch-models.sh first")
-        files = sorted(p for p in d.rglob("*") if p.is_file() and p.name != ".DS_Store")
+        files = sorted(p for p in d.rglob("*") if p.is_file() and p.name not in LOCAL_ONLY)
         if any(p.is_symlink() for p in d.rglob("*")):
             sys.exit(f"✗ {d} contains symlinks — re-run ./scripts/fetch-models.sh")
         if not files:

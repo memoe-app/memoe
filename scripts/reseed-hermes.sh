@@ -1,5 +1,5 @@
 #!/bin/bash
-# reseed-hermes.sh <bundled-seed> [--home <hermes-home>] [--to <sha>] [--check]
+# reseed-hermes.sh <bundled-seed> [--home <hermes-home>] [--to <sha>] [--check | --needed]
 #
 # Lays the Hermes seed this copy of Memoe carries over the seed already on the
 # Mac, when the two differ in what their venv CONTAINS — the one move
@@ -46,10 +46,69 @@
 #
 # Exit 0 = the seed at <hermes-home> is now the bundled one. Anything else =
 # nothing changed (or it was put back), with the reason on stderr.
+#
+# ── --needed: is this the way across? ───────────────────────────────────────
+#
+# Changes nothing, runs no git and reaches no network. Exit 0 = lay the bundle
+# without asking refresh-hermes-seed.sh first; anything else = do not, and the
+# refresh decides as it always has. install-hermes.sh and HermesUpgrade.decide
+# both ask here, so the two cannot disagree.
+#
+# The refresh fetches both commits from the fork BEFORE it can see that the
+# lock files changed. Offline, or where git cannot run, that was exit 1 ("the
+# fork does not have that commit") and never exit 3, so the seed that had been
+# in the app all along was never laid. The same question has a local answer:
+# do the lock files in the two trees differ?
+#
+#   yes   the Python differs, or there is no tool store (neither tree can be
+#         refreshed into the other), unless the bundle is known to be older
+#   yes   a lock file differs AND the bundle's pin is later than the installed
+#         one in HERMES_PIN_ORDER
+#   no    the lock files match — a refresh moves source only, and its check
+#         for edited files is what protects somebody's changes
+#   no    any of them is missing or unreadable on either side: a comparison
+#         that could not be made is not a reason to replace a working Hermes
+#   no    the order is unknown. A Memoe older than the installed Hermes has
+#         never heard of its commit, so it lands here and not on "lay it"
+#
+# What laying it replaces is exactly what exit 3 already replaced: all of
+# hermes-agent/. The refresh looks for edited files only AFTER its lock-file
+# refusal, so a move that changes a lock file never kept edits made in there.
 set -u
 
+# Every commit HERMES_COMMIT has named since the last 3.11 seed, oldest first.
+# **Append the new pin when HERMES_COMMIT moves; never reorder or remove.** Two
+# shas say nothing about which came first, the fork's history is not on this
+# Mac, and the seed's own dates do not say it (install-stamp.json goes stale on
+# a refresh; __release_date__ is the same from v0.23.1 to v0.23.5). A pin moved
+# BACK on purpose is appended again: the last mention is the one that counts.
+# scripts/test-reseed-hermes.sh fails when the last line is not the pin.
+HERMES_PIN_ORDER="
+0479a430fb2ed503c0a3e761d40d4e536b4de933
+eb8e427cd1263026b5a5d2b50cfa45147a4f1445
+4b10e410aa7c95c0d3451d03a7ebaef1e0d6a917
+fa8a2f898d8532c343c0f3795ea2ecb5e093bbc0
+b62f5983d6b76a4794522bde7c7634830d6029da
+782ecedbc83dc9fd425566ae1dd3a46a153ee5fe
+ee552f29525ba1eef4ff727b00ed1a56f8891d31
+1d8ecafda5a25b86c54be79cfe64f366d9264c9b
+117f524bdd58d4d7c57b55e98e4c1379b25996cc
+c03680cd358d2a6c88c8378f0980b954c6d225e6
+5ee5f7634b339645296ec972f62b479c0943a205
+8b18fb186a26241db9b17be8c954396bb6bd397e
+169f94d2d212ba35fdad3eb19ef90b2f34d0aadb
+eaba0dfe9c72c57d3dcaba5c371445cf269d11d8
+2bf0956fcb56f2f95f21cddd48c2322d7c4c37e6
+e3051f7277f1ca3b699482ab1a4e3c6bea0c8881
+21afc933076a982d724c333506e5b105d1d3b5d6
+74846087a3df2d948a96c90778f99aa662068cf6
+a730cfd4e252dcf8ead313315730833f1a9d86cd
+d05f0eed03342f24cfb89f91c217aab721b4865e
+769e0c1793fa902a691eec2eac07f621a03f4445
+"
+
 usage() {
-  echo "usage: reseed-hermes.sh <bundled-seed> [--home <hermes-home>] [--to <sha>] [--check]" >&2
+  echo "usage: reseed-hermes.sh <bundled-seed> [--home <hermes-home>] [--to <sha>] [--check | --needed]" >&2
   exit 2
 }
 
@@ -57,11 +116,13 @@ BUNDLE=""
 HHOME="${HERMES_HOME:-$HOME/.hermes}"
 TO=""
 CHECK=0
+NEEDED=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --home)  HHOME="${2:-}"; shift 2 || usage ;;
     --to)    TO="${2:-}"; shift 2 || usage ;;
     --check) CHECK=1; shift ;;
+    --needed) CHECK=1; NEEDED=1; shift ;;
     -h|--help) usage ;;
     -*) echo "✗ unknown option $1" >&2; usage ;;
     *)  [ -n "$BUNDLE" ] && usage; BUNDLE="$1"; shift ;;
@@ -112,12 +173,48 @@ case "$OLD" in
   ""|*[!0-9a-f]*) die "$AGENT has no readable .moe-seed-commit, so nothing can say what it is; an unknown tree is not one to overwrite. Nothing was changed." ;;
 esac
 if [ "$OLD" = "$NEW" ] && [ -d "$HHOME/tools" ]; then
+  [ "$NEEDED" = 0 ] || die "$AGENT is already the bundled Hermes (${NEW:0:10})"
   ok "$AGENT is already the bundled Hermes (${NEW:0:10}); nothing to lay"
   exit 0
 fi
 
 LIVE_PY="$(ls -d "$AGENT"/.venv/lib/python3.* 2>/dev/null | head -1)"
 NEW_PY="$(ls -d "$BUNDLE"/hermes-agent/.venv/lib/python3.* 2>/dev/null | head -1)"
+if [ "$NEEDED" = 1 ]; then
+  # pin_place <sha>: its last line in HERMES_PIN_ORDER, or nothing.
+  pin_place() { printf '%s\n' "$HERMES_PIN_ORDER" | grep -nxF -- "$1" | tail -1 | cut -d: -f1; }
+  old_at="$(pin_place "$OLD")"; new_at="$(pin_place "$NEW")"
+  if [ -n "$old_at" ] && [ -n "$new_at" ] && [ "$new_at" -lt "$old_at" ]; then
+    die "the bundled ${NEW:0:10} is older than the installed ${OLD:0:10}; not laying it"
+  fi
+  live_name="$(basename "${LIVE_PY:-unknown}")"; new_name="$(basename "${NEW_PY:-unknown}")"
+  if [ "$live_name" != "$new_name" ] || [ ! -d "$HHOME/tools" ]; then
+    ok "the installed seed is $live_name$([ -d "$HHOME/tools" ] || printf ' with no tool store'), this Memoe carries $new_name"
+    exit 0
+  fi
+  # The list is refresh-hermes-seed.sh's own. An older copy of that script
+  # does not know --lock-files, says so on stderr and prints nothing here.
+  REFRESH="$(cd "$(dirname "$0")" && pwd)/refresh-hermes-seed.sh"
+  locks="$("$REFRESH" --lock-files 2>/dev/null)" && [ -n "$locks" ] \
+    || die "cannot read the list of lock files from $REFRESH; not deciding without it"
+  changed=""
+  for f in $locks; do
+    for tree in "$AGENT" "$BUNDLE/hermes-agent"; do
+      [ -f "$tree/$f" ] && [ -r "$tree/$f" ] || die "$tree/$f is missing or unreadable, so the two cannot be compared"
+    done
+    cmp -s "$AGENT/$f" "$BUNDLE/hermes-agent/$f"
+    case $? in
+      0) ;;
+      1) changed="$changed $f" ;;
+      *) die "$f could not be compared" ;;
+    esac
+  done
+  [ -n "$changed" ] || die "the lock files match, so a refresh can move this seed"
+  [ -n "$old_at" ] && [ -n "$new_at" ] \
+    || die "cannot tell whether the bundled ${NEW:0:10} is newer than the installed ${OLD:0:10}; not laying it without asking the fork"
+  ok "${OLD:0:10} → ${NEW:0:10} changes$changed, and this Memoe carries the Hermes built for it"
+  exit 0
+fi
 say "laying the bundled Hermes ${NEW:0:10} ($(basename "${NEW_PY:-?}")) over ${OLD:0:10} ($(basename "${LIVE_PY:-?}")) at $HHOME"
 if [ "$CHECK" = 1 ]; then
   ok "--check: would replace hermes-agent/ and tools/; nothing was changed"

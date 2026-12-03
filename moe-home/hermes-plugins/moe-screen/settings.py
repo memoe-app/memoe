@@ -297,6 +297,19 @@ def _row(rows: list, sid: str) -> dict | None:
     return next((r for r in rows if r.get("id") == sid), None)
 
 
+#: Ids that were replaced (``SettingsCatalogue.replaced`` in the app).
+REPLACED = {"notchHoverOpens": "notchHover"}
+
+
+def _unknown(sid: str, rows: list) -> str:
+    now = _row(rows, REPLACED.get(sid, ""))
+    if now is not None:
+        return _no("Nothing was changed: %r was replaced by %r, id %r, which has different choices. "
+                   "Use that id and one of its choices." % (sid, now.get("title"), now["id"]),
+                   "replaced", **{k: now[k] for k in ("choices", "value") if k in now})
+    return _no("No setting has the id %r. Use moe_settings_find and pass a hit's `id`." % sid, "unknown")
+
+
 def handle_find(params=None, **kwargs) -> str:
     try:
         query = str(_args(params, kwargs).get("query") or "").strip()
@@ -328,8 +341,7 @@ def handle_change(params=None, **kwargs) -> str:
         rows = load()
         row = _row(rows, sid)
         if row is None:
-            return _no("No setting has the id %r. Use moe_settings_find and pass a hit's `id`." % sid,
-                       "unknown")
+            return _unknown(sid, rows)
         if row.get("who") != "moe":
             return _no("%r is the person's to change, not yours: offer to open it with "
                        "moe_settings_show and let them flip it." % row.get("title"), "theirs",
@@ -354,10 +366,10 @@ def handle_change(params=None, **kwargs) -> str:
 def handle_show(params=None, **kwargs) -> str:
     try:
         sid = str(_args(params, kwargs).get("id") or "").strip()
-        row = _row(load(), sid)
+        rows = load()
+        row = _row(rows, sid)
         if row is None:
-            return _no("No setting has the id %r. Use moe_settings_find and pass a hit's `id`." % sid,
-                       "unknown")
+            return _unknown(sid, rows)
         why = _at_the_mac()
         if why:
             return _no("Not opened: this is %s, and Settings only opens on the Mac's screen while the "

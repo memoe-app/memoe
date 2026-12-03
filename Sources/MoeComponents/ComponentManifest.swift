@@ -6,7 +6,7 @@ extension ComponentCatalog {
     /// Hugging Face repository and pinned commit, by cache folder.
     static let pins: [String: (repository: String, revision: String)] = [
         "parakeet-ctc-110m-coreml": ("FluidInference/parakeet-ctc-110m-coreml", "accdafd8cf8a2ff1cabe3c11e54416b405d409aa"),
-        "speaker-diarization": ("FluidInference/speaker-diarization-coreml", "7eab74f3463c736418d0eb10296261ae581146c9"),
+        "speaker-diarization": ("FluidInference/speaker-diarization-coreml", "df2625ac79a7ac6b65ad868fee6d80f320da4232"),
     ]
 
     /// Every file of every on-demand component: path, bytes, sha256.

@@ -341,6 +341,8 @@ struct MeetingDetectorTests {
         d.holdSeconds = hold
         d.browserHoldSeconds = browser
         d.browserHoldWithEventSeconds = browserEvent
+        // These tests are about the waits; the camera's is its own test.
+        d.browserHoldWithCameraSeconds = browserEvent
         d.endAfterSeconds = end
         return d
     }
@@ -486,6 +488,45 @@ struct MeetingDetectorTests {
         #expect(d.observe([zoom(true)], at: 56)?.kind == .started)
     }
 
+    /// The Meet lobby: the camera is on, and the offer is there at once.
+    @Test func aBrowserWithTheCameraOnIsOfferedOnFirstSight() {
+        var d = MeetingDetector()
+        #expect(d.observe([chromeHelper(true, out: false)], cameraOn: true, at: 0)?.kind == .started)
+        // Shipped waits, in order: camera none, corroborated short, alone long.
+        #expect(d.browserHoldWithCameraSeconds == 0)
+        #expect(d.browserHoldWithEventSeconds <= 1.5 && d.holdSeconds <= 1)
+        #expect(d.browserHoldSeconds >= 10)
+    }
+
+    /// The microphone first and the camera a moment later, as a lobby
+    /// opens them: offered on the look that sees the camera.
+    @Test func theCameraArrivingAfterTheMicrophoneEndsTheWait() {
+        var d = MeetingDetector()
+        #expect(d.observe([chromeHelper(true, out: false)], at: 0) == nil)
+        #expect(d.observe([chromeHelper(true, out: false)], cameraOn: true, at: 0.4)?.kind == .started)
+    }
+
+    /// A browser with the microphone and nothing else still waits it out:
+    /// that is a dictation site until something says otherwise.
+    @Test func aBrowserWithOnlyTheMicrophoneStillWaits() {
+        var d = MeetingDetector()
+        #expect(d.observe([chromeHelper(true, out: false)], at: 0) == nil)
+        #expect(d.observe([chromeHelper(true, out: false)], at: 6) == nil)
+        #expect(d.observe([chromeHelper(true, out: false)], at: 12.5)?.kind == .started)
+    }
+
+    /// "Not this one", and then the meeting started from the menu after
+    /// all: that call is being recorded, so its end must be heard.
+    @Test func decliningAndThenRecordingAnywayStillHearsTheCallEnd() {
+        var d = detector()
+        _ = d.observe([zoom(true)], at: 0)
+        #expect(d.observe([zoom(true)], at: 6)?.kind == .started)
+        d.dismiss()          // "Not this one"
+        d.acknowledge()      // …and then Start meeting, by hand
+        _ = d.observe([], at: 10)
+        #expect(d.observe([], at: 40)?.kind == .ended)
+    }
+
     @Test func matchingIsExactOrByHelperPrefix() {
         #expect(CallApps.match(bundleID: "us.zoom.xos")?.name == "Zoom")
         #expect(CallApps.match(bundleID: "com.apple.WebKit.GPU")?.name == "Safari")
@@ -495,9 +536,11 @@ struct MeetingDetectorTests {
 
     @Test func theOfferSpeaksTheAppsOwnWord() {
         let slack = CallApps.match(bundleID: "com.tinyspeck.slackmacgap")!
-        #expect(MeetingOfferText.title(slack) == "Slack huddle detected")
-        #expect(MeetingOfferText.body(slack, mode: .ask, countdown: nil).hasPrefix("Record it?"))
-        #expect(MeetingOfferText.body(slack, mode: .auto, countdown: 5).contains("5 s"))
+        #expect(MeetingOfferText.title(slack) == "Slack huddle")
+        #expect(MeetingOfferText.body(slack, mode: .ask, countdown: nil) == "Record it and take the notes?")
+        #expect(MeetingOfferText.body(slack, mode: .auto, countdown: 5) == "Recording starts in 5 s.")
+        // It says what the buttons do and nothing they do not.
+        #expect(!MeetingOfferText.body(slack, mode: .auto, countdown: 5).contains("Click"))
         #expect(MeetingOfferText.never(slack) == "Never for Slack")
         #expect(MeetingOfferText.ended(slack).contains("Slack huddle"))
     }

@@ -41,7 +41,9 @@ struct FloatingChatWindowTests {
     /// explicit open — each brings the window instead. A hover too: it once
     /// showed nothing, and a put-away window made the notch look dead.
     @Test func whileOutTheNotchNeverOpensItsCard() throws {
-        let (island, w, _, _) = try make()
+        let (island, w, c, _) = try make()
+        c.setNotchHover(.open)
+        defer { c.setNotchHover(.arrow) }
         island.openByHand()
         #expect(island.presentation == .expanded)
 
@@ -72,8 +74,8 @@ struct FloatingChatWindowTests {
     /// popped-out window — and a click still does.
     @Test func withHoverOffAHoverDoesNothing() throws {
         let (island, w, c, _) = try make()
-        c.setNotchHoverOpens(false)
-        defer { c.setNotchHoverOpens(true) }
+        c.setNotchHover(.nothing)
+        defer { c.setNotchHover(.arrow) }
         island.show(expanded: false)
         island.setHovering(true)
         #expect(island.presentation != .peek)
@@ -88,10 +90,28 @@ struct FloatingChatWindowTests {
         #expect(w.placement == .floating(shown: true))
     }
 
+    /// Set to the arrow, a hover leaves a put-away window where it is; a
+    /// click on the notch or the arrow, which are one click, brings it.
+    @Test func withTheArrowOnlyAClickBringsTheWindow() async throws {
+        let (island, w, _, _) = try make()
+        island.detach()
+        w.handle(.close)
+        island.setHovering(true)
+        for _ in 0..<200 where !island.arrowOut { try await Task.sleep(nanoseconds: 50_000_000) }
+        #expect(island.arrowOut)
+        #expect(w.placement == .floating(shown: false))
+        let hosting = try #require(island.panel?.contentView as? IslandHostingView)
+        hosting.onClick?(0)
+        #expect(w.placement == .floating(shown: true))
+        #expect(island.presentation == .collapsed)
+    }
+
     /// Docking puts the card back where it was, open, so the conversation
     /// does not vanish on the way.
     @Test func dockingOpensTheCardInTheNotch() throws {
-        let (island, w, _, _) = try make()
+        let (island, w, c, _) = try make()
+        c.setNotchHover(.open)
+        defer { c.setNotchHover(.arrow) }
         island.detach()
         w.handle(.dock)
         #expect(w.placement == .notch)

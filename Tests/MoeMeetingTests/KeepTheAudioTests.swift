@@ -85,6 +85,42 @@ struct KeepTheAudioTests {
         #expect(out.message == "Notes written.")
     }
 
+    private func write(_ dir: URL) async -> MeetingSummary.Outcome {
+        await MeetingSummary.write(folder: dir, segments: lines(40), startedAt: Date(), duration: 600,
+                                   drift: DriftReport(systemSeconds: 600, micSeconds: 600, wallSeconds: 600),
+                                   brain: Notes(), summarise: true, deleteRecordings: true)
+    }
+
+    /// A folder already sits where `summary.md` goes, so it cannot be saved.
+    @Test func notesThatCouldNotBeSavedKeepTheAudio() async throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let inTheWay = dir.appendingPathComponent("summary.md/x")
+        try FileManager.default.createDirectory(at: inTheWay, withIntermediateDirectories: true)
+        let out = await write(dir)
+        #expect(out.record.summaryFile == nil)
+        #expect(!out.record.recordingsDeleted)
+        for name in MeetingAudioJanitor.wavs {
+            #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path))
+        }
+    }
+
+    /// The audio is locked (`chflags uchg`), so it cannot be deleted.
+    @Test func audioThatCouldNotBeDeletedIsNotCalledDeleted() async throws {
+        let dir = try folder()
+        let mic = dir.appendingPathComponent("mic.wav")
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: mic.path)
+        defer {
+            try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: mic.path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let out = await write(dir)
+        #expect(out.record.summaryFile == "summary.md")
+        #expect(!out.record.recordingsDeleted)
+        #expect(out.message.contains("could not be deleted"))
+        #expect(FileManager.default.fileExists(atPath: mic.path))
+    }
+
     /// One line from 95 seconds: the notes were written, so the old code
     /// deleted the only evidence of why there was one line.
     @Test func aSuspiciouslyEmptyMeetingKeepsItsAudioAndSaysWhy() async throws {

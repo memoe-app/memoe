@@ -1,6 +1,7 @@
 import FluidAudio
 import Foundation
 import MoeComponents
+import MoeDictation
 
 /// Acoustic vocabulary boosting: your names and jargon, recovered from the
 /// audio rather than patched into the string afterwards.
@@ -182,6 +183,23 @@ actor VocabularyBoost {
             guard r.shouldReplace, let to = r.replacementWord, !to.isEmpty else { return nil }
             return (from: r.originalWord, to: to)
         }
+    }
+
+    /// Whether a correction may stand in a meeting: never one that puts a
+    /// name over everyday words. "able" → Adele, "else" → Pulse, "pull" →
+    /// Pulse: an invite's short names sound like words people say all hour,
+    /// and on 2026-12-03 an hour's call wrote Pulse 39 times and Adele 18
+    /// where Wispr Flow heard 10 and 9 — every "able" in it became Adele.
+    /// A name the recogniser mangled into a non-word ("Adal" → Adele) is
+    /// what the boost is for, and still goes through. Precision over recall,
+    /// as `rescorerConfig` measured for dictation: a missed name reads as a
+    /// typo, a name forced over "able" reads as a different meeting.
+    static func keepInMeeting(from: String, to: String, common: CommonWords = .system) -> Bool {
+        let heard = from.replacingOccurrences(of: "’", with: "'")
+            .split(whereSeparator: { !$0.isLetter && $0 != "'" }).map(String.init).filter { !$0.isEmpty }
+        guard !heard.isEmpty else { return false }
+        // A contraction ("I'm", "don't") is everyday speech by construction.
+        return !heard.allSatisfy { $0.contains("'") || common.contains($0) }
     }
 
     /// Terms worth giving the spotter: long enough to be distinctive, capped,

@@ -16,6 +16,9 @@ struct PermissionsPane: View {
     var conductor: Conductor? = nil
     @State private var open: String?
     @State private var states: [String: PermissionStatus.State] = [:]
+    /// Nil until CuaDriver has answered.
+    @State private var helper: DriverPermissions.Reading? = nil
+    @State private var askingForHelper = false
     @State private var browseAs: BrowseAs? = nil
     @State private var browseBusy = false
     @State private var browseVerdict: (tone: PaneBanner.Tone, text: String)? = nil
@@ -47,6 +50,9 @@ struct PermissionsPane: View {
                                 expanded: open == PermissionGuide.location.id,
                                 toggle: { open = open == PermissionGuide.location.id ? nil : PermissionGuide.location.id })
                     }
+
+                    HelperPermissions(reading: helper, asking: askingForHelper, open: $open,
+                                      ask: askForHelper)
 
                     screenGroup
 
@@ -179,6 +185,74 @@ struct PermissionsPane: View {
         next[PermissionGuide.location.id] = LocationPermission.state()
         states = next
         browseAs = BrowseAs.read(home: Paths.home)
+        Task {
+            helper = await Task.detached(priority: .userInitiated) { DriverPermissions.read() }.value
+        }
+    }
+
+    private func askForHelper() {
+        guard !askingForHelper else { return }
+        askingForHelper = true
+        Task {
+            helper = await Task.detached(priority: .userInitiated) {
+                DriverPermissions.ask()
+                return DriverPermissions.read()
+            }.value
+            askingForHelper = false
+        }
+    }
+}
+
+/// Settings › Permissions › "Moe's screen helper": CuaDriver's two grants.
+/// They are not Memoe's, so they are not in the list above, where turning
+/// Memoe's own Accessibility on would look like it had done this.
+struct HelperPermissions: View {
+    let reading: DriverPermissions.Reading?
+    let asking: Bool
+    @Binding var open: String?
+    let ask: () -> Void
+
+    static let title = "Moe's screen helper"
+    static let why = "A helper app called CuaDriver clicks and types for Moe. macOS asks about it under its own name, so these are separate from Memoe's."
+    static let notInstalled = "CuaDriver isn't on this Mac yet. Memoe downloads it in the background after it opens. If this stays, quit Memoe and open it again."
+    static let askTitle = "Allow CuaDriver"
+    static let askDetail = "macOS asks you about it, then you switch it on."
+
+    /// Whether the one-tap ask has anything to do.
+    static func needsAsk(_ reading: DriverPermissions.Reading?) -> Bool {
+        guard case .states(let states)? = reading else { return false }
+        return states.values.contains(.denied)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Calm.header(Self.title)
+            Text(Self.why)
+                .font(Theme.Typo.prose(12.5)).foregroundStyle(Theme.ink3)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 4)
+            if case .notInstalled? = reading {
+                SettingRow(title: "Not installed yet", detail: Self.notInstalled, last: true) {
+                    PaneButton(title: "Quit and reopen \(BuildInfo.hostAppName)") { Relaunch.now() }
+                }
+            } else {
+                if Self.needsAsk(reading) {
+                    SettingRow(title: Self.askTitle, detail: Self.askDetail) {
+                        PaneButton(title: asking ? "Asking…" : "Allow…", prominent: true, action: ask)
+                            .disabled(asking)
+                    }
+                }
+                ForEach(PermissionGuide.driver) { guide in
+                    PermRow(guide: guide, state: state(guide), expanded: open == guide.id,
+                            toggle: { open = open == guide.id ? nil : guide.id })
+                }
+            }
+        }
+    }
+
+    private func state(_ guide: PermissionGuide) -> PermissionStatus.State {
+        guard case .states(let states)? = reading else { return .unknown }
+        return states[guide.id] ?? .unknown
     }
 }
 
@@ -205,6 +279,7 @@ struct PermRow: View {
         "screen-recording": "To see your screen when you ask, and record calls.",
         "files-and-folders": "To open the files you point it at.",
         "driver-accessibility": "So Moe's helper can click and type for you.",
+        "driver-screen-recording": "So Moe's helper can see the window it works in.",
     ]
 
     static func short(_ what: String, id: String = "") -> String {

@@ -68,6 +68,7 @@ enum PanelSnapshot {
         // So `HermesKey.resolve` never reads the user's ~/.hermes/.env.
         config.hermesKey = "panel-snapshot"
         config.dictationContactsNames = false
+        config.contactsNamesForSpeech = false
         config.wakeWordEnabled = false
         let conductor = Conductor(config: config)
         // Only ever asked for `snapshotContentSize`; it builds no panel,
@@ -132,6 +133,8 @@ enum PanelSnapshot {
         /// (`NotchGeometry.SystemIndicator`), drawn over the island because
         /// that is where the system draws it.
         var system: SystemPose = .auto
+        /// The pointer is on the folded island (`NotchHover.arrow`).
+        var arrow = false
         /// The chat out of the notch, in its window at this size
         /// (`FloatingChatWindow`). Nil is the notch.
         var window: CGSize?
@@ -172,6 +175,7 @@ enum PanelSnapshot {
                        notchSize: shot.notch,
                        capsule: shot.capsule,
                        micOpenSomewhere: system != .none,
+                       showsArrow: shot.arrow,
                        contentSize: content,
                        draft: draft(for: shot),
                        takesFocus: false,
@@ -258,6 +262,40 @@ enum PanelSnapshot {
             Shot(name: "07-notice",
                  note: "a notice bar: your name came up",
                  state: recording(timeline: sampleTimeline, mention: "Dan asked whether you had the numbers")),
+
+            Shot(name: "07b-call-offer",
+                 note: "a call was noticed: the question, and its three answers",
+                 state: {
+                     var s = Conductor.SnapshotState()
+                     s.meetingOffer = .init(app: CallApps.match(bundleID: "us.zoom.xos")!, countdown: nil)
+                     return s
+                 }()),
+
+            Shot(name: "07c-call-offer-countdown",
+                 note: "the same with \"Start recording\" chosen: counting down",
+                 state: {
+                     var s = Conductor.SnapshotState()
+                     s.meetingOffer = .init(app: CallApps.match(bundleID: "com.tinyspeck.slackmacgap")!, countdown: 4)
+                     return s
+                 }()),
+
+            Shot(name: "07d-recording-from-the-offer",
+                 note: "Record pressed on the island: recording, and the line to tell the others",
+                 state: {
+                     var s = recording(timeline: sampleTimeline)
+                     s.meetingTellOthers = true
+                     return s
+                 }()),
+
+            Shot(name: "07e-words-as-they-are-said",
+                 note: "a sentence still being said, dimmer, under the settled lines; Stop in view",
+                 state: {
+                     var s = recording(timeline: sampleTimeline)
+                     s.meetingPreview = [Segment(start: 771, end: 773, speaker: .them(2),
+                                                 text: "I can take that, give me until")]
+                     return s
+                 }()),
+
 
             Shot(name: "08-paused",
                  note: "off the record, beside the three controls that used to truncate",
@@ -697,6 +735,8 @@ enum PanelSnapshot {
              recording(actions: 2)),
             ("meeting-done", "notes written",
              pose { $0.meeting = .done(url: URL(fileURLWithPath: "/tmp/notes")) }),
+            ("jobs", "at rest with a helper still running: \"1 job running · 4m\" in the right ear",
+             ChatPoses.handedOff()),
         ]
         let notched = states.enumerated().map { i, st in
             Shot(name: String(format: "i%02d-%@", i + 1, st.0), note: st.1,
@@ -885,6 +925,8 @@ enum PanelSnapshot {
             ("meeting-actions", "Recording left of the camera, the action items right", recording(actions: 2)),
             ("between-turns", "a conversation open between turns, nobody speaking: rest, nothing out",
              pose { $0.mode = .listening; $0.inConversation = true; $0.betweenTurns = true }),
+            ("jobs", "a helper still running: \"1 job running · 4m\" right of the camera",
+             ChatPoses.handedOff()),
         ]
         let open: [(String, String, NotchIsland.Presentation, Conductor.SnapshotState)] = [
             ("open", "opened: a floating card from the capsule's top edge, the camera in its top band",
@@ -980,6 +1022,32 @@ enum PanelSnapshot {
                           presentation: .peek, state: thinking))
         shots.append(Shot(name: "c85-no-notch-thinking-nothing-said", note: "and with no cutout: unchanged",
                           presentation: .peek, notch: .zero, state: thinking))
+        // The arrow, on all three shapes.
+        let waiting = pose { $0.notices = InboxSamples.items() }
+        let long = pose { $0.mode = .thinking; $0.acting = true; $0.working = true
+                          $0.drivingApp = "A Very Long Application Name, Professional Edition 2026" }
+        let arrows: [(String, Conductor.SnapshotState)] = [
+            ("rest", pose { _ in }), ("waiting", waiting), ("thinking", thinking),
+            ("driving", pose { $0.mode = .thinking; $0.acting = true; $0.working = true; $0.drivingApp = "Safari" }),
+            ("driving-long", long), ("notice", folded[5].2), ("recording", recording(timeline: [], turns: [])),
+        ]
+        let shapes: [(String, CGSize, NotchGeometry.CapsuleCutout?, SystemPose)] = [
+            ("notch", PanelSnapshot.notch, nil, .none), ("no-notch", .zero, nil, .none),
+            ("capsule", capsuleBox, capsule, .none), ("capsule-mic-pill", capsuleBox, capsule, .pill),
+        ]
+        for (shape, notch, cap, system) in shapes {
+            for (name, state) in arrows {
+                shots.append(Shot(name: "a0-arrow-\(shape)-\(name)", note: "pointing at it, \(name), \(shape)",
+                                  presentation: .collapsed, notch: notch, capsule: cap, system: system,
+                                  arrow: true, state: state))
+                // Stop must not move when the arrow comes out.
+                if name.hasPrefix("driving") {
+                    shots.append(Shot(name: "a0-arrow-\(shape)-\(name)-before", note: "\(name), \(shape), not pointed at",
+                                      presentation: .collapsed, notch: notch, capsule: cap, system: system,
+                                      state: state))
+                }
+            }
+        }
         // A scaled resolution on a capsule Mac nobody has measured: the box
         // is ESTIMATED (the measured box at 1512 pt, scaled to 1800 pt wide,
         // "More Space") and the capsule inside it is the fallback's.
@@ -1182,7 +1250,7 @@ enum PanelSnapshot {
     private static func notesReady(short: Bool = false,
                                    long: Bool = false) -> Conductor.SnapshotState {
         var s = Conductor.SnapshotState()
-        let notes = MeetingNotes(
+        var notes = MeetingNotes(
             title: short ? "Pricing review" : "Pricing review — what we are changing before the launch",
             summary: short
                 ? "The per-seat price holds and the volume break moves to 25 seats."
@@ -1210,6 +1278,12 @@ enum PanelSnapshot {
                     MeetingNotes.ActionItem(who: "You", what: "send the revised pricing sheet", when: "Friday"),
                     MeetingNotes.ActionItem(who: "Dan", what: "check the volume break against last quarter's invoices", when: "Wednesday"),
                   ])
+        // Invented, like the rest of this meeting: what the page shows
+        // under a step that was matched to its line.
+        if !notes.actionItems.isEmpty {
+            notes.actionItems[0].said = 754
+            notes.actionItems[0].quote = "I'll redo the pricing sheet with the new break and send it round by Friday."
+        }
         var record = MeetingRecord(startedAt: Date(timeIntervalSinceNow: -3600),
                                    durationSeconds: 1122,
                                    folder: "2026-08-31-pricing-review",

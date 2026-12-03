@@ -32,18 +32,24 @@ building Memoe, and they are kept in step with the app.
 ### Where things are
 
 - **The notch.** Moe lives under the notch at the top of your screen. Hold
-  the talk key and it listens; hover and it opens; when something arrives its
+  the talk key and it listens; point at it and a small **⌄** slides out on its
+  right; click the **⌄** or anywhere on the notch and the panel opens, and
+  stays open until you press **⌃** or **Esc**, or click somewhere else.
+  **When you point at the notch**, in Settings › Voice › More, can open the
+  panel as soon as you point, or do nothing. When something arrives its
   line slides out beside the notch, and what it has waits in its
   [inbox](#your-inbox). A Mac without a notch gets a small black tab in the
   middle of the menu bar instead.
   On a MacBook whose camera sits in a small floating capsule rather than a
   notch, Moe is that capsule: at rest it looks exactly like the camera and
-  nothing more — even while something waits in your inbox (hover to see it),
+  nothing more — even while something waits in your inbox (point at it and a white dot
+  shows beside the **⌄**),
   and while a conversation is open but nobody is speaking. The capsule
   widens sideways while you are speaking to Moe, while it thinks, works or
   speaks back, and when something has just arrived, and it opens into a rounded card that hangs from the capsule
   instead of from the top of the screen. You do not have to hit the capsule
-  itself: pointing anywhere near it at the top edge of the screen opens Moe.
+  itself: pointing or clicking anywhere near it at the top edge of the screen
+  counts.
   While a microphone is in use, macOS shows its own orange dot beside the
   camera, and sometimes a wider outlined pill with a microphone in it. That
   is the system's, not Moe's, and nothing can be drawn over it, so Moe puts
@@ -111,11 +117,13 @@ same app. Each version is also on the open-source repository's
 [Releases](https://github.com/memoe-app/memoe/releases) page.
 
 The one exception is the browser Moe uses for web pages (about 330 MB),
-which Memoe downloads in the background the first time it opens, just as it
-always has. Until it arrives, asking Moe to use a web page gets the answer
+which Memoe downloads in the background the first time it opens, as soon as
+the part that thinks is in place. Until it arrives, asking Moe to use a web page gets the answer
 *Memoe is still downloading its browser (about 330 MB). Try again in a
-minute*; everything else works meanwhile. If you are offline, it tries again
-the next time Memoe opens.
+minute*; everything else works meanwhile. If the download fails or takes
+too long, a card in the chat and under the notch says so, with an
+**Install** button that tries again straight away; Memoe also tries once
+more on its own a few minutes later, and again the next time it opens.
 
 Open the disk image and drag Memoe onto Applications. Memoe is signed and
 notarized by Apple, so the first time you open a copy you downloaded, macOS
@@ -189,8 +197,13 @@ again at any time, choose **Show Welcome Again** in the Moe menu.
    at *Say hello* with a tick, *I'm thinking with … now*. If it does not
    answer, the welcome says why and checks again when you fix it. Signing in happens in your browser, never in a Terminal: Moe
    opens the page, and for ChatGPT it shows you the code the page asks for,
-   already copied. Whichever plan you sign in with, the screen shows a tick,
-   *Signed in with…*, and moves on to the next step. If Moe cannot download
+   already copied. Once you have signed in, the screen says **Getting Moe
+   ready…** for the few seconds it takes to switch Moe over to that plan and
+   start it up on it, and only then moves on to *Say hello*, so your first
+   question goes to the plan you just chose. If Moe does not come up on it
+   within a minute and a half, the card says so, with **Try again** and
+   **Pick another way**. Whichever plan you sign in with, the screen shows a
+   tick, *Signed in with…*. If Moe cannot download
    what a sign-in needs, it says so and offers **Try again**. On a fresh
    copy of Memoe this screen says *getting ready* for the few seconds it
    takes to lay down the part that thinks.
@@ -280,8 +293,8 @@ lit green.
 
 - **Hold right ⌥** and talk. Let go when you are done. This one always works
   and never mishears its name, because it does not listen for one. It needs
-  Accessibility; until that is on, Moe says so wherever you look, on the
-  island when you hover, at the top of the open panel and above the chat box,
+  Accessibility; until that is on, Moe says so wherever you look, at the top
+  of the open panel and above the chat box,
   each with a **Fix** button, and the warning goes the moment it is on.
   **Settings › Voice › Hold a key to talk** changes the key to **right
   ⌘**, **right ⌃** or **fn / 🌐**, and the new key works straight away.
@@ -349,8 +362,8 @@ an answer for someone who cannot press one.
 ### If the shortcut does nothing
 
 - **The hold-key method stays silent:** it needs Accessibility first. Until
-  you turn that on, Moe says so wherever you'd look for it — hovering the
-  island, at the top of the open panel, above the chat box — each with a
+  you turn that on, Moe says so wherever you'd look for it — at the
+  top of the open panel and above the chat box — each with a
   **Fix** button, and the warning clears the moment it's on.
 - **Another app already answers to the key you picked:** right ⌥, right ⌘
   and right ⌃ are free on most Macs, but if something else gets there
@@ -520,15 +533,25 @@ on the left, and while you talk your words appear in the newest bubble as
 you say them. The **captions** icon
 behind the **⋯** turns on the live transcript: while it is on, the island
 opens by itself when you start talking, and again when Moe starts to answer,
-so you can read along without hovering, even with *Open by itself* set to
+so you can read along without opening it, even with *Open by itself* set to
 Never. It fills in white while it is on, and it lasts for that conversation:
 when the conversation ends it switches itself off.
 
-**A long answer.** Hovering shows the panel at its usual size; click the
-notch and the panel opens taller, with the extra room given to the
-conversation. A long answer stays at its first line while Moe is still
+**A long answer.** Click the notch and the panel opens tall enough to give
+a long answer more room. With **When you point at the notch** set to **Open
+the panel**, pointing shows it at its usual size, and a click makes it
+taller. A long answer stays at its first line while Moe is still
 writing it, so you can read down from the top instead of being pulled to
 the newest word, and the scroll bar shows when there is more.
+
+**Right after Moe starts.** On a Mac without premium hearing, the more
+accurate of Moe's two on-device listeners takes a few seconds to get ready
+each time Moe starts, and longer the first time after an update. Moe starts
+it in the background as soon as it opens, so it is usually ready long before
+you first talk. If you talk before it is, the panel shows *Getting the
+accurate model ready…* under your words and Moe goes by the quicker
+listener's words for that turn; the line goes away by itself once the
+accurate one is ready. It is never spoken.
 
 ### Muting yourself
 
@@ -747,6 +770,28 @@ Moe answers in the language you set it to, and stays there. A stray foreign
 phrase in a turn, which speech recognition sometimes produces, is treated as
 the mishearing it usually is rather than a reason to switch.
 
+### Names Moe hears right
+
+The people, places and companies Moe remembers about you are names it
+listens for, so "Siobhan" comes out as Siobhan rather than something that
+sounds like it. Nothing to set up: as Moe learns who and what you talk about,
+it hears those names better, on every plan, and the list stays on this Mac.
+Words you add yourself, and spellings Moe has learned from you, always come
+first.
+
+**Hear the names in my Contacts**, under **More › Starting** in Settings ›
+Voice, adds the names in your Contacts as well. It starts on when Memoe can
+already read your Contacts, and off when it cannot; turning it on is the
+moment macOS asks, once. If Contacts access is off for Memoe, the row says
+so and where to turn it on.
+
+Moe's own listener on this Mac is a newer, more accurate one, and noticeably
+better when someone else is talking nearby. If your Mac had the earlier
+listener, Moe keeps using it until the new one has downloaded in the
+background, and uses the new one from the next start. With premium hearing
+on a paid plan, the same names go to the speech service with your words, to
+help it hear them.
+
 ### Addresses and numbers
 
 Numbers arrive written: say "twenty five thousand four hundred dollars" and
@@ -780,6 +825,12 @@ is used the moment it lands. Stop a download and what has arrived stays; the
 next Download carries on from there. **Premium**
 is Moe's cloud-rendered voice, streamed back as it speaks. It is part of the Away
 plans; picking it on the free plan opens Settings › Upgrade.
+
+**Speaking speed**, under the voice, sets how fast Moe speaks: 1×, 1.2×,
+1.5×, 1.7× or 2×. Faster keeps the same voice; it does not get higher. The
+small **1×** button beside **▶** on the notch and in the popped-out chat
+steps through the same speeds, and a change reaches an answer Moe is already
+speaking straight away. You can also just ask Moe to talk faster or slower.
 
 Each set starts on a voice chosen by ear, and you can change it whenever you
 like: Kokoro begins on **Heart**, PocketTTS on **Peter**, and Premium on
@@ -862,6 +913,18 @@ microphone and speakers together, fix it. It also says when a call app has
 taken echo cancellation away; that is expected, and it comes back when the
 call ends.
 
+Echo cancellation runs while you are talking to Moe or it is answering
+you. On a Mac's built-in microphone it changes the sound for every app at
+once, and while it runs macOS plays other apps' sound a little quieter. So
+between conversations Moe keeps it ready only for about twenty seconds after
+a reply, for a quick follow-up, and only while no other app is using the
+microphone; then it lets go and your music or video is back to full volume. The moment another app starts using it (a call, a
+recorder, a voice typing app), Moe lets go, and that app hears the microphone exactly
+as it would without Moe. The first time you talk to Moe after that can take
+a moment longer to start. When nothing is listening, Moe closes the
+microphone about a second after your turn is over, once it has finished
+speaking.
+
 ### Settings › Voice
 
 One page for how you talk to Moe and how it answers, in three short
@@ -882,10 +945,10 @@ and only while it is on.
 
 **More**, at the foot of the page, opens everything else in four groups:
 *Starting* (Shortcut to ask, Keep listening after a held-key turn too,
-Language), *While Moe works* (Say "on it", Tell me what it's doing, Ding when
+Language, Hear the names in my Contacts), *While Moe works* (Say "on it", Tell me what it's doing, Ding when
 a written answer is ready), *Answers* (which questions are answered out
 loud, written answers, the island panel and how long it stays, Typed
-questions open the Chat window, Hovering the notch opens it) and *Your voice and Premium* (Teach Moe your
+questions open the Chat window, When you point at the notch) and *Your voice and Premium* (Teach Moe your
 voice, Premium hearing and voice). Each is described in its own section on
 this page. The switches about your screen are in Settings › Permissions,
 under *Moe and your screen*.
@@ -1025,7 +1088,11 @@ should Moe use?*, listing every choice in three groups:
 
 - **A plan you already pay for** — **Claude** and **ChatGPT**, both marked
   **Recommended**, equally. Each signs you in through a page in your
-  browser; for ChatGPT, Moe shows you the code the page asks for.
+  browser; for ChatGPT, Moe shows you the code the page asks for. Claude
+  signs in through Claude Code, Anthropic's own app: if it is not on your
+  Mac yet, the sheet says *Getting ready to sign in* and downloads it first
+  (about 200 MB, a minute or two), then opens the page. There is nothing to
+  install yourself.
 - **A key you have — you pay by the word** — **Anthropic**, **OpenAI**,
   **OpenRouter**, **Google Gemini**, **DeepSeek**, **xAI (Grok)**, and
   **Anywhere else** with your own key and address. Each takes **Paste your
@@ -1093,14 +1160,15 @@ us as a problem report, and this can be switched off for your Moe.
 
 ### How long Moe may work on one thing
 
-On a Claude plan, a row of four chips: **5 minutes** (*Quick jobs only*),
+Whatever Moe thinks with, a row of four chips: **5 minutes** (*Quick jobs only*),
 **15 minutes** (*Most errands*), **30 minutes** (*The usual choice*, and
 where every Mac starts) and **1 hour** (*Long research*). It is a ceiling
 for one request, not a timer on every answer: most questions are done in
 seconds whatever you pick. If a task is still going when time is up, Moe
 stops it and tells you, *That was taking longer than Moe may work on one
-thing, so Moe stopped it*, and you can give it longer here. Tapping a chip
-takes effect from your next question.
+thing, so Moe stopped it*, and you can give it longer here; on other
+providers Moe is asked to wrap up and give you what it has as time runs out.
+Tapping a chip takes effect from your next question.
 
 ### When the account Moe borrows stops working
 
@@ -1111,6 +1179,13 @@ and Moe tells them apart.
 you can ask. Moe says so where you asked, *"I've hit the limit on your
 Claude plan — I'll answer as soon as it clears, in about 10 minutes"*, and
 then does exactly that. There is nothing for you to do.
+
+**Your plan's usage limit.** When a Claude or ChatGPT plan, or any other
+provider, has used up its allowance for now, Moe says so and says when it
+lifts, as your provider gave it: *"You've reached the usage limit on
+ChatGPT. It lifts at 3:40 PM. To keep going now, switch to another plan or
+key in Settings › Brain."* If the provider did not say when, Moe says that
+too, rather than guessing.
 
 **Something that will not pass on its own.** Your sign-in was cancelled,
 your key was revoked, the account ran out of credit, or the address Moe has
@@ -1275,7 +1350,7 @@ the panel, while the field has the keyboard, or while there is a half-typed
 question in it; a click in another app folds it at once either way.
 
 **Clicking the island opens it, and does nothing else.** A click on the
-notch opens the panel and keeps it open; a click on the panel's own space
+notch, or on the **⌄** beside it, opens the panel and keeps it open; a click on the panel's own space
 does nothing. The whole conversation is in the Memoe window: press **⌘J**,
 or the window icon behind the **⋯**, or use the menu bar. ⌘J and the window
 icon take what you had typed and any files waiting in the box with you, into
@@ -1292,6 +1367,15 @@ shows the conversation, yours on the right and Moe's on the left, a
 **new conversation** button beside the ⌃ (the one on screen is kept in
 Chat), and a box to type in whenever you can
 use it, with an arrow to send and a **+** that takes a photo or a file.
+
+**Select and copy.** Drag across the words in the panel to select just the
+part you want, in Moe's answer, in what you said or typed, or in the box you
+type in, then press **⌘C**. Select within one paragraph, list item or table
+cell at a time. To copy a whole message or the whole conversation, right-click
+beside the words and choose **Copy message** or **Copy conversation**. While
+you are dragging, or have words selected and the panel has the keyboard, the
+panel doesn't fold when the pointer leaves or a spoken conversation ends.
+**⌃**, **Esc** and a click in another app still close an open panel.
 
 **A conversation left alone for an hour is put away.** The next thing you
 say starts a fresh one, so Moe answers quickly instead of re-reading a
@@ -1370,8 +1454,9 @@ on the window.
   in it.
 
 While the chat is out, the notch shows only its usual small signs, and
-hovering it or clicking it brings the window to the front, even over a
-full-screen app (hovering only while **Hovering the notch opens it** is on). A meeting still
+clicking it, or the **⌄** that slides out when you point at it, brings the
+window to the front, even over a full-screen app. Pointing alone does that
+only while **When you point at the notch** is **Open the panel**. A meeting still
 uses the notch's own panel. The window remembers where you
 put it on each display, and comes back to the same place, kept fully on
 screen if the display has changed. If you quit Memoe with the chat popped
@@ -1400,9 +1485,13 @@ These five are under **More** in Settings › Voice.
   panel under the notch, on whatever you were reading; a question asked
   while looking at your notes is often about the notes. On, every question
   you type opens Chat, where a long answer has room.
-- **Hovering the notch opens it** — on. Resting the pointer on the notch
-  opens its small panel, or brings the chat window forward when the chat is
-  popped out. Off, hovering does nothing and only a click opens it.
+- **When you point at the notch** — *Show an arrow*. A small **⌄** slides out
+  on the right of the notch, with a white dot beside it when something is
+  waiting, and goes back in when you move away. If something is already
+  showing there, like *Using Safari* and its **Stop**, the **⌄** goes after it.
+  *Open the panel* opens the small panel when you point, or brings the chat
+  window forward when the chat is popped out. *Do nothing* does neither. A
+  click opens the panel, or brings that window forward, with all three.
 
 **Handing a job off.** Say "in the background", or ask for something that
 is plainly a long job you do not need to sit through, and Moe hands it to a
@@ -1413,6 +1502,16 @@ spoken, in its own words, with what got done, what did not, and anything
 you need to decide. That is the whole of what you hear about it; the
 helper's own steps stay in its transcript. It works the same whichever
 brain Moe thinks with.
+
+**You can see it running.** While a helper is working, a line sits under the
+answer that handed it off: what it was asked to do, *Running · 4m*, and the
+step it is on (a search, a page it is reading), or *no update since 2:41 pm*
+when it has gone quiet. With the island at rest, a small *1 job running ·
+4m* shows beside the camera; open the island and the jobs are listed. When
+the helper ends, the line under the answer says **Done**, **Didn't finish**,
+or **Lost: no result came back** for one that stopped with no word at all,
+and the job stays in [Activity](#activity) as *Handed off*. None of this is
+spoken; what you hear is Moe telling you the outcome.
 
 A finished helper does not wait behind anything on the island: a reminder
 or suggestion you have not answered yet stays where it is, and Moe tells you
@@ -1457,12 +1556,35 @@ check"), never when Moe itself stopped the work (for instance after your
 Mac slept in the middle of something that sends or pays), and never more
 than once for anything you asked.
 
+The same goes for an answer that says work is carrying on after it, *it's
+running in the background, I'll let you know*: Moe checks that something
+was actually handed off or scheduled. If nothing was, it tells the thinking
+part once to start it or say plainly that it isn't running. If that second
+go starts nothing either, the chat says *Moe said it would do this but
+didn't start*, with **Retry** under it, so a promise with nothing behind it
+is never left looking like work in progress.
+
 **If no answer comes back, Moe says so.** Now and then the part of Moe
 that thinks ends a turn without a word. Moe does not leave you looking at a
 quiet panel: it says *I couldn't answer that. No answer came back. Ask me
 again.* (out loud if you asked out loud, and in the chat either way). If it
 had already started sending or changing something when that happened, it
 says to check what it did before you ask again.
+
+**When nothing is happening, Moe shows it.** While Moe works, the working
+line on the notch and in Chat keeps count of how long it has been since
+anything actually happened: a word of the answer, a step starting or
+finishing. If a minute and a half goes by with nothing, the line turns amber
+and says so, *No progress for 1:40*, with **Stop** and **Try again** under
+it; **Try again** drops that attempt and asks the same thing afresh. If a
+step is still running it is named, *Searching your mail · no progress for
+1:40*, so a long step reads as the step it is. This is shown, never said.
+After five minutes with nothing (twenty while a step is still running), Moe
+gives up on that attempt itself and says *Moe stopped getting anywhere with
+this*, with **Retry** under it; the stopped attempt is listed in
+[Activity](#activity) too. Nothing the connection does to stay open counts
+as progress, so a stuck answer can no longer leave *Working* on screen for
+an hour.
 
 **You can always say the next thing.** Moe does a few things around an
 answer that you never see, going back over the conversation for anything
@@ -1683,8 +1805,13 @@ keep typing while Moe works in another window.
 resort, not the first. Asked to open a meeting link, Moe reads the join
 address off the calendar event and opens it: no screenshot, no clicking,
 nothing that can miss. The order it works through is: the data it already
-has, then the app's own scripting, then a menu item or a keyboard shortcut,
-then its own browser for anything on the web, and only then a click.
+has, then its own tools for your notes, reminders, calendar and apps, then
+its own browser for anything on the web, then a menu item or a keyboard
+shortcut, and only then a click.
+
+**It is careful with work you haven't saved.** Moe closes or saves something
+only when you ask. If an app asks what to do with unsaved changes, Moe asks
+you, and it leaves quitting apps to you.
 
 **It knows your apps' menus.** Ask Moe to do something in an app and it can
 read that app's menu bar directly, the items and their shortcuts, and invoke
@@ -1935,14 +2062,28 @@ start; Chrome shows a bar while it does.
 - **The bar.** While Moe is working in a tab, Chrome shows *"Memoe — Moe in your
   Chrome" started debugging this browser* across the top. That is Chrome saying an extension
   is at work; it goes when Moe is done.
+- **First for your sign-ins.** While the extension is connected, Moe goes to
+  your Chrome first for anything that needs you signed in as yourself, and
+  for sites that block its own browser. If Moe's own browser cannot start yet
+  (right after Memoe is installed, it is still downloading), Moe works in your
+  Chrome instead of giving up.
+
+**Other browsers and several profiles.** The extension also works in Chrome
+Beta, Chrome Canary, Chromium, Brave and Microsoft Edge: Set up prepares every
+one of them that is on your Mac, and you add the extension from the Chrome Web
+Store in whichever you use. Each profile you add it to connects on its own.
+With more than one connected, the row says **Connected · 2 profiles** (or
+however many), lists them, and **Moe works in** picks which one Moe uses;
+**The one you opened last** is the default.
 
 **Setting it up.** Open **Connections › Moe in your Chrome** and click **Add
 to Chrome**. Memoe tells Chrome how to reach it and opens the extension's page
 on the Chrome Web Store in your Chrome. There, click **Add to Chrome**, then
 **Add extension**. The row turns to **Connected** within a few seconds, and
 Chrome keeps the extension up to date from then on. If the store page did not
-open, click **Add to Chrome** again. Without Google Chrome on the Mac, the
-button says to install it first and changes nothing.
+open, click **Add to Chrome** again. Without Google Chrome or another
+Chrome-family browser on the Mac, the button says to install one first and
+changes nothing.
 
 **What the row says.** It names what is wrong, not just that something is:
 
@@ -2010,7 +2151,7 @@ Safari* with a **Stop** you can click, and a thin magenta line glows around
 the edge of the screen, so you can tell at a glance, wherever you are
 looking, that it is clicking and typing rather than just thinking. The line never gets in
 the way of a click and never shows in a screenshot. When Moe is in its own
-browser, working through a page off-screen, the notch says *Browsing*. Hover
+browser, working through a page off-screen, the notch says *Browsing*. Click
 the notch and the word in the open panel names the same thing; the stop icon behind the **⋯** turns magenta and its label says
 what it ends: **End computer use** or **End browser use**. Pressing it gives
 up the whole run: no further click
@@ -2027,9 +2168,10 @@ enters it without seeing it; anywhere else, it tells you which field needs
 you, waits while you type it, and carries on.
 
 Screen access needs two macOS permissions, Accessibility and Screen
-Recording, and they belong to the small driver Moe installs for this rather
-than to Moe itself; Settings › Permissions shows which are missing and takes
-you to the right place.
+Recording, and they belong to the small helper Moe installs for this,
+CuaDriver, rather than to Moe itself. **Settings › Permissions**, under
+*Moe's screen helper*, shows which are missing, and **Allow…** has macOS ask
+you for them.
 
 ### Settings › Permissions
 
@@ -2057,6 +2199,14 @@ Under those, **Location Services** — which town you are in, for the weather,
 "near me" and directions. It says *Not asked yet* until the first question
 that needs it, because that is when macOS asks; see [Knowing where you
 are](#knowing-where-you-are).
+
+**Moe's screen helper** has its own two rows, because macOS asks about
+CuaDriver under its own name and Memoe's switches do nothing for it:
+**Accessibility (CuaDriver)**, to click and type for you, and **Screen &
+System Audio Recording (CuaDriver)**, to see the window it is working in.
+When one is *Not allowed*, **Allow…** has macOS ask you. *Can't tell* means
+the helper isn't running just now, not that you said no. If CuaDriver isn't
+on this Mac yet, the page says so, with a button to quit and reopen Memoe.
 
 The word beside each name is the state: **Allowed**, **Not allowed**, **Not
 asked yet** (nothing is broken; Moe has not needed it yet) or **Can't
@@ -2138,19 +2288,20 @@ for you (macOS doesn't allow it); it tells you which one and takes you there.
 
 Moe never sends anything to another person on its own. When it is about to,
 an email, a WhatsApp or Telegram message, a reply in a thread, a calendar
-invitation, a file shared with someone, a sheet opens on this Mac first:
-which service it is going out on, who it is going to, and the whole
-message. **Send** sends it. **Cancel** (or Esc) does not, and Moe is told
-you said no rather than trying again. The line at the top says *Nothing has
-been sent yet* for as long as the sheet is up. Return is deliberately bound
-to nothing; ⌘↩ is Send.
+invitation, a file shared with someone, a sheet drops from the notch on
+this Mac first. It asks one plain question, *Send this to Dana Levi?*, with
+the whole message under it and the service named on the line above. **Send**
+sends it. **Don’t send** (or Esc) does not, and Moe is told you said no
+rather than trying again. The line at the top says *Not sent yet* for as
+long as the sheet is up. Return is deliberately bound to nothing; ⌘↩ is
+Send.
 
 **You can change the words before they go.** The message on the sheet is a
 field, not a label: click into it, fix the sentence, cut the paragraph, add
 the thing Moe forgot, and click **Send**. The button says *Send edited* when
 you have changed something, and what goes out is exactly what is in the
 field. A mail's subject can be rewritten the same way. Who it is going to
-cannot: change your mind about the recipient and it is Cancel and ask
+cannot: change your mind about the recipient and tell Moe, or press Don’t send and ask
 again. The words stay read-only when a message contains characters that can
 reorder text on screen (the sheet names them instead), when it is too long
 to draw whole, or when the service has nowhere to take an edited version
@@ -2164,15 +2315,19 @@ answered, Moe tells you what happened: sent, or cancelled. (This is Moe on
 your Mac. When your Mac is closed, Moe Away asks on your phone instead; see
 [Away](#away-moe-when-your-mac-is-closed).)
 
-**The sheet gets out of your way.** It arrives in front of everything, off
-to the side of Memoe's own windows when there is room, so it does not land
-on top of the chat it is about. Drag it anywhere by its top strip. The
-moment you click somewhere else it stops floating over your other windows;
-it stays on every desktop, one click away, until you answer it. **Cancel**
-works on the first click, even when the sheet is not the window in front;
-Esc works while it is. (Send alone waits half a second after the sheet comes
+**The sheet is always in the same place.** It hangs from the notch at the
+top centre of the screen, in Moe's own black, in front of everything and on
+every desktop until you answer it. If it is covering something, drag it
+anywhere by its top strip. **Don’t send** works on the first click, even
+when the sheet is not the window in front; Esc works while it is. (Send alone waits half a second after the sheet comes
 forward, so a click that was already on its way to something else cannot
 send.)
+
+**Tell Moe to change it instead.** You do not have to cancel a sheet to ask
+for something different. While it is up, say or type what you want ("make it
+shorter", "send it to Dana instead") and the sheet steps aside by itself:
+nothing is sent, Moe makes the change, and a new sheet asks you again. Stop
+closes the sheet too.
 
 **A sheet never outlives what asked for it.** If the task that wanted to
 send stops before you answer, whether it finished, was interrupted, or you
@@ -2266,8 +2421,9 @@ it, that is when the sheet opens. And a note that says "email the team
 about this", or a ticket describing a mail problem, is words about sending,
 not a send: Moe reads what a command does, never what it is carrying.
 
-**Or let the whole session run.** A browser or screen sheet has a third
-button, **Allow everything this session**. One click, and every one of
+**Or let the whole session run.** A browser or screen sheet has a tick
+box, **Allow everything this session**. Tick it and press the button, and
+every one of
 those moments in that conversation, a post, a payment, a deletion, a
 password, a consent page, a Return on the screen, goes ahead without
 asking, until the conversation has been quiet for an hour. It is for the
@@ -2391,9 +2547,9 @@ guests, or a tool from a service Moe has never seen. It asks one plain
 question, *Let Moe make a change in Google Sheets?*, or for something Moe
 has not used before, *Let Moe try something it hasn’t done before?*, and
 says in a line why it is asking. The tool's own name and exactly what Moe
-would hand it are behind **Show details**. It says *Nothing has been done
-yet*, with **Do it**, **Always allow** (don’t ask about this again) for that
-one tool, or **Cancel**.
+would hand it are behind **Show details**. It says *Not done yet*, with
+**Do it** and **Don’t**, and a tick box, **Always allow** (don’t ask about
+this again), for that one tool.
 That memory is per tool: allowing a Sheets edit says nothing about Tasks,
 and nothing you allow ever silences the send sheet. Moe's own housekeeping,
 closing a follow-up you have answered, moving a reminder, asks nothing at
@@ -2445,20 +2601,26 @@ browser on a Google Meet call, among others. It never listens to the audio
 to decide this. For a browser, which could just as easily be a voice-typing
 site, Moe also checks whether the camera is on: a browser holding the
 microphone with the camera on is a video call, and Moe offers to record it
-within a few seconds. A browser holding only the microphone waits longer
+at once, usually within a second of the call's lobby opening. A browser holding only the microphone waits longer
 before Moe asks. The one lag Moe can't remove is that a browser only opens
 the microphone when you actually join the call, not on the preview screen.
 
 **Settings › Meeting Capture › Noticing calls:**
 
 - **When a call starts** — **Offer to record** (the default): the island
-  glows amber and opens by itself under the notch, "Zoom meeting detected —
-  Record it?", with **Record**, **Not this one**, and **Never for Zoom**. It
-  never takes your keyboard, and it is asked only there. Each app uses its
-  own word (Slack's is a *huddle*). **Start recording**: the same question
-  counts down five seconds and then starts by itself; the consent sheet
-  still applies, and you can cancel it. **Don't notice calls** switches it
-  off entirely.
+  glows amber and opens by itself under the notch, "Zoom meeting. Record it
+  and take the notes?", with **Record**, **Not this one**, and **Never for
+  Zoom**. It never takes your keyboard, and it is asked only there. Each app
+  uses its own word (Slack's is a *huddle*). **Record** starts recording
+  right there: no window opens over your call and nothing is asked a second
+  time. Once it is recording, the island says *Recording. Let the others
+  know* with **Copy a line to tell them**. **Start recording**: the same
+  card counts down five seconds and then starts by itself, with **Start
+  now** and **Don't record** if you would rather not wait. **Don't notice
+  calls** switches the offer off entirely.
+- **A call that starts while notes are being written.** If your next call
+  begins while Moe is still writing the last meeting's notes, the offer for
+  it appears as soon as they are done.
 - **Never for …** lists each app you said never for, with **Ask again**.
 - **When the call ends** — on. Moe stops the recording, saves it and writes
   the notes without asking, about half a minute after the call app lets go
@@ -2468,7 +2630,20 @@ the microphone when you actually join the call, not on the preview screen.
   already started has nothing left to capture once the call is over. Off,
   Moe asks on the island, **Stop** or **Keep going**, and waits.
   It applies to meetings you started by hand as well as ones that began
-  from the card.
+  from the card, including after you said **Not this one** and then started
+  the meeting yourself, and it works when **Don't notice calls** is chosen:
+  Moe then watches only while a meeting is recording, to see its call end.
+
+**When nobody is talking any more.** A meeting in a room has no call to
+end, so Moe also watches for quiet: after ten minutes in which nothing has
+been said it asks on the island, *Nothing has been said for 10 minutes —
+stop recording and write the notes?*, with **Stop** and **Keep going**. If
+nobody answers and it stays quiet for thirty minutes, Moe stops and writes
+the notes, unless **When the call ends** is off. **Keep going** is believed
+for half an hour. Time spent off the record does not count as quiet.
+
+**Changing headphones.** Connect or disconnect headphones in the middle of
+a call and Moe follows the call's audio to the new output at once.
 
 **Your call keeps working.** Recording never takes the microphone away from
 the call. Moe normally cancels echo on its own copy of the microphone, so it
@@ -2484,19 +2659,36 @@ for about ten seconds, and never in the middle of something Moe is saying.
 
 ### The live experience
 
-While a meeting records, hover the notch to see the panel. Beside the notch
+**Your notes.** While a meeting records, the Meetings page has a **Your
+notes** box. Jot what matters to you — "pricing: 25 seats?", "ask about
+legal" — and the notes are written around those points, filled in from what
+was said. They are saved as you type, kept with the meeting, shown on its
+page under **Your notes**, and attached when you **Ask Moe about this**.
+
+While a meeting records, click the notch, or the **⌄** that slides out when
+you point at it, to see the panel. Beside the notch
 it says **Recording** with a red dot, and the time on the other side. It
 opens on the **Transcript**, you and the others in two colours, with **Ask
-Moe** and, once there is anything to show, **To do** a tab away. Under the
+Moe** and, once there is anything to show, **To do** a tab away. The
+transcript keeps up with the conversation: the words appear as they are
+said, a little dimmer, and the line settles to full brightness at the pause
+that ends the sentence. Each turn of speech is one paragraph with the
+speaker and the time over it. Scroll up to reread something and the
+transcript stays where you put it while the meeting goes on; **Latest**
+takes you back down. **Ask Moe** is a chat, your questions on the right and
+the answers on the left, and **To do** lists what people have agreed to,
+grouped by person. A voice that is quiet on your microphone is turned
+up before Moe reads it. Under the
 transcript is a place to ask Moe something quietly: hold the talk key and
-whisper, or type into *Ask Moe about the call, quietly*. Hovering never puts
-the cursor in that box, so a pass of the mouse can't take your typing away
-from the call; click the panel, or the box, to type. Replies are shown,
+whisper, or type into *Ask Moe about the call, quietly*. Pointing at the
+notch never puts the cursor in that box, so a pass of the mouse can't take
+your typing away from the call. Replies are shown,
 never spoken, while recording.
 
-Every control is behind the small **⋯**, as in the rest of the island:
-**mark this moment**, **off the record**, **screenshot**, **record the
-screen**, and a red **stop**, which ends the recording and writes the notes.
+A red **Stop** button is always in view at the bottom right of the panel: it
+ends the recording and writes the notes. The other controls are behind the
+small **⋯** beside it, as in the rest of the island: **mark this moment**,
+**off the record**, **screenshot** and **record the screen**.
 Their keyboard shortcuts work whether the ⋯ is open or not. If one of them is
 actually running (you're off the record, or a screen clip is going) its icon
 stays out beside the ⋯, filled in, so you can always see and stop what is
@@ -2547,6 +2739,12 @@ cause. **I know** dismisses it and carries on recording; half a meeting is
 worth more than none, and in an in-person meeting there is no call audio to
 miss.
 
+Your microphone can drop out too — wireless headsets do, for a fraction of
+a second at a time — and nobody hears it happen. If it happened enough to
+matter, the meeting's notes end with a line saying how many times and for
+how long, so you know the transcript may be missing a word or two there.
+Pressing mute on your headset is not counted.
+
 ### Screenshots and screen recording
 
 Moe can capture what's shown during a meeting, the slides, a shared screen,
@@ -2590,19 +2788,104 @@ other people's voices.
 ### After the meeting: the notes
 
 At the end, the whole transcript goes once to your AI for the title,
-summary, decisions, action items, to-dos and open questions. On the
-Meetings page each meeting has:
+summary, decisions, action items, to-dos, open questions and a
+subject-by-subject account of what was discussed. The notes are written to
+you: "You and Dan agreed…". If a meeting is too long for your AI to read in
+one go, which can happen with a small or local model, Moe has it read the
+meeting in parts and joins the notes, and says so at the foot of them. On
+the Meetings page each meeting is listed with
+its date. Once you have a few, **Search your meetings** finds one by a name,
+a word from its notes, or something that was said in it. Each meeting has:
 
-- the summary, the decisions, and the action items you can tick (a tick
-  puts it in your Reminders; unticking is done in Reminders),
-- **To do**: the things nobody put their name to,
-- **Open questions**, when the meeting left any,
+- the date, how long it ran and who was in it, under the title,
+- the summary,
+- **Next steps**: who owes what, grouped by person with yours first. Tick
+  one and it goes into your Reminders (unticking is done in Reminders).
+  Under a step, in small type, is the moment it was agreed and what was
+  actually said, so you can check it against the meeting; a step Moe
+  cannot plainly match to a line shows nothing rather than a guess.
+  **Nobody took these** lists the things nobody put their name to,
+- **Decided** and **Still open**, when the meeting left any,
 - the screens captured, as thumbnails,
-- the transcript, folded away,
-- who was speaking, named from the calendar invite where possible and
-  renamable by hand,
-- **Delete**, behind a confirmation: the recording, the transcript and the
-  notes all go.
+- three folded sections you open when you want them: **Discussion** (the
+  meeting subject by subject, with the specifics the summary has no room
+  for), **People** (who was speaking, renamable by hand) and **Transcript**
+  (everything that was said, in paragraphs). The transcript is cleaned up
+  for reading: punctuation, false starts and "um"s tidied, and a word the
+  speech model misheard put right where the meeting makes it clear. Turn on
+  **Show original** above it to see exactly what was heard; the notes are
+  always written from the original,
+- the **⋯** at the top right: **Copy notes**, **Copy transcript**, **Show in
+  Finder**, **Write the notes again** (your AI reads the transcript again
+  and replaces the notes; the transcript is kept as it is) and **Delete this
+  meeting**, behind a confirmation. When you write the notes again you can
+  say what to focus on — a subject, one person's commitments, the numbers —
+  and the new notes give it more room.
+
+**Add a recording…**, at the top of the Meetings page, turns an audio or
+video file made somewhere else — a voice memo, a call another app saved —
+into a meeting: Moe writes its transcript, tells the voices on it apart and
+writes the notes, exactly as for a meeting it recorded. Your file is left
+as it is; the meeting is listed by the date the file was made, with a line
+in its notes saying it came from a recording you added.
+
+**Ask Moe about this**, at the top of a meeting's page, opens a new
+conversation with that meeting's notes and transcript attached and the
+first words already typed, so you can ask what someone said, draft the
+follow-up email, or turn the next steps into something else. The
+conversation you had open is kept in your chats.
+
+**Ask Moe about your meetings**, over the list on the Meetings page, does
+the same for many meetings at once: the notes of every meeting listed are
+attached, newest first, so you can ask what was decided about something
+over the last month or what you still owe people. Search first and the
+button becomes **Ask Moe about these**, with just the meetings the search
+found.
+
+**Who was speaking.** Your microphone is you. The call's audio is everyone
+else, and Moe tells their voices apart and numbers them in the order they
+first spoke. A voice gets a name three ways: from the calendar invite, when
+one other person was invited and one other voice was heard; from the
+meeting itself, when someone says who they are or is spoken to by name and
+answers, and the line that shows it is really in the transcript; or from
+you, under **People**. A fourth way builds on those: once a voice has a
+name, Moe remembers how it sounds — a few clear stretches of it, so the
+same person on a laptop one day and a headset the next is still them — and
+uses the name in later meetings, marked
+*recognised by voice* under **People** so you can correct it. Moe only does
+this when the match is plain, so at first expect it to miss more often than
+it should and almost never to be wrong. The fingerprints stay on this Mac
+and are sent nowhere; **Remember the voices you name**, under Advanced on
+the Meetings page, turns it off, and **Forget every voice** clears what is
+kept. A name Moe is not sure of is not used, so a
+voice stays *Speaker 2* until something settles it, and your own choice
+always wins. When the invite lists the person, Moe uses the invite's
+spelling of their name — and not only in the list of people: the names on
+the invite, the names in the meeting's title and the people whose voices
+you have named are given to the transcription as the meeting starts, so
+they are spelled right in the transcript as they are said.
+
+**In a room.** A meeting around a table has no call audio: everyone arrives
+through your microphone. Moe tells the voices apart at the end, the same
+way it does for the other side of a call, and recognises yours from the
+voice it already knows you by. If it is not sure which voice is yours it
+does not guess: every voice is numbered, and **People** on the
+meeting's page says so, with **This is me** in each voice's menu. Pick
+yours and the transcript and the notes say "you" from then on, and Moe
+offers to write the notes again so they read naturally. Telling voices
+apart in a room is less exact than on a call, and the first half minute of
+a meeting can be credited to one voice before Moe has heard the second.
+
+**If Memoe quits in the middle of a meeting.** Nothing recorded up to that
+moment is lost. The next time Memoe opens it finishes that meeting by
+itself, about half a minute after launch: it reads the recording again,
+tells the voices apart, writes the notes, and then deletes the audio if
+that is your setting. The notes say at the foot that the meeting was cut
+off.
+
+**On loudspeakers.** Without headphones your microphone hears the other
+people too. Moe removes those repeats from the saved transcript, so what
+they said is written once, under them, and not a second time under you. Moe can tell when you are on headphones: then your microphone only hears you, and nothing you say is treated as a repeat of the call. On loudspeakers the repeats are taken out of the transcript in the recording panel as the meeting goes.
 
 If Moe has never been allowed to read your calendar, the Meetings page
 offers it, *Moe can put people's names in your notes by reading who was
@@ -2616,10 +2899,12 @@ account. **Open folder** under *Advanced* on the Meetings page takes you
 there.
 
 **One task, one owner.** Action items are spotted twice, every two minutes
-while the meeting runs and once at the end from the whole transcript. Where
-the two describe the same commitment, the end-of-meeting reading wins,
-including who owns it. Talk about the meeting's own machinery, recording,
-muting, screen sharing, joining links, is never an action item.
+while the meeting runs and once at the end from the whole transcript. The
+ones spotted along the way are suggestions: the end-of-meeting reading
+checks each against the whole meeting and keeps only what was really
+agreed, under the right person. A deadline is shown only when one was said.
+Talk about the meeting's own machinery, recording, muting, screen sharing,
+joining links, is never an action item.
 
 **Each job asks your AI separately.** A meeting makes five different
 requests, action items every two minutes, a recap when you come back, a
@@ -2634,8 +2919,8 @@ came back instead of the notes, so you can tell a model that refused from
 one that was never reachable.
 
 **Write the notes, later.** A meeting that ended without notes (they took
-too long, your AI was not reachable, or the meeting was stopped early) is
-not stuck that way. Open it on the Meetings page and press **Write the
+too long, your AI was not reachable, the meeting was stopped early, or
+Memoe was closed or crashed while it was recording) is not stuck that way. Open it on the Meetings page and press **Write the
 notes**: your AI reads the saved transcript and writes them now. It can take
 a couple of minutes for a long meeting, and you can leave the page while it
 works. If it does not work, the page says why in a sentence and the button
@@ -2693,7 +2978,8 @@ stops it straight away, and it stays off after a restart.
 
 Everything Moe wants to tell you on its own arrives one way: the dot beside
 the notch turns bright white. (It used to be an amber glow that pulsed; the
-heading keeps the old name so links to it still work.) Hover and it opens a card: when it was for, what it
+heading keeps the old name so links to it still work.) Click the notch and it
+opens a card: when it was for, what it
 says, and three things you can do. **Play** hears it, and lets Moe know you
 have. **Reply** opens a field on the card itself: type "I did", "not now",
 "remind me tomorrow" or "stop reminding me about that" and Moe acts on it,
@@ -3241,7 +3527,7 @@ is the one place all of that lands, newest first, under *Today*,
 that. **Refresh** at the top reads it again.
 
 Pick the window at the top: **Today**, **This week** (the default) or **Last
-30 days**. Four kinds of thing appear.
+30 days**. Five kinds of thing appear.
 
 - **Conversations** — the ones you had, one line per conversation per day,
   *You and Moe went back and forth 6 times.* **Read** opens it in Chats.
@@ -3255,8 +3541,13 @@ Pick the window at the top: **Today**, **This week** (the default) or **Last
   schedule, gathered per day: *Ran once, at 7:00 am* for a morning briefing,
   *Ran 152 times, last at 1:36 pm* for something that ticks every couple of
   minutes, and how many of them stopped on a problem.
+- **Jobs handed off** — each job Moe gave a helper, *Handed off: …*, with
+  how long it has been running and its last step, or how long it took.
+  **Read** opens the conversation it came from.
 - **Things that stopped** — a job that failed, with the first line of the
-  reason and whether Moe has already told you.
+  reason and whether Moe has already told you; an answer Moe gave up on
+  because nothing came back for minutes; and a handed-off job that did not
+  finish or never reported back.
 
 **Moe's own upkeep is folded away.** The jobs that keep Moe current run a
 few hundred times a day between them, and almost none of it is about you;
@@ -3404,8 +3695,9 @@ six quiet hours, whether your Mac answered it or your cloud computer did.
 With Away on, those conversations reach your cloud computer, so it knows
 what you said to your Mac and you can search them on either side. A group
 chat Moe is in is never one of them: what people say in a group stays out of
-your conversations with Moe. Slack is the exception: Moe keeps what it
-learns there, never the words.
+your conversations with Moe. Slack is the exception: Moe is designed to
+remove its messages from your conversation history after it replies, but
+some may stay. See [what Moe keeps of a Slack conversation](#slack).
 
 ### Changing a message you sent
 
@@ -3653,10 +3945,9 @@ up again from later conversations. Lines that
 arrived this way are marked *From your conversations*, and the way to
 change one is to tell Moe. Every ten turns Moe also reads back over the
 conversation for anything it should have written down and did not (see
-*The read-back* below). When a conversation ends, Moe reads what you said
-once more for things left open, a promise, a booking still to confirm,
-and comes back to them later; that pass looks for follow-ups, not for
-things to remember about you.
+*The read-back* below). Things left open, a promise, a booking still to
+confirm, are written down during the conversation, as you say them. Moe
+doesn't read the conversation again for them when it ends.
 
 **Everything Moe reads by itself is opt-in, once, per source.** The welcome
 asks on one screen. You are asked again the first time you connect a
@@ -3929,6 +4220,13 @@ another** once one account is in. **Disconnect…** is on the right: Moe
 forgets the sign-in and stops reading it; nothing at the service itself
 changes.
 
+A service only shows **Working** when Moe can actually use it, not just
+when you are signed in to it. If you are signed in to Gmail or another
+Google service but Moe could not finish connecting to it, the row reads
+*signed in, but Moe can't use it yet* under **Needs you**, and a line at
+the top of the page says so. Press **Connect** on that row to try again;
+quitting Memoe and opening it again does the same.
+
 The buttons stay at the foot of the detail pane whatever size the window
 is, and the page above them scrolls when it is longer than the window, as
 it is for a service with several accounts. In a narrow window the buttons
@@ -4030,7 +4328,11 @@ Macs and to your cloud computer, and signing in once is what creates that
 account. The rows say *Sign in with Google to connect* until you have. Under
 the button, one line, *By signing in you agree to the Terms and Privacy
 Policy*, both linked. Signing in records nothing else: nothing you say is
-sent anywhere by it. If you connect nothing, you are never asked.
+sent anywhere by it. If you connect nothing, you are never asked. While it
+runs, the sheet says which step it is on: *Signing you in with Google —
+finish in your browser…*, then *Setting up your connections account…*, then
+*Getting Moe ready to use your connections…*. If one fails it says which, in
+plain words, and that nothing was connected.
 
 **What you will see, and it is worth knowing in advance.** The permission
 screen Google shows you says *Composio* rather than *Memoe*. That is honest,
@@ -4158,9 +4460,14 @@ Moe](#message-moe), which are a bot you message and Moe answers.
   and starts the link, and the row turns to "reading" by itself, with
   nothing to press. The row says which is true of the link: not linked
   yet; just linked and coming up, which takes seconds; linked, but Moe is
-  not running; the link dropped (WhatsApp does that every few weeks, and
-  you scan again); your chats still arriving; or reading, with how many
-  chats it holds. A link you have only just made is never called a dropped
+  not running; linked, but Moe can't be sure that what is answering on your
+  Mac is its own link; the link dropped (WhatsApp does that every few weeks,
+  and you scan again); your chats still arriving; or reading, with how many
+  chats it holds. When Moe can't be sure, it sends nothing and says so: quit
+  Memoe and open it again, and there is no need to scan. If the link stops
+  answering partway through a send, Moe says the message may have gone
+  after all and never sends it a second time by itself, so look in the
+  conversation first. A link you have only just made is never called a dropped
   one. Read the warning on the row first:
   linking a device this way is against WhatsApp's terms, accounts have been
   banned for it, and the link drops every few weeks. This row and the
@@ -4234,9 +4541,17 @@ already filled in; tap *Create* and the bot is yours, belonging to your
 Telegram account with an `@moe_…_bot` username of its own, and Moe picks it
 up from there. No BotFather, no token to copy anywhere. The link is good
 for about half an hour; if it goes stale Moe says so and gets you a fresh
-one. Then pair your phone: open the bot Telegram just showed you and send it
-any message. While the sheet says *Finish in Telegram…*, your hello appears
-in it with an **Approve** button; press it and you are done. The
+one. If the bot can't be made, the sheet says why in plain words, whether
+or not you have signed in to Memoe: the service is busy (and how long to
+wait), having trouble (try again in a few minutes), didn't answer in time,
+can't make bots right now, turned this Mac away, or your Mac couldn't make
+a secure connection (check its date and time). It only says to check the
+network when the service could not be reached at all. Unless waiting is the
+whole answer, it offers pasting a BotFather token instead. Then, once the sheet has said *Starting your bot…* and the bot is
+listening, pair your phone: open the bot Telegram just showed you and send
+it any message. Your hello appears in the sheet with an **Approve** button;
+press it and you are done. If nothing arrives within two minutes, the sheet
+says what to try, with **Look again**. The
 bot's `@username` is the one thing Moe does not choose beyond that pattern;
 Telegram lets you change it yourself, in BotFather, if you care to.
 
@@ -4300,15 +4615,18 @@ workspace and the row says so and why; **Add to Slack** puts it back.
 If your workspace does not allow apps from outside, the sheet still takes
 two keys from a Slack app of your own, a bot key and an app-level key.
 
-**What Moe keeps of a Slack conversation: what it learned, not what was
-said.** Slack is the one chat app where Moe reads your messages, updates
-its memory, and does not keep the messages themselves. Once its reply has
-been sent, the words of that exchange are removed from the conversation
-history on your Mac and, if you have one, on your cloud computer; a short
-note saying *no verbatim copy kept* stands where they were. What Moe took
-from them stays: a fact it learned about you, a reminder it set, a task it
-carried out. So Moe cannot quote back what you wrote to it in Slack last
-week; ask it what it learned and it will tell you.
+**What Moe keeps of a Slack conversation.** Moe is designed to remove Slack
+messages from your conversation history after it replies. We've found
+problems that can leave messages there or bring them back. If you stop Moe or
+use /new before it replies, your message may stay there. Sending another
+message or restarting Moe may not always remove it, and we can't promise when
+it will be removed. Some copies can also remain in its internal records and
+logs on your Mac and, if you have one, your cloud computer. We're working on
+fixes. Where words are removed from the conversation history, a short note
+saying *no verbatim copy kept* takes their place. What Moe took from them
+stays: a fact it learned about you, a reminder it set, a task it carried out.
+Once they're removed, Moe usually can't quote them back, but you can ask it
+what it learned.
 
 ### Discord and LINE
 
@@ -4843,6 +5161,8 @@ Mac's own browser. Moe marks such a job only when it has checked: what the
 job needs is on your Mac, and it is not on your cloud computer. Your cloud
 computer then lists it as *runs on your Mac only*, never runs it, and if it
 comes up, tells you it runs on your Mac whenever the Mac is on and awake.
+Two jobs with the same name stay two jobs on both sides, and deleting one
+leaves the other.
 
 **Each run happens once.** Before a job runs, the side about to run it
 checks that the other has not already started it, so a reminder your cloud
@@ -5413,6 +5733,460 @@ conversation lives in the page until you close the tab. The privacy page
 says exactly what leaves your browser.
 
 ## Change log
+- 2026-12-03 (unreleased): meetings on loudspeakers — the other side's sentences heard by your microphone are cut out of your own lines, not only whole lines that are nothing but echo.
+- **unreleased (2026-12-03)** — Meeting transcripts read cleanly: while a
+  meeting records, the cheapest model your AI provider offers tidies each
+  stretch of talk a few seconds behind, in the live view and on the
+  meeting's page, and every line is checked against what was heard before
+  it is used. **Show original** on the meeting's page shows the words
+  exactly as heard. "Ask Moe about this" on a meeting opens the chat with
+  the meeting attached again, and Moe can change and open its settings
+  when you ask it to. A question typed under the live transcript switches
+  the panel to **Ask Moe**, where its answer appears. A copy button beside
+  the line count copies the whole live transcript. Replying to an inbox
+  item no longer pushes the top of the panel off the screen, and asking
+  Moe to change a setting only you can change opens it for you instead of
+  asking you to confirm something it then cannot do.
+- **unreleased (2026-12-03)** — Meetings hear ordinary words as ordinary
+  words: names Moe knows from your memory and contacts are no longer
+  listened for during a meeting, which had turned "yeah" into a name over
+  and over. The people on the invite, the voices you have named and the
+  words you added yourself still are, and even those are never put in
+  place of an everyday word.
+- **cloud (2026-12-03)** — Replies in Telegram, WhatsApp, Slack and LINE show
+  bold, italics, links and lists properly instead of with the asterisks in
+  them. The cloud computer has room to spill over again, so a heavy browser
+  task slows it down instead of freezing it mid-reply. A device you signed
+  out of no longer stops the cloud's memory reaching your other devices.
+- **unreleased (2026-12-02)** — Other apps' sound no longer stays quieter
+  after you talk to Moe: echo cancellation, which makes macOS turn the rest
+  of the Mac down, is let go about twenty seconds after a reply instead of
+  being kept until another app used the microphone.
+- **unreleased (2026-12-02)** — **Your notes**: type your own notes on the
+  Meetings page while a meeting records, and the AI's notes are built
+  around them.
+- **unreleased (2026-12-02)** — **Ask Moe about your meetings** on the
+  Meetings list starts a conversation with the notes of all the meetings
+  listed, or of a search's results, attached.
+- **unreleased (2026-12-02)** — Each next step on a meeting's page shows
+  the moment it was agreed and the line that was said, found in the
+  transcript on your Mac.
+- **unreleased (2026-12-02)** — A meeting whose microphone dropped out (a
+  wireless headset's gaps, or the microphone going quiet mid-sentence) says
+  so at the foot of its notes.
+- **unreleased (2026-12-02)** — The names on a meeting's invite, the
+  capitalised words of its title and the people whose voices you have named
+  are now part of the transcription's vocabulary for that meeting, so they
+  are spelled right in the transcript itself.
+- **unreleased (2026-12-02)** — **Add a recording…** on the Meetings page
+  makes a meeting, with transcript, voices and notes, from an audio or video
+  file recorded elsewhere. **Write the notes again** takes an optional focus.
+  Voice memory keeps a few clean stretches per person and matches on the
+  best of them, instead of one average over everything they said.
+- **unreleased (2026-12-02)** — **A meeting cut off by a crash is finished
+  at the next launch.** It used to sit without notes until you opened it
+  and pressed Write the notes, and even then its voices were never told
+  apart and its audio was never deleted. Moe now runs the ordinary end of
+  the meeting on what was recorded, by itself.
+- **unreleased (2026-12-02)** — **A long meeting gets notes on a small
+  model.** When the whole transcript is more than your AI can read at once,
+  Moe now has it read the meeting in parts and joins the notes, instead of
+  leaving the meeting without any. Nothing changes for a setup that already
+  works.
+- **unreleased (2026-12-02)** — **Moe knows when the call is on
+  headphones.** On headphones your microphone can only hear you, so nothing
+  you say is ever taken for an echo of the call. On loudspeakers the
+  repeated lines are now removed from the transcript in the recording panel
+  as the meeting goes, not only in the saved transcript.
+- **unreleased (2026-12-02)** — **The recording panel's three pages are
+  rebuilt.** The transcript is a paragraph per turn of speech instead of a
+  narrow column of rows, and it no longer jumps back to the bottom when you
+  scroll up to reread (a **Latest** button returns you). **Ask Moe** is a
+  chat with bubbles. **To do** is grouped by person.
+- **unreleased (2026-12-02)** — **Moe remembers the voices you name.** A
+  voice named in one meeting (by you, or made plain in the meeting) is
+  recognised in later ones and shown as *recognised by voice* under
+  **People**. On this Mac only, with **Remember the voices you name** and
+  **Forget every voice** under Advanced on the Meetings page. The match has
+  to be very clear before a name is used.
+- **unreleased (2026-12-02)** — **A meeting's page is one screen, and you
+  can ask Moe about it.** The page opened on four outlined buttons and ran
+  to four screens with every section open. It now shows the summary, **Next
+  steps** grouped by person (yours first, each with a tick for Reminders),
+  **Decided** and **Still open**; **Discussion**, **People** and
+  **Transcript** are folded underneath, and copy, Finder, write-again and
+  delete are in one **⋯**. **Ask Moe about this** starts a new conversation
+  with the meeting's notes and transcript attached.
+- **unreleased (2026-12-02)** — **The offer to record appears at once.** It
+  used to take about five seconds after a Meet or Teams lobby opened. Moe is
+  now told the moment the microphone is opened instead of finding out on its
+  next look, and a browser with the camera on is offered immediately; the
+  other waits are shorter too (a call app one second, a browser playing call
+  audio a second and a half). A browser with only the microphone still waits
+  twelve seconds, since that may be a voice-typing site. And notes for a
+  recording of one person talking alone no longer say the speakers could not
+  be told apart, or call you "the note-taker".
+- **unreleased (2026-12-02)** — **The live transcript keeps up, and Stop is
+  a button.** A line used to appear ten to twelve seconds after it was said,
+  in a block; now the words show as they are spoken and the line settles at
+  the pause that ends it. A quiet microphone is turned up before it is read
+  (at the level measured on the owner's test, nothing at all was being
+  recognised), and the first second and a half of a meeting is no longer
+  dropped when echo cancellation is off. **Stop** is a named red button in
+  the panel instead of an icon inside the ⋯, and the empty Transcript, To do
+  and Ask Moe pages are centred.
+- **unreleased (2026-12-02)** — **The call offer starts the recording where
+  you press it.** Pressing **Record** on the island used to raise Memoe's
+  main window over the call to ask "Record this meeting?" a second time, and
+  "Start recording" counted down and then stopped at that same sheet. Both
+  now start at once, and the reminder to tell the others, with the line to
+  paste, follows on the island. Three more: with **Don't notice calls**
+  chosen, a recording no longer ran on after its call ended; saying **Not
+  this one** and then starting by hand no longer switched off the automatic
+  stop; and a call that begins while the last meeting's notes are being
+  written is offered once they are done. The card's wording is shorter and
+  no longer says "Click to stop it" over buttons that do something else.
+- **unreleased (2026-12-02)** — **Meeting notes: a deep pass over the whole
+  notetaker, from the owner's own saved meetings.** On loudspeakers the
+  other side was written down twice, once under them and again under "you"
+  (125, 190 and 176 lines in three meetings); those repeats are now removed
+  even when the two hearings differ by a word or a number, and only in a
+  meeting that shows the pattern, so nothing is dropped on headphones. The
+  notes gain **Discussion**, the meeting subject by subject, are written to
+  "you" instead of "the note-taker", and no longer print a deadline nobody
+  set ("by not specified"). Action items spotted during the meeting are now
+  checked by the end-of-meeting reading instead of appended after it. Voices
+  can be named from what was said in the meeting, when the transcript line
+  that shows it is really there. The saved transcript reads in paragraphs
+  and keeps its full stops and question marks. The Meetings page lists each
+  meeting's date and adds **Copy notes**, **Copy transcript**, **Show in
+  Finder** and **Write the notes again**.
+- **unreleased (2026-12-02)** — **Meetings, second pass.** A meeting recorded
+  in a room, where every line arrives through one microphone, is no longer
+  written up as one person talking. A meeting Memoe crashed or was killed in
+  the middle of can have its notes written from the transcript it left. A
+  recording nobody is talking into asks whether to stop after ten quiet
+  minutes and stops after thirty. The call's audio follows a change of
+  headphones at once instead of after twenty seconds of silence, and more
+  than twice in one meeting. The Meetings page has a search over notes and
+  transcripts.
+- **unreleased (2026-12-02)** — **Meetings in a room.** When nothing came
+  from a call, the voices on the microphone are told apart and numbered, and
+  yours is recognised from the voice Moe already knows; when it cannot be
+  sure, **This is me** on the meeting's page settles it. On every meeting, a
+  change of speaker no longer cuts a word in half ("Janu / ary") and lands
+  on the end of the sentence when one is a word or two away.
+- **unreleased (2026-12-02)** — **The confirmation sheet is redrawn and
+  hangs from the notch.** It was a paper-coloured card that stepped around
+  Memoe's own windows, so it landed somewhere different each time, often at
+  the side (the owner: "not in the center. It's just not clear"). It is now
+  in the island's black, top centre, above the island, every time; it asks
+  one question with the person or site in it; **Always allow** and **Allow
+  everything this session** are a tick box, so the buttons are only no and
+  yes; the tool's name is no longer printed on it. Two cards can no longer
+  land on the same pixels, by a lock per place.
+- **unreleased (2026-12-02)** — **Talking or typing to Moe while a
+  confirmation sheet is up sets the sheet aside.** A typed message used to
+  wait until the sheet was answered, and a spoken one interrupted the task
+  but could leave the sheet on screen for minutes; either way the person had
+  to press Cancel before Moe could change anything (the owner's note of
+  2026-10-05). The app now tells the sheet to step aside: it leaves without
+  an answer, nothing is sent, no note is left, and what was said is Moe's
+  next message. Stop closes it as well.
+- **unreleased (2026-12-02)** — **Pressing the talk key shows Moe at once,
+  even when echo cancellation has to be set up.** Setting it up took about a
+  second on the app's main thread, so the first press after another app had
+  used the microphone showed nothing for that second. It is set up on its own
+  thread now; the press is blocked for about a tenth of a second.
+- **unreleased (2026-12-02)** — **The arrow beside the notch comes out the
+  first time.** An exit reported while the pointer was still resting on the
+  notch cancelled it, and it waited for a second hover. Where the pointer
+  actually is decides now.
+- **unreleased (2026-12-02)** — **A far-end voice the microphone barely
+  picked up is no longer written under "you" in a meeting transcript.** The
+  newer speech model hears what echo cancellation leaves behind as different
+  words from the other side's own, so the word-for-word check stopped
+  catching it. The loudness under each line is checked as well now: far too
+  quiet to be someone speaking, while the other side is talking several
+  times louder.
+- **unreleased (2026-12-02)** — **Moe gives the microphone back the moment
+  another app starts using it.** Moe used to stop echo cancellation between
+  conversations but leave it set up, and that alone kept a Mac's built-in
+  microphone in a different mode for every app until Moe quit, so the other
+  side of a call could barely hear you. Now it stays set up only while no
+  other app is on the microphone, and Moe lets go as soon as one starts (a
+  third of a second, measured). A turn right after that sets it up again and
+  hears your first words through a second reader meanwhile. A first version
+  (2026-11-30) let go after every turn; measured, that cost each turn about
+  a third of a second of its first word, so it was replaced before release.
+  Two ways the app could freeze while the microphone changed hands were
+  found and removed on the way.
+- **unreleased (2026-11-30)** — **Two settings saved at once are both kept.**
+  Each save replaced the whole settings file, so the last one could put the
+  other back to what it was. Moe now checks for another change just before
+  saving and starts again from the newest settings. After three tries it says
+  it couldn't save.
+- **unreleased (2026-11-30)** — **The list of tools Moe looks up when needed
+  follows Hermes v0.23.5.** Connection setup joined it. Speech stays ready to
+  use. A list somebody changed is kept.
+- **unreleased (2026-11-30)** — **Two settings changes at once no longer
+  undo each other's check.** Before Moe saves Hermes's settings, Hermes tries
+  a copy of them. Each change first cleared away every old copy, including
+  one another change was still using, and that change could then fail with
+  "Hermes rejected the merged config". Moe now leaves a copy alone while its
+  change is running, and still clears one whose change was cut off.
+- **unreleased (2026-11-30)** — **A slow start isn't emailed as an answer.**
+  Hermes v0.23.5 has two new notes of its own for a reply that is slow to
+  start. By email, the one saying it was cancelled now reads as a reply Moe
+  couldn't finish, and the one saying it is still starting isn't sent. This
+  starts when the cloud service is next updated. Notices in a chat set not to
+  be remembered are also left out of Moe's log, and so are the words of a
+  turn picked up after a restart.
+- **unreleased (2026-11-30)** — **Quitting Moe leaves a browser it didn't
+  start alone.** Moe closes the browser it drives when it stops, and it did
+  that even when it had only joined a Hermes that was already running, which
+  went on without its browser. Now it closes the browser only when it started
+  that Hermes itself.
+- **unreleased (2026-11-29)** — **The new Hermes makes no paid calls just to
+  keep a chat ready.** Hermes v0.23.5 can ask your model again between
+  messages, only so the next answer is quicker and cheaper, and on an API key
+  each one is billed. Moe turns that off unless you have set it yourself.
+  Nothing else about how answers are kept ready changes.
+- **unreleased (2026-11-29)** — **Stop ends the work, and the next message
+  doesn't carry it on.** Stopping Moe closed its connection to the work, but
+  the work could carry on, in Chrome for example, with your next message
+  waiting behind it. Stop now ends that answer and the browser script it is
+  running, and your next message starts after it. Helpers working in the
+  background keep going, as before, and so can a program Moe was asked to
+  leave running.
+- **unreleased (2026-11-29)** — **One browser card says everything a step
+  would do.** If one step would do two things Moe asks about, such as buying
+  something and deleting something, the card named only the first. It now
+  names both, and there are no extra cards.
+- **unreleased (2026-11-29)** — **A meeting keeps its recording if its notes
+  could not be saved.** With recordings set to be deleted after the notes are
+  written, the recording went even when saving the notes failed. A recording
+  that could not be deleted is also no longer marked as deleted.
+- **unreleased (2026-11-29)** — **More is left out for a chat set not to be
+  remembered.** Moe's log keeps the length of what was said in that chat
+  instead of the words, in the places found so far, and a message sent while
+  the setting is on isn't kept to pick up after a restart.
+- **unreleased (2026-11-29)** — **Cleaning up a Slack conversation no longer
+  risks a reply.** Moe could remove the words of a Slack turn before its reply
+  was safely recorded. If Moe stopped at that moment, the reply could be lost,
+  and a direct Slack connection could get the "no verbatim copy kept" note
+  instead. A turn cut off by a restart could also lose its words before the
+  next one read them. Moe now waits until the words can't be needed to send or
+  recover a reply, and tries again every few minutes, so words can stay
+  longer: until a message is answered or its conversation ends, for example.
+  Replies already replaced by the note are not changed.
+- **unreleased (2026-11-29)** — **Two files on the Mac no longer get new
+  Slack words.** When Moe learned something from a Slack message, it saved
+  parts of the message and reply next to it. It also copied Slack messages
+  that mentioned a promise into a list it checks for commitments. Both now
+  leave the words out. Moe still learns from Slack. What it learns is in its
+  memory and can appear in the weekly digest, but not as "Noted" under an
+  answer. It no longer finds promises in Slack messages by itself. Text
+  already in these files stays.
+- **unreleased (2026-11-29)** — **Moe no longer reads a conversation again
+  when it ends.** That check looked for things left open, and it is off
+  until its privacy has been reviewed. Moe still writes down what is left
+  open as you say it, and keeps every follow-up it already has.
+- **unreleased (2026-11-29)** — **The docs now say when Slack messages can
+  stay in the conversation history.** They said Moe removes them after it
+  replies. Stopping Moe or using /new can leave a message there, and other
+  problems can leave messages or bring them back. Both places in the docs now
+  say so. Nothing in the app changed; the fixes are being worked on.
+- **unreleased (2026-11-29)** — **The docs now say what can remain of a
+  Slack conversation.** They said the words were removed. They are removed
+  from the conversation history, but some copies can remain in Moe's internal
+  records and logs. Both places in the docs now say so or link to it. Nothing
+  in the app changed; the fix is being worked on.
+- **unreleased (2026-11-29)** — **Pointing at the notch shows an arrow
+  instead of opening the panel.** A small **⌄** slides out on the right, and
+  clicking it or the notch opens the panel, in meetings too. With the chat in
+  its own window, a click brings that window forward. **When you point at the
+  notch**, in Voice › More, replaces **Hovering the notch opens it**: *Show an
+  arrow*, *Open the panel* or *Do nothing*. If the old switch was off, it is
+  now *Do nothing*; otherwise it is *Show an arrow*. Beside **Stop**, a long
+  app name may be cut a little sooner, so **Stop** stays put when the arrow
+  comes out.
+- **unreleased (2026-11-29)** — **Moe makes sure it is talking to its own
+  WhatsApp link.** The next version of the link asks for a private key. Once
+  there is one, Moe checks that what is answering is its own link before it
+  uses the key or sends a message, and sends nothing if it can't tell.
+  WhatsApp on this Mac says what is wrong and what to do. If the link stops
+  answering partway through a send, Moe says the message may have gone and
+  never sends it twice by itself. The send check also refuses commands and
+  file reads that name the key's file. Works with the link in today's Memoe
+  too.
+- **unreleased (2026-11-29)** — **You can select part of the text in the
+  panel under the notch.** Moe's answers could not be selected by dragging.
+  Now you can drag across part of an answer and copy it, in the notch, Chat
+  and the popped-out chat. Moe's own notes and the opened steps in the notch
+  can be selected too. The panel no longer folds while you are dragging or
+  while words are selected in it, and a click on an answer still keeps a
+  hovered panel open.
+- **unreleased (2026-11-29)** — **Moe is more careful with work you haven't
+  saved.** It closes and saves through the app's own menus and shortcuts
+  instead of a script. It asks you what to do with unsaved changes, and
+  leaves quitting apps to you. Looking through an app's menus works again,
+  and so does keeping a screenshot or clip while Moe records a meeting.
+- **unreleased (2026-11-29)** — When an update brings a new version of the
+  engine Moe runs on, Moe can now check the copy inside the app without the
+  internet. Other parts of the update may still need it.
+- **unreleased (2026-11-29)** — Pressing Cancel just as a Claude sign-in
+  starts no longer opens the sign-in page anyway.
+- **unreleased (2026-11-29)** — **Settings › Permissions shows Moe's screen
+  helper.** CuaDriver, the helper that clicks and types for Moe, has its own
+  Accessibility and Screen Recording switches, and nothing in Settings showed
+  them. Both are there now, with **Allow…** to have macOS ask for what is
+  missing.
+- **unreleased (2026-11-29)** — **Telegram says why before you sign in, too.**
+  On a Mac not signed in to Memoe, every failure making a bot still read
+  "Check the network". It now gives the same reasons as a signed-in Mac, and
+  both also say when the service didn't answer in time, can't make bots right
+  now, or the secure connection failed.
+- **unreleased (2026-11-29)** — **Two scheduled jobs with the same name both
+  show on your cloud computer.** The second used to take the first one's
+  place there, and deleting either removed both. Jobs merged that way are
+  separated again once your cloud computer is updated. A one-time reminder
+  whose time has passed is also no longer reported as updated on every sync.
+- **unreleased (2026-11-29)** — **The microphone closes after a turn.** With
+  nothing listening, Moe used to keep the microphone open for another minute
+  without echo cancellation. On some Macs that microphone often sent nothing,
+  so Moe restarted it up to three times and could show *Microphone not
+  working*. It now closes about a second after the turn is over. Why it went
+  quiet is not known, so it can still happen with "Hey Moe" on; the log now
+  records more when it does. Also: something you say while the accurate
+  listener is still loading is no longer dropped just because the quick one
+  wrote no words, and a failed read no longer throws away words already
+  heard.
+- **unreleased (2026-11-27)** — Signing in with Claude from Settings › Brain
+  (or for your cloud computer) downloads Claude Code itself when it is
+  missing, the way the welcome always did, instead of stopping at "Claude
+  Code isn't installed on this Mac yet." And the box for the code the
+  sign-in page shows now appears with the newest Claude Code, alongside the
+  link to the page, instead of the sheet loading forever.
+- **unreleased (2026-11-25)** — **Moe hears names, and hears better.** The
+  people, places and companies Moe remembers are names its listener listens
+  for, on every plan, with nothing to set up. **Hear the names in my
+  Contacts** is in Settings › Voice › More › Starting, for talking to Moe;
+  it starts on where Memoe can already read Contacts and asks
+  only when you turn it on. The listener on this Mac is a newer, more
+  accurate one (on Moe's own test turns: about the same in a quiet room,
+  better in a room, and roughly half the mistakes with a second voice
+  nearby); a Mac with the earlier one keeps it until the new one has
+  downloaded. Meeting speaker names keep working offline after the update.
+- **unreleased (2026-11-25)** — **Hearing, right after Moe starts.** While
+  the accurate on-device listener is still getting ready, the panel says
+  *Getting the accurate model ready…* under your words instead of saying
+  nothing, and on paid plans the first turns after a launch are heard by
+  premium hearing rather than the quick listener. Each turn now leaves one
+  line in Moe's log saying which listener heard it and how long it took.
+- **unreleased (2026-11-25)** — **Connected services stay in reach, whatever
+  brain you use.** On a ChatGPT plan, an API key or your own endpoint, Moe
+  could say Gmail or Calendar "isn't connected" right after the row said it
+  was; the services you have connected are now always in Moe's reach. A
+  Google row no longer says *Working* while Moe cannot use it: it asks you to
+  press **Connect**, which tries again. A scheduled job's message or click no
+  longer waits five minutes on a confirmation nobody sees when Moe runs on
+  one of those brains; it asks you in your inbox, as it already did on a
+  Claude plan. And "remind me on Telegram" is read from the conversation it
+  was said in.
+- **unreleased (2026-11-25)** — Builds no longer depend on Microsoft's
+  ONNX Runtime Swift package, which was removed from GitHub (with its
+  download host) around 2026-11-17: ONNX Runtime 1.24.2 is vendored, macOS
+  slice only, from an archive matching Microsoft's published checksum.
+  Nothing changes for anyone using Memoe.
+- **unreleased (2026-11-25)** — **Long tasks run as long as you allow on
+  every provider.** On a ChatGPT plan, a key or a model on this Mac, a long
+  task was wound down after about eight minutes, and *Longest it works on one
+  thing* was only shown on a Claude plan. The setting now shows for every
+  provider and is obeyed by each.
+- **unreleased (2026-11-25)** — **Connecting a Google service the first time
+  says what it is doing.** One label used to cover three slow steps, and a
+  failure showed the raw error. Each step now has its own line, and a failure
+  says which step and what to do.
+- **unreleased (2026-11-25)** — **A plan's usage limit says when it lifts.**
+  It used to read "busy right now, ask me again in a few minutes" for hours.
+  Moe now says it is the usage limit, on any provider, and when it lifts.
+- **unreleased (2026-11-25)** — **Telegram pairing waits for the bot.** The
+  sheet used to ask you to message your new bot before Moe had started it,
+  and then wait forever. It now waits until the bot is running, and after two
+  minutes with no message says what to try.
+- **unreleased (2026-11-25)** — **A browser download that fails says so.**
+  It used to fail silently and wait for the next launch. A card now says it
+  didn't arrive, with **Install** to try again, and Moe retries once on its
+  own in the same session.
+- **unreleased (2026-11-25)** — **Telegram says why a bot couldn't be made.**
+  Every failure used to read "Check the network". A busy service, an outage
+  and a refusal now each have their own sentence.
+- **unreleased (2026-11-25)** — **The browser arrives in the first session.**
+  On a fresh copy, the browser Moe uses for web pages was only fetched at the
+  second launch. It now starts downloading as soon as the part that thinks is
+  in place.
+- **unreleased (2026-11-25)** — **Signing in waits for Moe to be ready.**
+  After signing in with a ChatGPT plan, the welcome used to jump to Say hello
+  while Moe was still switching over, so the first question could be refused.
+  It now shows *Getting Moe ready…* until Moe is up on the plan you chose.
+- **unreleased (2026-11-25)** — **Jobs handed to a helper are visible.**
+  Each one shows live under the answer that handed it off (running time and
+  its current step, or when it last showed signs of life), as *1 job running
+  · 4m* on the island at rest, and as *Handed off* in Activity. A helper that
+  fails or never reports back now says so instead of vanishing.
+- **unreleased (2026-11-25)** — **"Running in the background" is checked.**
+  An answer that says work is carrying on, from a turn that handed nothing
+  off and scheduled nothing, gets the one nudge to start it; if the second
+  go starts nothing either, the chat says *Moe said it would do this but
+  didn't start*, with Retry.
+- **unreleased (2026-11-25)** — **A stuck answer shows, then stops.** After
+  90 seconds with nothing real back, the working line turns amber with *No
+  progress for 1:40*, Stop and Try again; after five minutes (twenty with a
+  step still running) the attempt is ended as stalled, said in the chat with
+  Retry, and listed in Activity. The connection's keepalives no longer count
+  as progress, which had let *Working* stand for up to an hour.
+- **unreleased (2026-11-25)** — **Moe knows when your Chrome is connected,
+  and uses it.** On a fresh install the Chrome row said Connected while Moe
+  said it was not, skipped your Chrome, and failed. Moe's list of what is
+  connected now names your Chrome; Moe can use it in any conversation, even
+  one started before you connected it; it prefers your Chrome for anything
+  that needs your sign-ins; and when its own browser cannot start yet, it
+  works in your Chrome instead. Several Chrome profiles can be connected at
+  once (the row counts them and lets you pick one), and Chrome Beta, Canary,
+  Chromium, Brave and Edge are set up too. Fork: tools/browser_use_cli.py
+  (`where` always in the schema, own-browser fallback),
+  tools/browser_chrome_bridge.py (bridge-<pid>.json per host),
+  tools/browser_chrome_extension.py (read_bridges, install-host --all,
+  browser.chrome_extension.profile), extension 0.2.3 (profileId).
+- **unreleased (2026-11-23)** — **Meeting heads-ups from Away come at the
+  right time.** While the Mac was off, the cloud machine read the calendar's
+  times as UTC and said "starts in 10 minutes" about five hours early. Away
+  now runs on the Mac's timezone, so reminders, quiet hours and "today" match
+  the Mac.
+- **unreleased (2026-11-16)** — **An idle Moe no longer changes your
+  microphone.** Echo cancellation used to stay running (only paused) for a
+  minute after every turn and all day with "Hey Moe" on, which gave every
+  other app on the built-in microphone a quieter, processed sound. It now
+  runs only for a turn or while Moe speaks; between turns the microphone is
+  plain or closed. A press starts being heard ~180 ms after it.
+- **unreleased (2026-11-15)** — **Speaking speed.** 1× to 2×, in Settings ›
+  Voice and on a button beside ▶ on the notch; it changes an answer already
+  being spoken, and keeps the voice's pitch.
+- **unreleased (2026-11-15)** — **+ in the notch opens its menu.** Pressing
+  + on the notch did nothing; it now shows Photos, Files, Take a Screenshot
+  and Paste from Clipboard.
+- **unreleased (2026-11-15)** — **Scrolling the chat while Moe answers
+  stays where you put it.** Every new word used to pull the chat back to the
+  answer; now it follows again with the next message.
+- **unreleased (2026-11-14)** — **The cloud browser is offered to Moe.** The
+  cloud computer's browser was installed and never offered, because Hermes
+  offers it only beside the shell and Away had the shell cut. The shell is on
+  there now (owner decision), as a separate user that cannot read the
+  machine's files, has no credentials and no network but the browser's port;
+  the browser is a third user. Behind it, the Mac's deny list respelled for the
+  machine and the same send gate; docs/AWAY-BROWSER.md has what it reaches.
+  No page text changed: the pages already described the browser.
 - **unreleased (2026-11-14)** — **Moe knows five more settings**: the
   ten-minute look at what's connected (it can turn that off for you; on asks
   first), the daily read-back and keeping what it learns as memory, which

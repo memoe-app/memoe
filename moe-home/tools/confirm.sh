@@ -300,6 +300,15 @@ PY
       echo "cancelled by user — nothing was sent" >&2
       exit 1
       ;;
+    8)
+      # Set aside: the person said something to Moe instead of answering.
+      # Never the other dialog, and never a send. The "not sent — " line is
+      # what the hook hands the model (NOT_SENT_WHY), so it says what to do:
+      # nothing, until that message arrives.
+      mark_answered
+      echo "not sent — the person did not answer this card: they said something to Moe instead, and that is the next message. Nothing was sent. Say nothing more now; when their message arrives, do what it asks (if it changes this, make the change and ask again)" >&2
+      exit 8
+      ;;
     7)
       # Withdrawn. Never the other dialog: whoever asked has gone, and a
       # second card for nobody is the orphan this exit exists to prevent.

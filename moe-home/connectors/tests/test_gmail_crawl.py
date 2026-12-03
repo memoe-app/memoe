@@ -95,3 +95,31 @@ class ParseFetchTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheAskKeyPipeReachesTheGate(unittest.TestCase):
+    """Away, confirm.sh's yes is checked with a key on an inherited pipe
+    (MOE_ASK_KEY_FD); `confirm` must hand it on, or every send is refused."""
+
+    def test_confirm_sh_can_read_the_key(self):
+        import tempfile
+        real = gmail.confirm_script
+        r, w = os.pipe()
+        os.write(w, b"k" * 64)
+        os.close(w)
+        os.environ["MOE_ASK_KEY_FD"] = str(r)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "confirm.sh")
+                with open(path, "w") as f:
+                    f.write("#!/bin/bash\nexec python3 -c 'import os,sys; "
+                            "d=os.read(int(os.environ[\"MOE_ASK_KEY_FD\"]),128); "
+                            "sys.exit(0 if d==b\"k\"*64 else 7)'\n")
+                os.chmod(path, 0o755)
+                gmail.confirm_script = lambda: path
+                approved, _ = gmail.confirm("me@x.com", "d@e.com", "s", "b")
+        finally:
+            gmail.confirm_script = real
+            os.environ.pop("MOE_ASK_KEY_FD", None)
+            os.close(r)
+        self.assertTrue(approved)

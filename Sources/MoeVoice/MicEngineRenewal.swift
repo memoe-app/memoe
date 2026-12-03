@@ -44,12 +44,14 @@ public enum MicEngineRenewal {
     public enum Reason: Equatable, Sendable, CustomStringConvertible {
         case lastStartFailed
         case voiceProcessingOff
+        case microphoneClosed
         case staleFormat(node: AudioShape, device: AudioShape)
 
         public var description: String {
             switch self {
             case .lastStartFailed: return "the last start on this engine failed"
             case .voiceProcessingOff: return "voice processing goes off, which this engine cannot do in place"
+            case .microphoneClosed: return "the microphone is closed, so its voice processing is let go"
             case .staleFormat(let node, let device): return "its input reads \(node), the microphone is \(device)"
             }
         }

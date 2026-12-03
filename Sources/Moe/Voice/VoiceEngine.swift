@@ -47,6 +47,8 @@ final class VoiceEngine {
         frontEnd.noteMicrophone(dead: dead, message: message)
     }
     var onLoadProgress: ((String) -> Void)?
+    /// The accurate model came up (or went): `hearingNote` may have changed.
+    var onHearingChanged: (() -> Void)?
     var onConversationEnded: (() -> Void)?
     /// The window has gone quiet: show the offer to close it. The island
     /// answers with `keepListening()` or `dismissConversation()`.
@@ -303,7 +305,17 @@ final class VoiceEngine {
     private var listenReady = false
     /// The accurate re-read. Until it is up, the endpointer's own
     /// transcript carries the turn — rougher, and immediate.
-    private var accurateReady = false
+    private var accurateReady = false {
+        didSet { if accurateReady != oldValue { onHearingChanged?() } }
+    }
+
+    /// The quiet island line for a turn heard while the accurate model is
+    /// still loading (`HearingNote`), or nil. Asked whenever the state or
+    /// `onHearingChanged` says it may have changed.
+    func hearingNote(listening: Bool) -> String? {
+        HearingNote.line(listening: listening, accurateReady: accurateReady,
+                         cloudReads: stt.cloudReads(locale: config.locale))
+    }
     /// The accurate read started on the VAD's edge, before the turn is
     /// decided — `ProgressiveRead` (MoeVoice) has the reasoning and the
     /// numbers. Claimed in `.transcribe`, synchronously, before the
@@ -495,6 +507,7 @@ final class VoiceEngine {
         // other app — is switched off in the front end now. Open-mic
         // listening does not work without it.
         frontEnd.echoCancellation = true
+        frontEnd.setSpeakingSpeed(config.speakingSpeed)
         spotter = WakeSpotter(phrases: config.wakePhrases)
         englishTurnTaking = SpeechLanguages.usesEnglishTurnTaking(config.locale)
         // The streaming recogniser is English: in another language its lack
@@ -1157,6 +1170,10 @@ final class VoiceEngine {
         guard !externalInput, listenReady,
               AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
         if machine.state == .off {
+            // A press is a turn until it proves to be a tap: the microphone
+            // comes up through voice processing from the press, so the
+            // first syllable is heard the way the rest of the turn is.
+            frontEnd.setTurn(true)
             do { try frontEnd.start() } catch { Log.write("hold: could not warm the graph — \(error)") }
         }
     }
@@ -1164,6 +1181,7 @@ final class VoiceEngine {
     /// The press `warmHold` was for turned out to be a tap: let the graph go
     /// as it would have, had it never been started.
     func coolHold() {
+        frontEnd.setTurn(Self.needsCanceller(machine.state))
         if machine.state == .off { frontEnd.scheduleTeardown(after: idleTeardownSeconds) }
     }
 
@@ -1534,18 +1552,23 @@ final class VoiceEngine {
             Log.write("voice: \(Self.name(before)) → \(Self.name(machine.state))")
             onStateChange?(machine.state)
             if Self.mayTalk(in: machine.state) { flushHeldSpeech() }
-            frontEnd.setVoiceProcessingBypassed(!Self.needsCanceller(machine.state))
+            frontEnd.setTurn(Self.needsCanceller(machine.state))
         }
     }
 
     /// Does the voice-processing unit have anything to do in this state?
     ///
-    /// Apple's voice-processing unit costs about a fifth of a CPU core
-    /// whenever it is running (`AudioFrontEnd.setVoiceProcessingBypassed`
-    /// has the measurements), and a profile of an idle Moe found 78% of its
-    /// CPU inside it. An idle Moe sits in `standby` — wake word armed, mic
-    /// open, nothing happening — so bypassing it there is the whole saving,
-    /// and it is kept.
+    /// False means the unit is not running at all (`AudioFrontEnd.setTurn`):
+    /// a running voice-processing unit holds the built-in microphone in its
+    /// processed mode for every app on the Mac, so between turns Moe's
+    /// microphone is plain — or closed. It also costs about a fifth of a CPU
+    /// core whenever it runs, and a profile of an idle Moe once found 78% of
+    /// its CPU inside it. An idle Moe sits in `standby` — wake word armed,
+    /// mic open, nothing happening — and that is plain.
+    ///
+    /// (Until 2026-11-16 the unit stayed running and was only *bypassed*
+    /// in the idle states; what follows is from that time and still holds
+    /// for which states need it.)
     ///
     /// Everywhere else the unit stays on, and not only for the echo
     /// canceller. The bypass property switches off *all* of the uplink
@@ -1898,7 +1921,15 @@ final class VoiceEngine {
                     // long as it takes to load — which is the wait this
                     // whole staging exists to remove. The endpointer has
                     // already written down what it heard; use that.
-                    if await self.accurateReady {
+                    let audioSeconds = Double(audio.count) / AudioPipeline.rate
+                    let mayRead = TurnEngine.mayReadAccurately(accurateReady: await self.accurateReady,
+                                                               cloudReads: self.stt.cloudReads(locale: self.config.locale))
+                    // No live words is not proof that nothing was said.
+                    let waits = !mayRead && TurnEngine.shouldWaitForAccurate(live: fallback, level: Self.rms(audio))
+                    if waits {
+                        Log.write("turn: no live words and the accurate model is still loading — waiting for it")
+                    }
+                    if mayRead || waits {
                         let scored = await self.accurateRead(audio, early: early)
                         text = scored.text
                         // The fallback used to fire here too, and it was the
@@ -1922,17 +1953,17 @@ final class VoiceEngine {
                         // island, so dropping the turn here is Moe losing
                         // something it visibly had. `TurnPolicy.transcript`
                         // is the rule and carries the incident.
-                        let outcome: ReadOutcome = scored.timedOut ? .neverAnswered
+                        let outcome: ReadOutcome = scored.neverAnswered ? .neverAnswered
                                                                    : .answered(scored.text)
                         text = TurnPolicy.transcript(read: outcome, live: fallback)
-                        if !scored.timedOut, QuietTurnPolicy.liveWordsOutrankEmptyRead(
+                        if !scored.neverAnswered, QuietTurnPolicy.liveWordsOutrankEmptyRead(
                             read: scored.text, readConfidence: scored.confidence,
                             live: fallback, level: level) {
                             Log.write("turn: the re-read came back empty and unsure — the live recogniser's "
                                       + "\(fallback.split(separator: " ").count) word(s) stand")
                             text = fallback
                         }
-                        if scored.timedOut {
+                        if scored.neverAnswered {
                             self.turnConfidence = nil
                             if TurnPolicy.fellBackToLiveWords(read: outcome, live: fallback) {
                                 Log.write("turn: the re-read never came back — the live recogniser's "
@@ -1954,9 +1985,20 @@ final class VoiceEngine {
                             Log.write("turn: too quiet and too unsure to be a request — treated as nothing said")
                             text = ""
                         }
+                        // Whose words went on: the read's engine, unless the
+                        // live words were kept over it just above.
+                        let stood = !text.isEmpty && text == fallback && text != scored.text
+                        let engine = stood ? .endpointerFallback
+                            : (scored.engine ?? SpeechRouter.localEngine(for: self.config.locale))
+                        Log.write(TurnEngine.logLine(engine, audioSeconds: audioSeconds,
+                                                     ms: stood ? nil : Self.msInt(since: began),
+                                                     why: stood ? (scored.neverAnswered ? "the read never came back"
+                                                                                   : "the read was empty and unsure") : nil))
                     } else {
                         text = fallback
                         Log.write("turn: accurate model still loading — the endpointer's words stand")
+                        Log.write(TurnEngine.logLine(.endpointerFallback, audioSeconds: audioSeconds, ms: nil,
+                                                     why: "the accurate model is still loading"))
                     }
                 }
                 // Stopped while it was being read — a double-tap, a dismiss, a
@@ -1977,7 +2019,7 @@ final class VoiceEngine {
                 // whole of it is read: which check said so, for the trace.
                 var afterRead: BargeInDecision.Check? = wasBargeIn && cleaned.isEmpty ? .readEmpty : nil
                 if inWindow, !moeAsked, TurnPolicy.isBackchannel(cleaned, seconds: seconds) {
-                    Log.write("heard: backchannel \"\(cleaned)\" — ignored")
+                    Log.write("heard: backchannel \"\(LoggedWords.show(cleaned))\" — ignored")
                     cleaned = ""
                     afterRead = .backchannel
                 } else if wasBargeIn, !cleaned.isEmpty,
@@ -2029,7 +2071,7 @@ final class VoiceEngine {
                                                    overAReply: wasBargeIn)
                     if cleaned.isEmpty, afterRead == nil { afterRead = .addressee }
                 } else {
-                    Log.write("heard: \"\(cleaned)\"")
+                    Log.write("heard: \"\(LoggedWords.show(cleaned))\"")
                     if !cleaned.isEmpty, !isFollowUp, !wasBargeIn {
                         self.openedSession(with: audio, seconds: seconds, wake: isWake)
                     }
@@ -2167,7 +2209,7 @@ final class VoiceEngine {
             // The Conductor re-queues from the last sentence heard; what
             // arrived during the interruption is superseded by that.
             heldSpeech.removeAll()
-            Log.write("turn: false interruption — resuming from \"\(speech.heardText.suffix(40))\"")
+            Log.write("turn: false interruption — resuming from \"\(LoggedWords.show(speech.heardText.suffix(40)))\"")
             onResumeReply?()
             // Nothing left to say (all of it had been heard): the reply's
             // audio is over, and the machine must hear that.
@@ -2390,7 +2432,7 @@ final class VoiceEngine {
                 }
                 speechSinceWake = true
             }
-            if !said.isEmpty { Log.write("eou: \"\(said)\"") }
+            if !said.isEmpty { Log.write("eou: \"\(LoggedWords.show(said))\"") }
             lastStreamingText = text
             feed(.endOfUtterance(text))
         }
@@ -2902,6 +2944,11 @@ final class VoiceEngine {
         guard await Self.requestMicrophone() else { return .unavailable(Self.micDeniedMessage) }
         await loadModels()
         guard modelsReady else { return .unavailable("Moe's speech models are still loading.") }
+        // The whole test is one turn: the room and the playback are both
+        // measured through voice processing, or the floor would be the
+        // plain microphone's and every Mac would show a leak.
+        frontEnd.setTurn(true)
+        defer { frontEnd.setTurn(Self.needsCanceller(machine.state)) }
         do { try frontEnd.start() } catch {
             return .unavailable("The microphone is unavailable: \(error.localizedDescription)")
         }
@@ -3213,7 +3260,7 @@ final class VoiceEngine {
                             anchor.map { String(format: "%.2f", $0) } ?? "-")
         switch verdict {
         case .directed:
-            Log.write("heard: \"\(text)\" — for Moe (\(by); \(detail))")
+            Log.write("heard: \"\(LoggedWords.show(text))\" — for Moe (\(by); \(detail))")
             pendingUnsure = nil
             let decided = trace?.decidedBy ?? ""
             trace?.decidedBy = decided + " addressee:\(by)"
@@ -3396,14 +3443,14 @@ final class VoiceEngine {
             do {
                 let r = try await self.stt.transcribeScored(samples16k: audio16k,
                                                             locale: self.config.locale)
-                return Heard(text: r.text, confidence: r.confidence)
+                return Heard(text: r.text, confidence: r.confidence, engine: r.engine)
             } catch is CancellationError {
                 // An early read the turn did not need, or the deadline's
                 // own cancel after it has already answered. Not a failure.
                 return Heard()
             } catch {
                 Log.write("accurate transcription failed: \(error)")
-                return Heard()
+                return Heard(failed: true)
             }
         }
         // Whichever comes first, and the loser is never waited for. A task
@@ -3428,6 +3475,8 @@ final class VoiceEngine {
     struct Heard: Sendable {
         var text: String = ""
         var confidence: Float?
+        /// Whose words `text` is (`TurnEngine`); nil when nothing answered.
+        var engine: TurnEngine?
         /// The deadline won: the model never answered at all.
         ///
         /// Not the same fact as an empty `text`, and the difference is the
@@ -3437,6 +3486,10 @@ final class VoiceEngine {
         /// it throws away words that were heard, shown on the island, and
         /// are still in hand.
         var timedOut = false
+        /// The engine threw. Also no answer: an error says nothing about
+        /// what was said, so it must not erase the live words either.
+        var failed = false
+        var neverAnswered: Bool { timedOut || failed }
     }
 
     private final class FirstResult: @unchecked Sendable {
@@ -3782,6 +3835,10 @@ final class VoiceEngine {
         + "Turn it on in System Settings › Privacy & Security › Microphone."
 
     /// "820 ms" / "2.4 s".
+    nonisolated static func msInt(since start: Date) -> Int {
+        Int((Date().timeIntervalSince(start) * 1000).rounded())
+    }
+
     nonisolated static func ms(since start: Date) -> String {
         let s = Date().timeIntervalSince(start)
         return s < 1 ? "\(Int(s * 1000)) ms" : String(format: "%.1f s", s)

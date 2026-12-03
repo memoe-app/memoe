@@ -33,6 +33,11 @@
 
 set -uo pipefail
 
+# The app, for what needs its permissions (`menus`) or its meeting. Went
+# missing on 2026-09-06 with the hands-off guard, and under `set -u` every one
+# of those commands died on "unbound variable". Same default as apple.sh.
+MOE_BIN="${MOE_BIN:-/Applications/Memoe.app/Contents/MacOS/Moe}"
+
 SHOT_DIR="${MOE_SHOT_DIR:-$HOME/.moe/screen}"
 mkdir -p "$SHOT_DIR"
 
@@ -52,7 +57,8 @@ LOOKING
   apps                     what's running and visible
   where                    current mouse position
 
-DOING
+DOING (by hand, from a terminal. Moe acts through computer_use instead:
+       these commands skip the checks on quitting and sending)
   click X Y                click at screen coordinates
   doubleclick X Y
   rightclick X Y

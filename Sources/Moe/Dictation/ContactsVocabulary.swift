@@ -6,16 +6,54 @@ import MoeDictation
 /// (PRODUCT.md §4.1), so "shavon" comes out as "Siobhan" without anyone
 /// typing every colleague into vocabulary.txt.
 ///
-/// Off by default. Reading Contacts is a TCC prompt, and the one-click
-/// principle says Moe never prompts for anything the user didn't just ask
-/// for — so access is requested only when "Use my Contacts for names" is
-/// switched on, and then lazily, on the first refresh.
+/// Its default is `ContactsNames`: reading Contacts is a TCC prompt, and the
+/// one-click principle says Moe never prompts for anything the user didn't
+/// just ask for — so access is requested only when "Hear the names in my
+/// Contacts" is switched on, and on by default only where access is already
+/// granted. The names reach talking to Moe as well as dictation: the
+/// conversation's recogniser reads the same `Vocabulary.shared`.
 ///
 /// What is kept is decided by `ContactTerms.filter` (pure, tested); this
 /// file only fetches and caches. The cache is `~/.moe/vocabulary-contacts.txt`,
 /// mode 0600, in the vocabulary file syntax, refreshed once a day, and
 /// deleted when the setting is switched off. `Vocabulary.shared` reads it as
 /// its lowest-priority source, so the user's own lines always win.
+/// Whether the names in Contacts are used, for talking and dictation alike.
+///
+/// Owner decision 2026-11-25: Moe hears names from its memory and from
+/// Contacts. Memory asks for nothing (`MemoryVocabulary`); Contacts is a
+/// permission, so its default follows what the person has already decided:
+///
+/// - they flipped the switch: that, either way;
+/// - they had turned names on for dictation before the switch moved: on;
+/// - otherwise **on exactly when Contacts access is already granted**, which
+///   reads without a prompt, and off when it has not been asked or was
+///   refused — the switch is visible under Voice, and turning it on is the
+///   moment macOS asks, with the reason in the row beside it.
+///
+/// Pure, so `ContactsNamesTests` can hold each case.
+enum ContactsNames {
+    enum Access: Equatable { case granted, notAsked, refused }
+
+    static func enabled(choice: Bool?, dictation: Bool, access: Access) -> Bool {
+        if let choice { return choice }
+        if dictation { return true }
+        return access == .granted
+    }
+
+    static func enabled(_ config: Config, access: Access = ContactsNames.access) -> Bool {
+        enabled(choice: config.contactsNamesForSpeech, dictation: config.dictationContactsNames, access: access)
+    }
+
+    static var access: Access {
+        switch CNContactStore.authorizationStatus(for: .contacts) {
+        case .authorized, .limited: return .granted
+        case .notDetermined: return .notAsked
+        default: return .refused
+        }
+    }
+}
+
 enum ContactsVocabulary {
 
     static let refreshInterval: TimeInterval = 24 * 60 * 60

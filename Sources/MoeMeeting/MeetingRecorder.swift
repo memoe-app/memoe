@@ -80,15 +80,64 @@ public final class MeetingRecorder {
             throw error
         }
         startedAt = Date()
+        followTheOutputDevice()
     }
 
     /// What the tap was pointed at, kept so it can be rebuilt.
     private var target: TapTarget = .allExceptSelf
 
+    // MARK: A change of headphones
+
+    private var outputWatch: OutputDeviceWatch?
+    private var outputSettle = OutputChangeSettle()
+    /// What happened when the output changed, for the log.
+    public var onOutputChange: ((String) -> Void)?
+
+    /// When the call has been on headphones (`HeadphoneRoute`).
+    private var isolation = MicIsolation()
+    private let isolationLock = NSLock()
+    public var isolatedRanges: [ClosedRange<Double>] {
+        isolationLock.withLock { isolation.ranges(until: elapsed) }
+    }
+    /// Read the output route and note it. Cheap; called every couple of
+    /// seconds, because plugging into the built-in jack changes the
+    /// device's data source and not the default device, so no
+    /// announcement of a new output arrives for it. Returns a line for the
+    /// log when the route changed.
+    public func noteRoute() -> String? {
+        let route = HeadphoneRoute.current()
+        let changed = isolationLock.withLock { isolation.note(headphones: route.headphones, at: elapsed) }
+        guard changed || !routeNoted else { return nil }
+        routeNoted = true
+        return route.headphones
+            ? "on headphones (\(route.label)) — the microphone hears only you"
+            : "on loudspeakers (\(route.label)) — the microphone can hear the call"
+    }
+    private var routeNoted = false
+
+    /// Rebuild the tap when the default output changes (`OutputDeviceWatch`).
+    /// On the main queue, like every other caller of `rebuildTap`.
+    private func followTheOutputDevice() {
+        outputSettle.built(on: AudioDevices.defaultOutput()?.uid)
+        outputWatch = OutputDeviceWatch(queue: .main) { [weak self] in
+            guard let self, self.isRecording else { return }
+            self.outputSettle.announced(at: self.elapsed)
+            DispatchQueue.main.asyncAfter(deadline: .now() + self.outputSettle.settle + 0.02) { [weak self] in
+                guard let self, self.isRecording else { return }
+                let now = AudioDevices.defaultOutput()
+                guard self.outputSettle.shouldRebuild(at: self.elapsed, currentOutput: now?.uid) else { return }
+                let line = self.rebuildTap()
+                self.outputSettle.built(on: now?.uid)
+                self.onOutputChange?("output is now \(now?.label ?? "unknown") — \(line)")
+            }
+        }
+    }
+
     /// Stops capture and closes both files (headers patched). Idempotent.
     public func stop() {
         guard stoppedAt == nil else { return }
         if isPaused { pauses.resume(at: elapsed) }
+        outputWatch?.stop(); outputWatch = nil
         tap?.stop(); tap = nil
         mic?.stop(); mic = nil
         systemSink?.close()
@@ -142,6 +191,9 @@ public final class MeetingRecorder {
     public func frames(_ stream: Stream) -> Int {
         (stream == .system ? systemSink : micSink)?.count ?? 0
     }
+
+    /// The microphone's dropouts over the meeting (`MicDropouts`).
+    public var micDropouts: MicDropouts { micSink?.dropouts ?? MicDropouts() }
 
     public func url(_ stream: Stream) -> URL { stream == .system ? systemURL : micURL }
 

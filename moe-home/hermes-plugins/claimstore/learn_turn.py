@@ -663,13 +663,15 @@ def persons_of(user_content, sweep) -> str:
 
 
 def learn_from_turn(store, user_content, assistant_content, *, targets, call, sweep,
-                    screen=True):
+                    screen=True, platform=""):
     """The whole per-turn step, shared by both memory providers: claimstore
     on the Mac and moe-ledger on the away machine (one Moe in two places,
     docs/PROACTIVE-MEMORY.md §0). ``sweep`` is moe-screen's sweep module, for
     ``persons_words`` and the Background thinking switch. The caller has
     already asked ``refusal``. ``screen`` is whether this device has a screen
-    to show "Noted" on. Never raises."""
+    to show "Noted" on. ``platform`` is the chat the turn came from: a Slack
+    turn is learned from like any other, but its words are not written beside
+    the fact (``NO_WORDS_PLATFORMS``). Never raises."""
     try:
         if store is None:
             return []
@@ -691,7 +693,10 @@ def learn_from_turn(store, user_content, assistant_content, *, targets, call, sw
         noted = learn(store, persons, assistant_content or "", known=known, call=call,
                       forgotten=forgotten_texts(store, targets))
         if noted and screen:
-            note_for_screen(noted, reply=assistant_content or "", said=persons)
+            if str(platform or "").strip().lower() in NO_WORDS_PLATFORMS:
+                note_for_screen(noted, marks=NO_ANSWER_MARKS)
+            else:
+                note_for_screen(noted, reply=assistant_content or "", said=persons)
         return noted
     except Exception as e:  # noqa: BLE001
         logger.info("claimstore: turn learning skipped: %s: %s", type(e).__name__, e)
@@ -772,6 +777,18 @@ def wait_idle(timeout: float = 5.0) -> bool:
 NOTED_FILE = "noted.jsonl"
 NOTED_KEEP = 200
 
+#: Chats whose words are never kept (docs/CHANNELS-CONNECTORS-DECISIONS.md §5b).
+NO_WORDS_PLATFORMS = frozenset({"slack"})
+#: What such a fact carries where its answer's words would be. Not nothing:
+#: the app hangs a fact that names no answer under whichever answer is last
+#: on screen (NotedLog.attach, for a line from an older learner), which is
+#: somebody else's answer. A tag and nothing else: the app takes tags out
+#: before it compares and never matches on nothing (``NotedLog.followed``),
+#: so this fits no answer at all, not even one that says it. The same for
+#: every such fact, made from nothing that was said. The fact is in Memory
+#: and the weekly digest.
+NO_ANSWER_MARKS = {"head": "<no-answer-words-kept>", "tail": "<no-answer-words-kept>"}
+
 
 def noted_path():
     import os
@@ -793,9 +810,10 @@ def reply_marks(reply: str) -> Dict[str, str]:
     return {"head": text[:160], "tail": text[-160:]} if text else {}
 
 
-def note_for_screen(noted, now=None, reply="", said=""):
+def note_for_screen(noted, now=None, reply="", said="", marks=None):
     """Append what was just noted, newest last, capped. Locked, and through
     a temp file of its own, so two sessions noting at once lose nothing.
+    ``marks`` stands in for the reply's own words (``NO_ANSWER_MARKS``).
     Never raises."""
     import fcntl
     import os
@@ -804,7 +822,7 @@ def note_for_screen(noted, now=None, reply="", said=""):
     try:
         path = noted_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        marks = reply_marks(reply)
+        marks = reply_marks(reply) if marks is None else marks
         with open(path + ".lock", "a") as lock:
             os.chmod(path + ".lock", 0o600)
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)

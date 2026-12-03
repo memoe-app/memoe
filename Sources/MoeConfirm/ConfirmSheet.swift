@@ -54,6 +54,11 @@ struct ConfirmSheet: View {
     /// default: the sentence above it is what a person decides on.
     @State private var showDetail = false
 
+    /// The tick under the question: "Always allow" on an act, "Allow
+    /// everything this session" on a session. Off every time a card opens;
+    /// when it is on, the answer button gives that wider answer.
+    @State private var remember = false
+
     /// The message and subject as the person has them now. Seeded from the
     /// request, compared against it on Send: the dialog was read-only from
     /// the day it was written, and the one thing a person could do with a
@@ -122,82 +127,79 @@ struct ConfirmSheet: View {
     /// other four were dead entries dressed as a list.
     private static let macNative = ["imessage"]
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-                .overlay(WindowDragStrip())   // the handle (WindowDrag.swift)
-            Rectangle().fill(Theme.rule).frame(height: Theme.Stroke.hair)
-            content
-            Rectangle().fill(Theme.rule).frame(height: Theme.Stroke.hair)
-            footer
-        }
-        .frame(width: 480)
-        .background(Theme.raised)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.sheet, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.sheet, style: .continuous)
-                .strokeBorder(Theme.ruleStrong, lineWidth: Theme.Stroke.edge)
-        )
+    // The card hangs from the notch in the island's own black, in both
+    // appearances (the owner's pick, 2026-12-02: the old paper card "shows up
+    // on the side of your screen… it's just not clear"). It is Moe asking, in
+    // the one place a person already looks for Moe.
+    private enum Ink {
+        static let ground = Theme.Island.ground
+        static let ink = Theme.Island.ink
+        static let ink2 = Theme.Island.ink2
+        static let ink3 = Theme.Island.ink3
+        static let amber = Theme.Island.amber
+        static let field = Color.white.opacity(0.06)
+        static let edge = Color.white.opacity(0.12)
     }
 
-    // MARK: - Header
+    /// Square where it meets the notch, round below.
+    private var shape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 22,
+                               bottomTrailingRadius: 22, topTrailingRadius: 0,
+                               style: .continuous)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.cosy) {
+            header
+                .overlay(WindowDragStrip())   // the handle (WindowDrag.swift)
+            content
+            footer
+        }
+        .padding(.horizontal, Theme.Space.wide)
+        .padding(.vertical, Theme.Space.roomy)
+        .frame(width: 440)
+        .background(Ink.ground)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Ink.edge, lineWidth: Theme.Stroke.hair))
+        .environment(\.colorScheme, .dark)
+    }
+
+    // MARK: - The question
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.base) {
+        VStack(alignment: .leading, spacing: Theme.Space.snug) {
             HStack(spacing: Theme.Space.snug) {
-                Circle().fill(Theme.warn).frame(width: 7, height: 7)
-                Text(request.sends ? "Nothing has been sent yet" : "Nothing has been done yet")
-                    .font(Theme.Typo.label(9))
-                    .tracking(Theme.tracking)
-                    .foregroundStyle(Theme.warn)
-            }
-
-            HStack(alignment: .center, spacing: Theme.Space.base) {
+                Circle().fill(Ink.amber).frame(width: 7, height: 7)
+                // What has NOT happened, and in which app. The tool's own id
+                // is one hover away, never something to read before answering.
+                Text((request.sends ? "Not sent yet" : "Not done yet")
+                     + " · " + ConfirmRequest.legibleLine(service.label))
+                    .font(Theme.Typo.ui(11, weight: .medium))
+                    .foregroundStyle(Ink.ink3)
+                    .lineLimit(1)
+                    .help(ConfirmRequest.legibleLine(request.tool))
+                Spacer(minLength: 0)
                 ServiceIcon(name: service.icon,
                             label: service.label,
                             macSymbol: Self.macNative.contains(serviceKey)
                                 ? ServiceIcons.macSymbol(for: serviceKey) : nil,
-                            size: 34)
-                VStack(alignment: .leading, spacing: 1) {
-                    if !request.headline.isEmpty {
-                        // What is being asked, and where, as one sentence.
-                        // The service's mark stays beside it; its name would
-                        // only repeat what the sentence says.
-                        Text(ConfirmRequest.legibleLine(request.headline))
-                            .font(Theme.Typo.heading(20))
-                            .foregroundStyle(Theme.ink)
-                            .lineLimit(4)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                    Text(ConfirmRequest.legibleLine(service.label))
-                        .font(Theme.Typo.heading(24))
-                        .foregroundStyle(Theme.ink)
-                        // Two lines at most, and rewritten like everything
-                        // else: a service of "Gmail\nTo: dad@example.com"
-                        // drew a two-line heading four times the size of the
-                        // real recipient, claiming a different one.
-                        .lineLimit(2)
-                    Text(request.kind == "act" ? "Moe wants to run this. Read it first."
-                         : request.kind == "session" ? "Moe wants to do this\(request.displayedTo.isEmpty ? "" : " on " + request.displayedTo). Read it first."
-                         : request.editable ? "Moe wants to send this. Read it first — you can change the words before it goes."
-                         : "Moe wants to send this. Read it first.")
-                        .font(Theme.Typo.ui(12))
-                        .foregroundStyle(Theme.ink3)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if !request.origin.isEmpty {
-                        // Not the turn you are in (ConfirmRequest.origin).
-                        Text("Asked by \(ConfirmRequest.legibleLine(request.origin)), not by anything you just said.")
-                            .font(Theme.Typo.ui(12, weight: .semibold))
-                            .foregroundStyle(Theme.warn)
-                            .lineLimit(2)
-                    }
-                }
+                            size: 20)
+            }
+            // One plain question, with who or where in it: the one fact that
+            // decides whether yes is fine or a disaster, at heading size.
+            Text(request.question)
+                .font(Theme.Typo.ui(19, weight: .semibold))
+                .foregroundStyle(Ink.ink)
+                .lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
+            if !request.origin.isEmpty {
+                // Not the turn you are in (ConfirmRequest.origin).
+                Text("Asked by \(ConfirmRequest.legibleLine(request.origin)), not by anything you just said.")
+                    .font(Theme.Typo.ui(12, weight: .semibold))
+                    .foregroundStyle(Ink.amber)
+                    .lineLimit(2)
             }
         }
-        .padding(.horizontal, Theme.Space.wide)
-        .padding(.top, Theme.Space.roomy)
-        .padding(.bottom, Theme.Space.cosy)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -211,54 +213,8 @@ struct ConfirmSheet: View {
         let parts = request.fields
         let shown = request.displayedBody
         // Chosen on a count, never by laying the message out twice.
-        // `ViewThatFits` measures every branch it is offered, so a long body
-        // was being composed twice before anything appeared at all.
-        return Group {
-            // An editor scrolls itself, at a height of its own (below), so
-            // the outer scroll view would only ever fight it for the wheel.
-            // Tall as well as long: 400 newlines is 400 characters and
-            // several thousand points.
-            if !request.editable && (shown.count > Self.scrollBeyond
-                || shown.filter({ $0 == "\n" }).count > 12
-                || parts.headers.count > 4) {
-                ScrollView(.vertical) { body(of: parts, message: shown) }
-                    .frame(height: 340)
-            } else {
-                body(of: parts, message: shown)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.sunk)
-    }
-
-    private func body(of parts: (headers: [(String, String)], body: String),
-                      message: String) -> some View {
-        VStack(alignment: .leading, spacing: Theme.Space.cosy) {
-            if request.steered {
-                // Named, not silently rewritten: the characters below can make
-                // a screen show one address and send another, which is the one
-                // thing this dialog exists to prevent.
-                Text("Some characters here can reorder text on screen. They are shown as ⟨U+202E⟩ so they cannot.")
-                    .font(Theme.Typo.ui(11))
-                    .foregroundStyle(Theme.warn)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let confusable = request.confusableRecipient {
-                Text(confusable)
-                    .font(Theme.Typo.ui(11))
-                    .foregroundStyle(Theme.warn)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            // A card with a headline has already said where, in words; a
-            // message without one leads with who it goes to, loudest.
-            if request.headline.isEmpty {
-                field("To", request.displayedTo.isEmpty
-                      ? "(not named — read the message below)" : request.displayedTo,
-                      emphasis: true)
-            }
-            if let provenance = request.provenance, request.kind == "send" {
-                provenanceNote(provenance)
-            }
+        return VStack(alignment: .leading, spacing: Theme.Space.small) {
+            warnings
             ForEach(Array(parts.headers.enumerated()), id: \.offset) { _, header in
                 if request.subjectEditable, header.0.caseInsensitiveCompare("Subject") == .orderedSame {
                     editableField("Subject", text: $editedSubject)
@@ -268,25 +224,68 @@ struct ConfirmSheet: View {
             }
             if request.editable {
                 editableMessage
-            } else if !request.headline.isEmpty {
-                // Plain words under a plain heading: no label to decode.
-                Text(message)
-                    .font(Theme.Typo.prose(14))
-                    .foregroundStyle(Theme.ink2)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if shown.count > Self.scrollBeyond
+                        || shown.filter({ $0 == "\n" }).count > 12 {
+                // Tall as well as long: 400 newlines is 400 characters and
+                // several thousand points.
+                ScrollView(.vertical) { message(shown) }
+                    .frame(height: 300)
+                    .background(fieldBackground)
             } else {
-                field(request.kind == "session" ? "What Moe is about to do" : "Message",
-                      message.isEmpty ? "(empty message)" : message, prose: true)
+                message(shown).background(fieldBackground)
             }
             if !request.detail.isEmpty {
                 detailBlock
             }
+            if request.origin.isEmpty {
+                // Saying something to Moe sets this card aside (main.swift,
+                // SIGUSR1) — so a person never has to cancel to change it.
+                Text(request.editable ? "Edit the words here, or tell Moe what to change."
+                                      : "Not right? Tell Moe what to change.")
+                    .font(Theme.Typo.ui(11))
+                    .foregroundStyle(Ink.ink3)
+            }
+            if request.kind == "act" || request.kind == "session" {
+                rememberTick
+            }
         }
-        .padding(.horizontal, Theme.Space.wide)
-        .padding(.vertical, Theme.Space.roomy)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var warnings: some View {
+        if request.steered {
+            // Named, not silently rewritten: the characters below can make
+            // a screen show one address and send another, which is the one
+            // thing this dialog exists to prevent.
+            warning("Some characters here can reorder text on screen. They are shown as ⟨U+202E⟩ so they cannot.")
+        }
+        if let confusable = request.confusableRecipient {
+            warning(confusable)
+        }
+        if request.question == request.unnamedQuestion {
+            warning("Nobody is named. Read the message below.")
+        }
+        if let provenance = request.provenance, request.kind == "send" {
+            provenanceNote(provenance)
+        }
+    }
+
+    private func warning(_ text: String) -> some View {
+        Text(text)
+            .font(Theme.Typo.ui(11))
+            .foregroundStyle(Ink.amber)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func message(_ text: String) -> some View {
+        Text(text.isEmpty ? "(empty message)" : text)
+            .font(Theme.Typo.ui(13))
+            .foregroundStyle(Ink.ink2)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Theme.Space.small)
+            .padding(.vertical, Theme.Space.small)
     }
 
     /// Who named the person above: quiet when it was the person, amber when
@@ -296,13 +295,10 @@ struct ConfirmSheet: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(provenance.line)
                 .font(Theme.Typo.ui(11))
-                .foregroundStyle(provenance.isWarning ? Theme.warn : Theme.ink3)
+                .foregroundStyle(provenance.isWarning ? Ink.amber : Ink.ink3)
                 .fixedSize(horizontal: false, vertical: true)
-            ForEach(provenance.warnings, id: \.self) { warning in
-                Text(warning)
-                    .font(Theme.Typo.ui(11))
-                    .foregroundStyle(Theme.warn)
-                    .fixedSize(horizontal: false, vertical: true)
+            ForEach(provenance.warnings, id: \.self) { text in
+                warning(text)
             }
         }
     }
@@ -327,41 +323,40 @@ struct ConfirmSheet: View {
                     Text(showDetail ? "Hide details" : "Show details")
                         .font(Theme.Typo.ui(11, weight: .medium))
                 }
-                .foregroundStyle(Theme.ink3)
+                .foregroundStyle(Ink.ink3)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             if showDetail {
-            ScrollView(.vertical) {
-                Text(text)
-                    .font(Theme.Typo.data(11))
-                    .foregroundStyle(Theme.ink3)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Theme.Space.small)
-                    .padding(.vertical, Theme.Space.snug)
-            }
-            .frame(height: height)
-            .background(editorBackground)
+                ScrollView(.vertical) {
+                    Text(text)
+                        .font(Theme.Typo.data(11))
+                        .foregroundStyle(Ink.ink3)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Theme.Space.small)
+                        .padding(.vertical, Theme.Space.snug)
+                }
+                .frame(height: height)
+                .background(fieldBackground)
             }
         }
     }
 
     /// A one-line field the person may rewrite: the subject.
     private func editableField(_ label: String, text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: Theme.Space.snug) {
-            Text(label.uppercased())
-                .font(Theme.Typo.label(9))
-                .tracking(Theme.tracking)
-                .foregroundStyle(Theme.ink3)
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.small) {
+            Text(label)
+                .font(Theme.Typo.ui(11))
+                .foregroundStyle(Ink.ink3)
             TextField("", text: text)
                 .textFieldStyle(.plain)
                 .font(Theme.Typo.ui(13))
-                .foregroundStyle(Theme.ink2)
+                .foregroundStyle(Ink.ink)
                 .padding(.horizontal, Theme.Space.small)
                 .padding(.vertical, Theme.Space.snug)
-                .background(editorBackground)
+                .background(fieldBackground)
         }
     }
 
@@ -370,171 +365,140 @@ struct ConfirmSheet: View {
     /// scrolls inside the editor instead of pushing the buttons off screen.
     private var editableMessage: some View {
         let lines = editedBody.filter { $0 == "\n" }.count + 1
-        let height = min(340, max(96, CGFloat(lines) * 21 + 24))
-        return VStack(alignment: .leading, spacing: Theme.Space.snug) {
-            Text("MESSAGE")
-                .font(Theme.Typo.label(9))
-                .tracking(Theme.tracking)
-                .foregroundStyle(Theme.ink3)
-            TextEditor(text: $editedBody)
-                .font(Theme.Typo.prose(14))
-                .foregroundStyle(Theme.ink2)
-                .scrollContentBackground(.hidden)
-                .padding(.horizontal, Theme.Space.snug)
-                .padding(.vertical, Theme.Space.snug)
-                .frame(height: height)
-                .background(editorBackground)
-        }
+        let height = min(300, max(72, CGFloat(lines) * 19 + 24))
+        return TextEditor(text: $editedBody)
+            .font(Theme.Typo.ui(13))
+            .foregroundStyle(Ink.ink)
+            .scrollContentBackground(.hidden)
+            .padding(.horizontal, Theme.Space.snug)
+            .padding(.vertical, Theme.Space.snug)
+            .frame(height: height)
+            .background(fieldBackground)
     }
 
-    /// A field that reads as a field: the raised paper on the sunk ground,
-    /// with the same hairline the rest of the dialog rules itself with.
-    private var editorBackground: some View {
+    /// A field that reads as a field on the black.
+    private var fieldBackground: some View {
         RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
-            .fill(Theme.raised)
+            .fill(Ink.field)
             .overlay(
                 RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
-                    .strokeBorder(Theme.rule, lineWidth: Theme.Stroke.hair)
+                    .strokeBorder(Ink.edge, lineWidth: Theme.Stroke.hair)
             )
     }
 
-    private func field(_ label: String, _ value: String,
-                       emphasis: Bool = false, prose: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: Theme.Space.snug) {
-            Text(label.uppercased())
-                .font(Theme.Typo.label(9))
-                .tracking(Theme.tracking)
-                .foregroundStyle(Theme.ink3)
+    private func field(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.small) {
+            Text(label)
+                .font(Theme.Typo.ui(11))
+                .foregroundStyle(Ink.ink3)
             Text(value)
-                .font(emphasis ? Theme.Typo.ui(15, weight: .semibold)
-                      : prose ? Theme.Typo.prose(14) : Theme.Typo.ui(13))
-                .foregroundStyle(emphasis ? Theme.ink : Theme.ink2)
+                .font(Theme.Typo.ui(13))
+                .foregroundStyle(Ink.ink2)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
+    /// The wider yes, as a tick rather than a third button: the two buttons
+    /// stay No and Yes on every card. No keyboard shortcut on purpose — a
+    /// decision that outlives this dialog is made with the pointer. It says
+    /// exactly what it grants, because that is all a person has to go on.
+    private var rememberTick: some View {
+        Button(action: { remember.toggle() }) {
+            HStack(alignment: .top, spacing: Theme.Space.small) {
+                Image(systemName: remember ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 14))
+                    .foregroundStyle(remember ? Ink.ink : Ink.ink3)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(request.kind == "session" ? "Allow everything this session"
+                                                   : "Always allow")
+                        .font(Theme.Typo.ui(12, weight: .medium))
+                        .foregroundStyle(Ink.ink2)
+                    Text(request.kind == "session"
+                         ? "browser and screen, until it goes quiet for an hour"
+                         : "don’t ask about this again")
+                        .font(Theme.Typo.ui(11))
+                        .foregroundStyle(Ink.ink3)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     // MARK: - The decision
 
     private var footer: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.small) {
-            HStack(spacing: Theme.Space.cosy) {
-                Button(action: onCancel) {
-                    HStack(spacing: Theme.Space.snug) {
-                        Text(request.cancelLabel)
-                            .font(Theme.Typo.ui(13, weight: Theme.weight(.semibold, for: scheme)))
-                        Text("esc")
-                            .font(Theme.Typo.data(10))
-                            .opacity(0.75)
-                    }
-                    .foregroundStyle(Theme.ink2)
-                    // The same padding as Send. Bare text gave the reversible
-                    // answer a hit area several times smaller than the
-                    // irreversible one, which is backwards for a dialog whose
-                    // whole job is to make sending deliberate.
-                    .padding(.horizontal, Theme.Space.roomy)
-                    .padding(.vertical, Theme.Space.small)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.Radius.pill, style: .continuous)
-                            .strokeBorder(Theme.ruleStrong, lineWidth: Theme.Stroke.hair)
-                    )
-                    // The whole pill, not just its outline and its letters: a
-                    // .plain button hit-tests only what it draws, and this
-                    // one draws a hairline and two words.
-                    .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.pill, style: .continuous))
+        HStack(spacing: Theme.Space.cosy) {
+            Button(action: onCancel) {
+                HStack(spacing: Theme.Space.snug) {
+                    Text(request.cancelLabel)
+                        .font(Theme.Typo.ui(13, weight: .semibold))
+                    Text("esc")
+                        .font(Theme.Typo.data(10))
+                        .opacity(0.6)
                 }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.cancelAction)
-                if request.kind == "session" {
-                    // No keyboard shortcut, as for Always allow: a decision
-                    // that outlives this dialog is made with the pointer.
-                    Button(action: onAllowSession) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Allow everything this session")
-                                .font(Theme.Typo.ui(13, weight: Theme.weight(.semibold, for: scheme)))
-                            Text("browser and screen, until it goes quiet for an hour")
-                                .font(Theme.Typo.ui(10))
-                                .opacity(0.75)
-                        }
-                        .foregroundStyle(Theme.ink2)
-                        .padding(.horizontal, Theme.Space.roomy)
-                        .padding(.vertical, Theme.Space.small)
-                        .background(
-                            RoundedRectangle(cornerRadius: Theme.Radius.pill, style: .continuous)
-                                .strokeBorder(Theme.ruleStrong, lineWidth: Theme.Stroke.hair)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-                if request.kind == "act" {
-                    // No keyboard shortcut on purpose: a decision that outlives
-                    // this dialog is made with the pointer.
-                    Button(action: onAlways) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Always allow")
-                                .font(Theme.Typo.ui(13, weight: Theme.weight(.semibold, for: scheme)))
-                            Text("don’t ask about this again")
-                                .font(Theme.Typo.ui(10))
-                                .opacity(0.75)
-                        }
-                        .foregroundStyle(Theme.ink2)
-                        .padding(.horizontal, Theme.Space.roomy)
-                        .padding(.vertical, Theme.Space.small)
-                        .background(
-                            RoundedRectangle(cornerRadius: Theme.Radius.pill, style: .continuous)
-                                .strokeBorder(Theme.ruleStrong, lineWidth: Theme.Stroke.hair)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                // Return is bound to nothing at all, deliberately. The
-                // AppleScript dialog made it Cancel (`default button
-                // "Cancel"`) on the sound instinct that the key people press
-                // without reading must not be the key that sends — but doing
-                // that here means an invisible zero-size button holding the
-                // Return shortcut, and an unseen control that can answer this
-                // dialog is not something to add on purpose. Escape cancels,
-                // Return does nothing, and sending takes a click or ⌘Return.
-
-                Spacer()
-
-                Button(action: { onSend(edits) }) {
-                    HStack(spacing: Theme.Space.snug) {
-                        Text(edits == nil ? request.action : "\(request.action) edited")
-                            .font(Theme.Typo.ui(13, weight: Theme.weight(.semibold, for: scheme)))
-                        Text("⌘↩")
-                            .font(Theme.Typo.ui(11))
-                            .opacity(0.7)
-                    }
-                    .foregroundStyle(Theme.onAccent)
-                    .padding(.horizontal, Theme.Space.roomy)
-                    .padding(.vertical, Theme.Space.small)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.Radius.pill, style: .continuous)
-                            .fill(Theme.accent)
-                    )
-                }
-                .buttonStyle(.plain)
-                // Two keys, not one. Sending is the only thing in this dialog
-                // that cannot be undone.
-                .keyboardShortcut(.return, modifiers: .command)
+                .foregroundStyle(Ink.ink2)
+                // The same padding as Send. Bare text gave the reversible
+                // answer a hit area several times smaller than the
+                // irreversible one, which is backwards for a dialog whose
+                // whole job is to make sending deliberate.
+                .padding(.horizontal, Theme.Space.roomy)
+                .padding(.vertical, Theme.Space.small)
+                .background(
+                    Capsule(style: .continuous)
+                        .strokeBorder(Ink.edge, lineWidth: Theme.Stroke.hair)
+                )
+                // The whole pill, not just its outline and its letters: a
+                // .plain button hit-tests only what it draws, and this
+                // one draws a hairline and two words.
+                .contentShape(Capsule(style: .continuous))
             }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
 
-            // The tool id, quietly. A person should be able to find out
-            // exactly what asked — but they should not have to read it to
-            // answer, which is what the old dialog made them do.
-            if !request.tool.isEmpty {
-                Text(ConfirmRequest.legibleLine(request.tool))
-                    .lineLimit(1)
-                    .font(Theme.Typo.data(10))
-                    .foregroundStyle(Theme.ink3)
-                    .textSelection(.enabled)
+            // Return is bound to nothing at all, deliberately. The
+            // AppleScript dialog made it Cancel (`default button
+            // "Cancel"`) on the sound instinct that the key people press
+            // without reading must not be the key that sends — but doing
+            // that here means an invisible zero-size button holding the
+            // Return shortcut, and an unseen control that can answer this
+            // dialog is not something to add on purpose. Escape cancels,
+            // Return does nothing, and sending takes a click or ⌘Return.
+
+            Spacer()
+
+            Button(action: answer) {
+                HStack(spacing: Theme.Space.snug) {
+                    Text(edits == nil ? request.action : "\(request.action) edited")
+                        .font(Theme.Typo.ui(13, weight: .semibold))
+                    Text("⌘↩")
+                        .font(Theme.Typo.ui(11))
+                        .opacity(0.6)
+                }
+                .foregroundStyle(Ink.ground)
+                .padding(.horizontal, Theme.Space.roomy)
+                .padding(.vertical, Theme.Space.small)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Ink.ink)
+                )
+                .contentShape(Capsule(style: .continuous))
             }
+            .buttonStyle(.plain)
+            // Two keys, not one. Sending is the only thing in this dialog
+            // that cannot be undone.
+            .keyboardShortcut(.return, modifiers: .command)
         }
-        .padding(.horizontal, Theme.Space.wide)
-        .padding(.vertical, Theme.Space.cosy)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Yes — and the wider yes only when its tick is on, and only on the
+    /// kind of card that offers it (main.swift checks the kind again).
+    private func answer() {
+        if remember, request.kind == "act" { onAlways(); return }
+        if remember, request.kind == "session" { onAllowSession(); return }
+        onSend(edits)
     }
 }

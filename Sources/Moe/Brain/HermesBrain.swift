@@ -106,7 +106,17 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
         var portable = true       // no Mac-only tool used yet (`TaskPortability`)
         var consequential = false // a tool that sends/pays/deletes has run
         var handedToCloud = false // the edge said another device holds the ask
-        init(task: URLSessionDataTask, turn: Turn) { self.task = task; self.turn = turn }
+        /// When the last REAL frame arrived — a piece of the answer or of the
+        /// thinking, a step, a status. Never a `: keepalive`: that is a
+        /// comment line, dropped in `drainLines` before anything sees it, and
+        /// it is exactly what kept URLSession's idle timeout from ever firing
+        /// (`TurnProgress`, `stallCheckLocked`).
+        var progress: TurnProgress
+        /// Steps Hermes said are running and has not said are done.
+        var openSteps: Set<String> = []
+        init(task: URLSessionDataTask, turn: Turn, now: Date = Date()) {
+            self.task = task; self.turn = turn; self.progress = TurnProgress(start: now)
+        }
     }
 
     private var urlSession: URLSession!
@@ -161,6 +171,10 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
     /// behind their next question — and the fire checks the session is still
     /// the one the break happened on.
     private var pendingResume: (inflight: InFlight, session: String)?
+    /// Looks at the turn in flight every few seconds and ends it when
+    /// nothing real has arrived for `TurnProgress.endAfter` (`stallCheckLocked`).
+    /// Runs only while a turn is in flight.
+    private var stallWatch: DispatchSourceTimer?
     private var probe: URLSessionDataTask?
     /// Bumped for every probe issued. A probe's completion handler only
     /// counts if it carries the current number — a cancelled probe from
@@ -501,6 +515,8 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
             running = false
             connectionsWatch?.cancel()
             connectionsWatch = nil
+            stallWatch?.cancel()
+            stallWatch = nil
             abandonLocked(keepRecord: true)
             // Kept for a relaunch to pick up — unless it is already too old
             // for that, in which case it is only the person's words on disk.
@@ -665,6 +681,7 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
     }
 
     func remember(_ remembers: Bool) {
+        LoggedWords.hidden = !remembers
         queue.async { self.forgetting = !remembers }
     }
 
@@ -714,7 +731,7 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
         }
         pending.append(turnLocked(text, images: images, silent: silent, logAs: logAs,
                                   starter: starter, spoken: spoken, onDelivered: onDelivered))
-        if !silent { Log.write("→ \(logAs ?? text)") }
+        if !silent { Log.write("→ \(LoggedWords.show(logAs ?? text, hide: forgetting))") }
         pumpLocked()
     }
 
@@ -741,6 +758,22 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
     /// queue the way a real one goes. For tests.
     func nextRequestForTesting(_ text: String, starter: TurnStarter) -> URLRequest {
         queue.sync { requestLocked(for: turnLocked(text, silent: false, starter: starter)) }
+    }
+
+    /// What a relaunch would pick this turn up from. Never the words of a
+    /// chat that isn't remembered: they would sit on disk, and a relaunch
+    /// would ask them again as an ordinary turn. A sleep is still picked up,
+    /// from the turn in memory.
+    private func recordLocked(for turn: Turn) -> TurnKeeper.Record? {
+        guard !turn.silent, !turn.forget else { return nil }
+        return .init(text: turn.text, logAs: turn.logAs, startedAt: Date(),
+                     sessionID: sessionID, resumed: turn.resumed, task: turn.task,
+                     thread: threadID)
+    }
+
+    /// The record the next turn sent would leave. For tests.
+    func nextRecordForTesting(_ text: String) -> TurnKeeper.Record? {
+        queue.sync { recordLocked(for: turnLocked(text, silent: false, starter: .person)) }
     }
 
     private func pumpLocked() {
@@ -773,16 +806,74 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
         // path. Compiled out of a release build (`TestHooks.env`).
         sleptDuringTurn = TestHooks.env("MOE_TEST_SLEPT_DURING_TURN") != nil
         if !turn.silent {
-            TurnKeeper.write(.init(text: turn.text, logAs: turn.logAs, startedAt: Date(),
-                                   sessionID: sessionID, resumed: turn.resumed, task: turn.task,
-                                   thread: threadID))
+            if let record = recordLocked(for: turn) { TurnKeeper.write(record) }
             // "I am working on this" — at the start, so nothing has to beat
             // the lid. A re-issue opens the same task again, which the edge
             // treats as the same row.
             reportTaskLocked(.open, current!, status: "ok")
         }
         task.resume()
+        startStallWatchLocked()
     }
+
+    // MARK: - A turn that has gone quiet
+
+    /// Every few seconds while the brain runs: is the turn in flight still
+    /// getting anywhere? Keepalives never count (`InFlight.progress`).
+    private func startStallWatchLocked() {
+        guard stallWatch == nil else { return }
+        let every = TestHooks.env("MOE_HERMES_STALL_CHECK_EVERY").flatMap(Double.init) ?? 5
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + every, repeating: every, leeway: .seconds(1))
+        t.setEventHandler { [weak self] in self?.stallCheckLocked(now: Date()) }
+        t.resume()
+        stallWatch = t
+    }
+
+    private func stallCheckLocked(now: Date) {
+        guard let c = current, !c.finished, !c.cancelled else { return }
+        // Debug-only (`TestHooks.env`): a stall in seconds rather than minutes.
+        let end = TestHooks.env("MOE_HERMES_STALL_AFTER").flatMap(Double.init)
+        guard case .stalled(let quiet) = c.progress.verdict(now: now, stepOpen: !c.openSteps.isEmpty,
+                                                            endAfter: end) else { return }
+        stallLocked(c, quiet: quiet)
+    }
+
+    /// Nothing real has come back for minutes: end the turn here rather
+    /// than let "Working" stand for up to an hour on keepalives alone.
+    /// Closing the stream is also how Hermes is told to stop the turn (see
+    /// `abandonTurn(then:)`). The person is told in words, the turn is
+    /// logged, and it is kept for Settings › Activity (`TurnStalls`).
+    private func stallLocked(_ c: InFlight, quiet: TimeInterval) {
+        let steps = c.openSteps.count
+        Log.write("stall: nothing real came back for \(Int(quiet)) s — keepalives do not count"
+                  + (steps > 0 ? ", with \(steps) step(s) still open" : "")
+                  + " — ending the turn here as stalled")
+        c.cancelled = true
+        c.task.cancel()
+        current = nil
+        if !c.turn.silent {
+            TurnStalls.record(.init(at: Date(), quietSeconds: Int(quiet), stepOpen: steps > 0,
+                                    provider: brain.provider.rawValue,
+                                    partial: !c.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                    thread: threadID))
+        }
+        // The gateway may be the thing that hung; the supervisor asks it
+        // directly and replaces it only if it does not answer.
+        if let supervisor {
+            supervisor.noteUnreachable()
+            gatewayInDoubt = true
+        }
+        finishTurn(c, error: c.consequential ? Self.stalledAfterActingNote : Self.stalledNote, end: .failed)
+        pumpLocked()
+    }
+
+    /// Shown, and said after "I couldn't answer that." for a spoken turn,
+    /// when a turn is ended for going quiet. No port, no process, no engine.
+    static let stalledNote = "Moe stopped getting anywhere with this — nothing came back for minutes, so it gave up. Try again."
+    /// The same, when the turn had already sent, paid or deleted something.
+    static let stalledAfterActingNote =
+        "Moe stopped getting anywhere with this after it had already started acting on it. Check what it did before trying again."
 
     /// One turn as the request Hermes receives. Static and pure so the test
     /// that holds the launch signature still (`LaunchSignatureTests`) builds
@@ -998,6 +1089,40 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
             if current === c { current = nil }
         }
     }
+
+    /// Tests only: a stand-in turn in flight that began at `startedAt`, fed
+    /// `bytes` through the real delegate and left in flight — then
+    /// `stallCheckForTesting(at:)` runs the real watchdog's check at a
+    /// chosen moment. True while the turn is still in flight afterwards.
+    func holdStreamForTesting(_ bytes: Data, startedAt: Date) {
+        queue.sync {
+            let task = urlSession.dataTask(with: URL(string: "http://127.0.0.1:9/replay")!)
+            let c = InFlight(task: task, turn: Turn(text: "replay", silent: false), now: startedAt)
+            c.status = 200
+            current = c
+            urlSession(urlSession, dataTask: task, didReceive: bytes)
+        }
+    }
+
+    /// Feed more bytes to the held turn, as though they arrived now.
+    func feedHeldStreamForTesting(_ bytes: Data) {
+        queue.sync {
+            guard let c = current else { return }
+            urlSession(urlSession, dataTask: c.task, didReceive: bytes)
+        }
+    }
+
+    @discardableResult
+    func stallCheckForTesting(at now: Date) -> Bool {
+        queue.sync {
+            stallCheckLocked(now: now)
+            return current != nil
+        }
+    }
+
+    func dropHeldStreamForTesting() {
+        queue.sync { current = nil }
+    }
     #endif
 
     /// Consume complete lines; a blank line dispatches the event built so far.
@@ -1043,6 +1168,9 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
         }
         guard let obj = try? JSONSerialization.jsonObject(with: Data(data.utf8)) as? [String: Any]
         else { return }
+        // A real frame: the turn is still getting somewhere. Only here —
+        // a `: keepalive` never reaches this function.
+        c.progress.heard(at: Date())
 
         if name == "hermes.status" {
             // Lifecycle status from the engine. It has always existed and has
@@ -1063,7 +1191,7 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
             // one surface a person reads, which is the thing this product
             // does not do. So exactly one status is shown: the one that says
             // Moe is about to stop answering.
-            Log.write("status: \(text)")
+            Log.write("status: \(LoggedWords.show(text, hide: c.turn.forget))")
             guard !c.turn.silent, Self.isUsageWarning(text) else { return }
             emit(.notice(text))
             return
@@ -1083,6 +1211,7 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
             let id = obj["toolCallId"] as? String ?? tool
             switch obj["status"] as? String {
             case "running":
+                c.openSteps.insert(id)
                 // A Mac-only tool pins the ask to this Mac: said to the
                 // edge once, the first time, and never unsaid.
                 if c.portable, TaskPortability.isMacOnly(tool: tool) {
@@ -1105,15 +1234,18 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
                 // Logged because everything else about a turn is, and because
                 // "it went quiet" can only be told from "it was doing nothing"
                 // by seeing which steps ran and what was said about them.
-                Log.write("tool: \(tool) — \(label)" + (spoken.map { " · says \"\($0)\"" } ?? " · not spoken"))
+                let shown = LoggedWords.show(label, hide: c.turn.forget)
+                Log.write("tool: \(tool) — \(shown)"
+                          + (spoken.map { " · says \"\(LoggedWords.show($0, hide: c.turn.forget))\"" } ?? " · not spoken"))
                 emit(.toolStarted(name: tool, id: id, emoji: emoji,
                                   detail: Self.describeTool(tool, label: label),
                                   spoken: spoken))
             case "completed":
+                c.openSteps.remove(id)
                 let event = Self.toolFinished(frame: obj, id: id)
                 if case .toolFinished(_, let fix?) = event {
                     Log.write("tool: \(tool) failed, fixable: \(fix.code.rawValue)"
-                              + (fix.subject.map { " · \($0)" } ?? "")
+                              + (fix.subject.map { " · \(LoggedWords.show($0, hide: c.turn.forget))" } ?? "")
                               + (fix.pane.map { " · \($0)" } ?? ""))
                 }
                 emit(event)
@@ -1161,7 +1293,8 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
                 let verdict = TurnError.personWords(
                     msg, provider: brain.provider,
                     failureReason: extras?["failure_reason"] as? String,
-                    failureRetryable: extras?["failure_retryable"] as? Bool)
+                    failureRetryable: extras?["failure_retryable"] as? Bool,
+                    failureResetsAt: (extras?["failure_resets_at"] as? NSNumber)?.doubleValue)
                 if verdict.words != msg { Log.write("hermes: \(BrainTrouble.redacted(msg))") }
                 // Kept before the turn ends, so the Settings row is already
                 // there when somebody goes looking after reading the chat.
@@ -1224,7 +1357,7 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
             Log.write("notice: \(capped)")
             emit(.notice(capped))
         }
-        Log.write("← \(c.text)")
+        Log.write("← \(LoggedWords.show(c.text, hide: c.turn.forget))")
         emit(.turnFinished(c.text, error == nil ? end : .failed))
     }
 

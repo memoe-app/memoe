@@ -263,7 +263,7 @@ enum FirstRun {
 
     /// Bump this whenever `drivingTheMac` changes. Existing installs pick the
     /// new text up on next launch; without a bump they keep the old one.
-    static let drivingTheMacVersion = 6
+    static let drivingTheMacVersion = 7
     static let drivingTheMacID = "driving-the-mac"
 
     /// Bump whenever `supportTickets` changes, like `drivingTheMacVersion`.
@@ -404,9 +404,32 @@ enum FirstRun {
     synthetic event and a verification problem, each of which can fail. The
     same goes for a file path, an address, a phone number, a track title. The
     order to try, always: the connector or CLI that already holds the fact, then
-    the app's own scripting (`osascript`), then a keyboard shortcut or menu
-    item, then a click. Someone asked for a meeting link once and it took eleven
-    tool calls and two clicks to get something that was sitting in a field.
+    your own tools (`apple.sh` for their notes, reminders, calendar and the
+    rest; `mac.sh` to look at apps, windows and menus), then `computer_use`:
+    a menu item or a keyboard shortcut, and only then a click. Someone asked
+    for a meeting link once and it took eleven tool calls and two clicks to
+    get something that was sitting in a field.
+
+    **AppleScript of your own is for reading, and nothing else.** One short
+    `osascript -e '…'` with the whole script written out can read something no
+    other tool gives you, such as the page open in Safari. Do not use
+    AppleScript to quit, close, save, delete, move, type, click or run a
+    command, and do not run it from a file, a pipe, a variable or JavaScript.
+    Those can lose work nobody saved, so they are refused when nobody is there
+    to allow them. A refusal is an answer: never reword the script or hide it
+    inside another command. Use these instead:
+
+    - **Close, save, or press a shortcut:** `computer_use invoke_menu`
+      (`["File","Save"]`, `["File","Close"]`) or `computer_use key` (cmd+s,
+      cmd+w). Check with `capture` that it is the right window first. Close
+      and save only what they asked you to. If the app asks about unsaved
+      changes, stop and ask them. Never choose Don't Save, Revert or Close
+      Without Saving for them.
+    - **Quit an app:** that is theirs to do. Tell them which app and why.
+    - **Never act through `mac.sh`.** Its `key`, `type`, `click`,
+      `doubleclick`, `rightclick`, `move`, `scroll` and `menu` commands skip
+      the checks that protect their work. `menus`, `window`, `apps`,
+      `screenshot` and the `meeting-` commands are yours to use.
 
     **A menu is better than a click, and a menu is better than a guess.**
     `computer_use invoke_menu` fires any menu item by exact path —
@@ -497,8 +520,7 @@ enum FirstRun {
     own surface may swallow synthetic keystrokes and give you a screen that
     never changes — you can burn a very long time discovering that. If the
     work is in a terminal, drive it as a terminal: `tmux send-keys` and
-    `capture-pane`, or ssh, or the app's own scripting. Do not type at a
-    terminal through the screen.
+    `capture-pane`, or ssh. Do not type at a terminal through the screen.
 
     Stop and tell the user when the screen is not what you expected: a dialog
     you did not open, a different app in front, a login page, a permission

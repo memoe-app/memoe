@@ -1,5 +1,11 @@
 """The sweep: what the conversation left open, found once it is over.
 
+OFF until it has had a privacy review. `sweep()` returns before it does
+anything, claimstore does not call it, and no setting turns it on. What
+follows describes the code kept, unreachable, below that return. The readers
+above it (`persons_text`, `persons_words`) are live: per-turn learning, recall
+and `moe_items` use them.
+
 The brain is asked to write a loop down in the turn it hears one
 (`moe_followups open`, docs/LOOPS.md §2). It will miss some — a promise made
 in passing, a booking it started and never noted — and the owner's answer
@@ -269,9 +275,10 @@ def _cheap_model():
 
 
 def sweep(messages, now=None, call=None, cfg=None):
-    """Read the conversation's end and open what it left open.
-
-    Returns the slugs opened. Never raises."""
+    """Off: always `[]`, whatever it is given. See the module note."""
+    return []
+    # Unreachable, kept for review. It read the conversation's end, opened
+    # what it left open, and returned the slugs opened. Never raised.
     try:
         cfg = cfg if cfg is not None else _deliver.read_config()
         if cfg.get("backgroundThinking", True) is False:

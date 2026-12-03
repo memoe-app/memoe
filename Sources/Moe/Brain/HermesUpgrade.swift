@@ -103,8 +103,7 @@ import MoeBrain
 enum HermesUpgrade {
 
     static var hermesHome: URL {
-        if let env = TestHooks.env("HERMES_HOME") { return URL(fileURLWithPath: env, isDirectory: true) }
-        return HermesSeed.destination
+        HermesHome.resolve(env: TestHooks.env("HERMES_HOME"))
     }
 
     static func agentDir(in home: URL) -> URL {
@@ -156,6 +155,7 @@ enum HermesUpgrade {
     // MARK: - git
 
     static func gitExecutable() -> String? {
+        if TestHooks.env("MOE_HERMES_NO_GIT") == "1" { return nil }
         let fm = FileManager.default
         for p in ["/Library/Developer/CommandLineTools/usr/bin/git",
                   "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
@@ -375,9 +375,13 @@ enum HermesUpgrade {
             // Mac with no developer tools `/usr/bin/git` is a shim that offers
             // to install them — a dialog, in the middle of a launch.
             //
-            // Unless this Memoe carries a seed AT the pin: then the installer
-            // lays that seed (scripts/reseed-hermes.sh) and reaches nothing.
-            guard HermesSeed.bundledCommit() == pin || gitExecutable() != nil else {
+            // A seed AT the pin is not enough to do without git. The
+            // installer lays the bundle only when the venv's contents change;
+            // when the lock files match it refreshes from the fork. So without
+            // git, ask the script the installer itself asks.
+            guard gitExecutable() != nil
+                    || (HermesSeed.bundledCommit() == pin
+                        && bundleWouldBeLaid(home: home, pin: pin, installer: installer)) else {
                 return .noGit(agentDir: agent.path)
             }
             if isWorkbench { return .workbench(agentDir: agent.path, head: seed, pin: pin) }
@@ -413,6 +417,23 @@ enum HermesUpgrade {
         return .upgrade(agentDir: agent.path, from: head, to: pin)
     }
 
+    /// `reseed-hermes.sh --needed`: would the installer lay the bundled seed
+    /// without reaching the fork? It changes nothing and runs no git. Anything
+    /// but exit 0, a missing script included, is no.
+    static func bundleWouldBeLaid(home: URL, pin: String, installer: String,
+                                  seed: URL? = HermesSeed.bundleSeed) -> Bool {
+        let reseed = URL(fileURLWithPath: installer).deletingLastPathComponent()
+            .appendingPathComponent("reseed-hermes.sh").path
+        guard let seed, FileManager.default.isExecutableFile(atPath: reseed) else { return false }
+        return run("/bin/bash", [reseed, seed.path, "--home", home.path, "--to", pin, "--needed"],
+                   timeout: 10).status == 0
+    }
+
+    /// A day still fits once the bundle is laid offline: being offline no
+    /// longer fails that move. What can still fail is a bundle that will not
+    /// start here, which fails the same way at every launch, or a step that
+    /// needs the network (fetching uv, or a refresh whose lock files match).
+    /// A new pin is a new pair, so a new release never waits out an old failure.
     static let retryAfter: TimeInterval = 86_400
     static func triedBefore(head: String, pin: String) -> String? {
         let url = Paths.logs.appendingPathComponent(triedName)
@@ -1096,17 +1117,32 @@ enum HermesUpgrade {
     /// "still downloading its browser" meanwhile. One file check when there is
     /// nothing to do; on failure the marker stays and the next launch retries.
     /// A launch that moves Hermes instead gets it from install-hermes.sh.
+    ///
+    /// Since 2026-11-25 the download itself belongs to `BrowserFetch`, which
+    /// the seed's done handler also asks, so only one ever runs.
     static func fetchBrowserIfPending(home: URL) {
-        let marker = home.appendingPathComponent("tools/.browser-pending")
-        guard FileManager.default.fileExists(atPath: marker.path), !quitting,
-              let script = ScriptRunner.scriptPath("fetch-hermes-browser.sh") else { return }
+        DispatchQueue.main.async {
+            BrowserFetch.shared.startIfPending(home: home, why: "at launch")
+        }
+    }
+
+    /// The download, run by `BrowserFetch` off the main thread.
+    static func runBrowserFetch(home: URL) -> (status: Int32, timedOut: Bool) {
+        guard !quitting else { return (-1, false) }
+        guard let script = ScriptRunner.scriptPath("fetch-hermes-browser.sh") else {
+            Log.write("hermes browser: fetch-hermes-browser.sh is not in this build")
+            return (-1, false)
+        }
         Log.write("hermes browser: not in Hermes's tool store yet — fetching the pinned build")
-        let run = runInstaller(script, home: home, timeout: 1800,
+        let run = runInstaller(script, home: home, timeout: browserFetchTimeout,
                                onLine: { Log.write("fetch-hermes-browser: \($0)") })
         Log.write("hermes browser: " + (run.status == 0
             ? "in place"
-            : "not yet (exit \(run.status)\(run.timedOut ? ", timed out" : "")); the next launch tries again"))
+            : "not yet (exit \(run.status)\(run.timedOut ? ", timed out" : ""))"))
+        return (run.status, run.timedOut)
     }
+
+    static let browserFetchTimeout: TimeInterval = 1800
 
     /// The commit the tree on disk says it is: the seed's stamp, or a
     /// checkout's HEAD. Nil when it cannot be read.

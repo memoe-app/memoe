@@ -391,3 +391,135 @@ struct CertificateFailureWordsTests {
         #expect(!flow.nextStep.lowercased().contains("key"))
     }
 }
+
+/// First hour, item 4 (2026-11-25): the Telegram bot's pairing step — "send
+/// your bot any message" — waits until the restarted gateway reports the bot
+/// running, and stops waiting for a hello after two minutes with a hint.
+@MainActor
+struct TelegramPairingWaitsForTheGatewayTests {
+    private func telegram() -> Connection { row("telegram", auth: .oneClick) }
+    private static let output = "Waiting for you to tap \"Create Bot\" in Telegram…\n✓ Connected @moe_x_bot\nNEEDS_RESTART=gateway\n"
+
+    private func isPairing(_ f: ConnectFlow) -> Bool { if case .pairing = f.phase { return true }; return false }
+
+    @Test func pairingNeverStartsBeforeTheGatewayRunsTheBot() async {
+        let (flow, _) = isolatedFlow(output: Self.output)
+        flow.checkConnected = { _ in true }      // the token is in .env at once
+        flow.platformRunning = { _, _ in false } // …but the gateway never runs the bot
+        flow.gatewayDeadline = 4
+        flow.restartGateway = {}
+        flow.start(telegram())
+        #expect(await eventually { if case .failed = flow.phase { return true }; return false },
+                "the sheet stopped at \(flow.phase)")
+        #expect(flow.phase == .failed(ConnectFlow.botNotStarted))
+    }
+
+    @Test func pairingStartsOnceTheRestartedGatewayRunsTheBot() async {
+        let (flow, _) = isolatedFlow(output: Self.output)
+        flow.checkConnected = { _ in true }
+        let asked = LaunchRecorder()
+        flow.platformRunning = { name, _ in asked.record([name]); return true }
+        var restarts = 0
+        flow.restartGateway = { restarts += 1 }
+        flow.start(telegram())
+        #expect(await eventually { isPairing(flow) }, "the sheet stopped at \(flow.phase)")
+        #expect(restarts == 1)
+        #expect(asked.calls.contains(["telegram"]))
+    }
+
+    @Test func aQuietPairingStopsAndSaysWhatToTry() async {
+        let (flow, _) = isolatedFlow(output: Self.output)
+        flow.checkConnected = { _ in true }
+        flow.platformRunning = { _, _ in true }
+        flow.pairingDeadline = 0
+        flow.restartGateway = {}
+        flow.start(telegram())
+        #expect(await eventually { flow.pairingQuiet }, "no hint after the deadline: \(flow.phase)")
+        #expect(isPairing(flow))
+        #expect(ConnectFlow.pairingHint.contains("send it any message"))
+    }
+
+    @Test func theDeadlineIsTwoMinutesAndAHelloStopsIt() {
+        let t0 = Date()
+        #expect(ConnectFlow.pairingWait == 120)
+        #expect(!ConnectFlow.pairingTimedOut(startedAt: t0, now: t0.addingTimeInterval(119), heard: false))
+        #expect(ConnectFlow.pairingTimedOut(startedAt: t0, now: t0.addingTimeInterval(120), heard: false))
+        #expect(!ConnectFlow.pairingTimedOut(startedAt: t0, now: t0.addingTimeInterval(600), heard: true))
+    }
+}
+
+/// The record the gateway writes, in the shape the pinned fork writes it
+/// (gateway/status.py; a live ~/.hermes/gateway_state.json, 2026-11-25).
+struct GatewayPlatformsTests {
+    private func state(pid: Int = 36481, writer: Int = 36481, tg: String = "connected",
+                       at: String = "2026-11-25T16:48:48.071290+00:00") -> Data {
+        Data("""
+        {"pid": \(pid), "kind": "hermes-gateway", "gateway_state": "running",
+         "platforms": {"api_server": {"state": "connected", "writer_pid": \(pid), "updated_at": "\(at)"},
+                       "telegram": {"state": "\(tg)", "error_code": null, "writer_pid": \(writer), "updated_at": "\(at)"}}}
+        """.utf8)
+    }
+    private let before = ISO8601DateFormatter().date(from: "2026-11-25T16:48:00Z")!
+    private let after = ISO8601DateFormatter().date(from: "2026-11-25T16:50:00Z")!
+
+    @Test func connectedAfterTheRestart() {
+        #expect(GatewayPlatforms.running("telegram", state: state(), since: before))
+    }
+    @Test func anEntryFromBeforeTheRestartIsNotIt() {
+        #expect(!GatewayPlatforms.running("telegram", state: state(), since: after))
+    }
+    @Test func anotherGatewaysEntryIsNotIt() {
+        #expect(!GatewayPlatforms.running("telegram", state: state(writer: 111), since: before))
+    }
+    @Test func notConnectedIsNotIt() {
+        #expect(!GatewayPlatforms.running("telegram", state: state(tg: "retrying"), since: before))
+        #expect(!GatewayPlatforms.running("slack", state: state(), since: before))
+        #expect(!GatewayPlatforms.running("telegram", state: Data("not json".utf8), since: before))
+    }
+    @Test func aRelayHoldsTheBotUnlessDirectIsAllowed() {
+        #expect(GatewayPlatforms.relayHoldsPlatforms(env: "API_SERVER_KEY=k\nGATEWAY_RELAY_URL=https://edge.example\n"))
+        #expect(!GatewayPlatforms.relayHoldsPlatforms(env: "GATEWAY_RELAY_URL=https://e\nGATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true\n"))
+        #expect(!GatewayPlatforms.relayHoldsPlatforms(env: "TELEGRAM_BOT_TOKEN=x\n"))
+    }
+}
+
+/// First hour, item 7 (2026-11-25): connecting a Google service the first
+/// time is three slow steps, and the sheet names each; a failure is said in
+/// plain words, never as the raw error.
+@MainActor
+struct GoogleAccountStepsTests {
+    private func gmail() -> Connection {
+        Connection(id: "composio/gmail", kind: .composio, name: "gmail", label: "Gmail", blurb: "",
+                   authKind: .oauth, state: .notConnected, detail: "", envKeys: [], allowedUsersKey: "",
+                   prompts: [:], docs: "", connectName: "composio/gmail", setupScript: "")
+    }
+
+    @Test func eachStepHasItsOwnLabelAndAFailureIsSaidPlainly() async {
+        let (flow, launches) = isolatedFlow()
+        flow.needsAccount = { true }
+        var seen: [String] = []
+        flow.signInToAccount = { step in
+            await step(.settingUp)
+            await MainActor.run { if case .working(let s) = flow.phase { seen.append(s) } }
+            await step(.finishing)
+            await MainActor.run { if case .working(let s) = flow.phase { seen.append(s) } }
+            throw NSError(domain: "MoeCloud.Transport", code: 502,
+                          userInfo: [NSLocalizedDescriptionKey: "HTTP 502 from https://edge.example/v1/composio body={...}"])
+        }
+        flow.start(gmail())
+        #expect(flow.phase == .working(ConnectFlow.AccountStep.signingIn.label))
+        #expect(await eventually { if case .failed = flow.phase { return true }; return false })
+        #expect(seen == [ConnectFlow.AccountStep.settingUp.label, ConnectFlow.AccountStep.finishing.label])
+        #expect(flow.phase == .failed(ConnectFlow.AccountStep.finishing.failed))
+        if case .failed(let s) = flow.phase { #expect(!s.contains("502") && !s.contains("edge.example"), "\(s)") }
+        #expect(launches.calls.isEmpty, "a failed sign-in still launched \(launches.calls)")
+    }
+
+    @Test func aNamedFailureAndTheNetworkAreTheirOwnWords() {
+        let named = ConnectFlow.AccountFailure(sentence: "You cancelled the sign-in in your browser. Nothing was connected.")
+        #expect(ConnectFlow.accountFailureWords(named, at: .signingIn) == named.sentence)
+        #expect(ConnectFlow.accountFailureWords(URLError(.notConnectedToInternet), at: .settingUp) == ConnectFlow.unreachable)
+        #expect(ConnectFlow.accountFailureWords(NSError(domain: "x", code: 1), at: .signingIn)
+                == ConnectFlow.AccountStep.signingIn.failed)
+    }
+}

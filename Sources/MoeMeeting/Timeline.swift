@@ -68,11 +68,15 @@ public struct SpeakerSpan: Equatable, Sendable {
     public var speakerID: String
     public var start: Double
     public var end: Double
+    /// The diarizer's fingerprint of the voice over this stretch, when it
+    /// gives one (`VoicePrints`).
+    public var embedding: [Float]?
 
-    public init(_ speakerID: String, _ start: Double, _ end: Double) {
+    public init(_ speakerID: String, _ start: Double, _ end: Double, embedding: [Float]? = nil) {
         self.speakerID = speakerID
         self.start = start
         self.end = end
+        self.embedding = embedding
     }
 }
 
@@ -96,6 +100,25 @@ public enum Timeline {
         return String(format: "%02d:%02d", s / 60, s % 60)
     }
 
+    /// A recognised stretch as a transcript line: punctuation stranded at
+    /// the head goes (the full stop of the sentence before, which the
+    /// recogniser emits after the pause that split the line), and so does a
+    /// comma or a dash left dangling at the tail. What ends a sentence
+    /// stays.
+    ///
+    /// It used to strip both ends of everything, so every line on disk
+    /// ended without its full stop or its question mark: "Is it not auto"
+    /// and "It is not auto" were the same line, and once lines are joined
+    /// into paragraphs (`paragraphs`) four sentences ran together as one.
+    static func tidied(_ text: String) -> String {
+        let lead = CharacterSet.whitespaces.union(.punctuationCharacters)
+        var t = Substring(text)
+        while let f = t.unicodeScalars.first, lead.contains(f) { t = t.dropFirst() }
+        let dangling = CharacterSet.whitespaces.union(CharacterSet(charactersIn: ",;:-\u{2013}\u{2014}"))
+        while let l = t.unicodeScalars.last, dangling.contains(l) { t = t.dropLast() }
+        return String(t)
+    }
+
     /// Joins SentencePiece tokens into words, splitting into segments on
     /// pauses longer than `gap`. `offset` shifts the token times into the
     /// meeting's clock (the window's start). Sentence-final punctuation
@@ -106,7 +129,7 @@ public enum Timeline {
         var text = ""
         var start = 0.0, end = 0.0
         func flush() {
-            let t = text.trimmingCharacters(in: .whitespaces.union(.punctuationCharacters))
+            let t = tidied(text)
             if !t.isEmpty { out.append(Segment(start: start + offset, end: end + offset, speaker: speaker, text: t)) }
             text = ""
         }
@@ -126,37 +149,116 @@ public enum Timeline {
         return out
     }
 
-    /// The same, with the speaker looked up per token — the end-of-meeting
+    /// The same, with the speaker looked up per word — the end-of-meeting
     /// pass, once diarization is in: a segment also splits where the
     /// speaker changes, so one long recognised stretch with two people in
-    /// it becomes two lines. `speakerAt` gets the token's midpoint in the
+    /// it becomes two lines. `speakerAt` gets the word's midpoint in the
     /// meeting clock (offset applied).
+    ///
+    /// Per word, and then moved to the end of the sentence when one is a
+    /// word or two away. It was per *token*, and a token is a piece of a
+    /// word: run over a two-voice recording made for the purpose
+    /// (2026-12-02) it wrote
+    ///
+    ///     speaker 2: … I would like to open the support role in Janu
+    ///     speaker 1: ary. January works. …
+    ///     speaker 2: … tell me what the new number
+    ///     speaker 1: is? Yes, I will delete them by Wednesday …
+    ///
+    /// — the diarizer's boundary is good to about a third of a second,
+    /// which is a syllable or a short word either side of where the voice
+    /// really changed. People do change mid-sentence, but far more rarely
+    /// than a boundary lands one word off, so a change within
+    /// `snapWords` of a full stop or a question mark is taken to be at it.
     public static func segments(from tokens: [TimedToken], offset: Double = 0, gap: Double = 0.8,
                                 speakerAt: (Double) -> Speaker) -> [Segment] {
+        // Words: a token that opens one starts with "▁"; the rest are its
+        // remaining pieces and its punctuation.
+        struct Word { var text: String; var start: Double; var end: Double; var speaker: Speaker }
+        var words: [Word] = []
+        for tok in tokens {
+            // Both spellings of "a word starts here": SentencePiece's own
+            // mark, and the plain space FluidAudio's tokens arrive with —
+            // measured, not assumed: with only the first, a real recording
+            // came back as one word sixty seconds long and one speaker.
+            let opens = tok.token.hasPrefix("▁") || tok.token.first?.isWhitespace == true
+            if opens || words.isEmpty {
+                var piece = tok.token
+                if piece.hasPrefix("▁") { piece = String(piece.dropFirst()) }
+                piece = piece.trimmingCharacters(in: .whitespaces)
+                words.append(Word(text: piece, start: tok.start, end: tok.end, speaker: .them(nil)))
+            } else {
+                words[words.count - 1].text += tok.token
+                words[words.count - 1].end = max(words[words.count - 1].end, tok.end)
+            }
+        }
+        for i in words.indices {
+            words[i].speaker = speakerAt((words[i].start + words[i].end) / 2 + offset)
+        }
+        var labelled = words.map { ($0.speaker, $0.text) }
+        snapChangesToSentences(&labelled)
+        for i in words.indices { words[i].speaker = labelled[i].0 }
+
         var out: [Segment] = []
         var text = ""
         var start = 0.0, end = 0.0
         var speaker = Speaker.them(nil)
         func flush() {
-            let t = text.trimmingCharacters(in: .whitespaces.union(.punctuationCharacters))
+            let t = tidied(text)
             if !t.isEmpty { out.append(Segment(start: start + offset, end: end + offset, speaker: speaker, text: t)) }
             text = ""
         }
-        for tok in tokens {
-            let who = speakerAt((tok.start + tok.end) / 2 + offset)
+        for word in words {
             if text.isEmpty {
-                start = tok.start; speaker = who
-            } else if who != speaker || tok.start - end > gap {
+                start = word.start; speaker = word.speaker
+            } else if word.speaker != speaker || word.start - end > gap {
                 flush()
-                start = tok.start; speaker = who
+                start = word.start; speaker = word.speaker
             }
-            var piece = tok.token
-            if piece.hasPrefix("▁") { piece = " " + piece.dropFirst() }
-            text += piece
-            end = max(end, tok.end)
+            text += " " + word.text
+            end = max(end, word.end)
         }
         flush()
         return out
+    }
+
+    /// How far a change of speaker may be from the end of a sentence and
+    /// still be moved to it.
+    static let snapWords = 2
+
+    /// Move each change of speaker to a sentence end within `snapWords`.
+    /// `words[i].0` is who the diarizer gave the word to; `.1` its text.
+    static func snapChangesToSentences(_ words: inout [(Speaker, String)]) {
+        guard words.count > 1 else { return }
+        func endsSentence(_ i: Int) -> Bool {
+            guard let last = words[i].1.last else { return false }
+            return last == "." || last == "?" || last == "!"
+        }
+        var i = 1
+        while i < words.count {
+            defer { i += 1 }
+            guard words[i].0 != words[i - 1].0 else { continue }
+            // Already at one: the word before ends a sentence.
+            if endsSentence(i - 1) { continue }
+            let before = words[i - 1].0, after = words[i].0
+            // The nearest boundary `j` (a change placed before word j),
+            // looking no further than the next change either way.
+            var best: Int?
+            for d in 1...snapWords {
+                // Later: words i..<j were given to `after` too early.
+                let later = i + d
+                if later <= words.count - 1, endsSentence(later - 1),
+                   (i..<later).allSatisfy({ words[$0].0 == after }) { best = later; break }
+                // Earlier: words j..<i were left with `before` too long.
+                let earlier = i - d
+                if earlier >= 1, endsSentence(earlier - 1),
+                   (earlier..<i).allSatisfy({ words[$0].0 == before }) { best = earlier; break }
+            }
+            guard let j = best else { continue }
+            if j > i { for k in i..<j { words[k].0 = before } }
+            else { for k in j..<i { words[k].0 = after } }
+            i = max(i, j)
+        }
     }
 
     /// A speaker-at-time function from diarization: the span containing
@@ -172,6 +274,24 @@ public enum Timeline {
             let hit = spans.first { $0.start <= t && t <= $0.end }
                 ?? spans.min { abs(($0.start + $0.end) / 2 - t) < abs(($1.start + $1.end) / 2 - t) }!
             return .them(order[hit.speakerID])
+        }
+    }
+
+    /// The same for a room recorded on one microphone, where one of the
+    /// voices may be the owner's: `owner` is the diarizer's id for the
+    /// voice recognised as theirs, and is `you`; everyone else is numbered
+    /// 1..N by first appearance, as on a call.
+    public static func roomLookup(_ spans: [SpeakerSpan], owner: String?) -> (Double) -> Speaker {
+        guard !spans.isEmpty else { return { _ in .you } }
+        var order: [String: Int] = [:]
+        for span in spans.sorted(by: { $0.start < $1.start })
+        where span.speakerID != owner && order[span.speakerID] == nil {
+            order[span.speakerID] = order.count + 1
+        }
+        return { t in
+            let hit = spans.first { $0.start <= t && t <= $0.end }
+                ?? spans.min { abs(($0.start + $0.end) / 2 - t) < abs(($1.start + $1.end) / 2 - t) }!
+            return hit.speakerID == owner ? .you : .them(order[hit.speakerID])
         }
     }
 
@@ -197,25 +317,350 @@ public enum Timeline {
     /// people really do both say "yeah", so a short echo of a real word is
     /// indistinguishable and is left alone. A run of `minimumWords` or more
     /// that also appears in an overlapping `them` line is not a coincidence.
+    ///
+    /// # On loudspeakers the echo is the whole meeting, and it is not word for word
+    ///
+    /// That rule was written for a second of leak under echo cancellation.
+    /// While a call app holds the microphone Moe records it plainly (so the
+    /// call keeps working), and then, on loudspeakers, the microphone hears
+    /// everything the other side says — and the recogniser, given the same
+    /// sentence through a room, hears it a little differently:
+    ///
+    ///     them: … the standard pack running 59.10. Um so agents on it are 16 …
+    ///     you:  … the standard pack running fifty-nine point ten
+    ///     you:  Um so eight ends on it are 16 …
+    ///
+    /// No four words in a row are the same line for line, so the exact rule
+    /// kept both. Measured on the owner's saved meetings (2026-12-02), over
+    /// `you` lines of four words or more, scoring each by how much of it
+    /// appears in order in what the far end was saying at that moment
+    /// (`echoCoverage`):
+    ///
+    ///   * three meetings on headphones — 176, 127 and 348 lines — had
+    ///     **none** at 0.85 or above and one at 0.7 or above ("Yeah, it
+    ///     looks pretty intense", agreeing with what had just been said);
+    ///   * three meetings on loudspeakers — 281, 339 and 408 lines — had 87,
+    ///     126 and 111 at 0.85 or above, and 105, 164 and 151 at 0.7: more
+    ///     than a third of everything filed under the owner's name was
+    ///     somebody else talking.
+    ///
+    /// The two populations do not overlap, which is what the rule is built
+    /// on. A line that is nearly all there (`strictCoverage`, and long
+    /// enough not to be a coincidence) goes in any meeting. When a meeting
+    /// has several of those it is bleeding (`isBleeding`), and only then is
+    /// the looser bar applied, and short lines that are word for word what
+    /// the far end said in the same two seconds go as well. A meeting on
+    /// headphones never reaches the looser rules, so somebody repeating the
+    /// last four words back in agreement keeps their line.
+    ///
+    /// What this leaves, on purpose: a line the microphone wrote from both
+    /// people at once — the owner's question and the far end's answer —
+    /// scores in the middle and is kept whole. Dropping it loses the
+    /// question; cutting it in half would be guessing where one voice
+    /// stopped.
+    /// The same, knowing when the call was on headphones: a `you` line
+    /// said then is the wearer's, whatever it resembles, and is neither
+    /// removed nor counted towards the meeting's verdict.
+    public static func withoutEcho(_ segments: [Segment], isolated: [ClosedRange<Double>],
+                                   minimumWords: Int = 4) -> [Segment] {
+        guard !isolated.isEmpty else { return withoutEcho(segments, minimumWords: minimumWords) }
+        let safe = segments.filter { $0.speaker.isYou && MicIsolation.covers(isolated, $0) }
+        guard !safe.isEmpty else { return withoutEcho(segments, minimumWords: minimumWords) }
+        let rest = segments.filter { !($0.speaker.isYou && MicIsolation.covers(isolated, $0)) }
+        return merge(safe, withoutEcho(rest, minimumWords: minimumWords))
+    }
+
     public static func withoutEcho(_ segments: [Segment], minimumWords: Int = 4) -> [Segment] {
-        let them = segments.filter { !$0.speaker.isYou }
-        guard !them.isEmpty else { return segments }
-        return segments.filter { seg in
-            guard seg.speaker.isYou else { return true }
+        let far: [(seg: Segment, words: [String])] = segments.compactMap {
+            $0.speaker.isYou ? nil : ($0, normalisedWords($0.text))
+        }
+        guard !far.isEmpty else { return segments }
+
+        /// What the far end said within `slack` seconds of a line, in order.
+        func farWords(around seg: Segment, slack: Double) -> [String] {
+            var out: [String] = []
+            for f in far where f.seg.start < seg.end + slack && seg.start < f.seg.end + slack {
+                out += f.words
+            }
+            return out
+        }
+
+        enum Verdict { case mine, echo, loose, shortRepeat }
+        var verdicts: [Int: Verdict] = [:]
+        var long = 0, strict = 0
+        for (i, seg) in segments.enumerated() where seg.speaker.isYou {
             let mine = normalisedWords(seg.text)
-            guard mine.count >= minimumWords else { return true }
+            guard !mine.isEmpty else { continue }
+            if mine.count < minimumWords {
+                // Word for word, in the same two seconds. Only acted on in
+                // a meeting that is bleeding.
+                let phrase = " " + mine.joined(separator: " ") + " "
+                let there = " " + farWords(around: seg, slack: 2).joined(separator: " ") + " "
+                if there.contains(phrase) { verdicts[i] = .shortRepeat }
+                continue
+            }
+            long += 1
             let phrase = mine.joined(separator: " ")
-            return !them.contains { far in
-                // Overlap in time, allowing for the two streams' own clocks.
-                far.start < seg.end + 1 && seg.start < far.end + 1
-                    && normalisedWords(far.text).joined(separator: " ").contains(phrase)
+            // The original rule, unchanged: the whole line inside one
+            // overlapping far-end line.
+            let exact = far.contains { f in
+                f.seg.start < seg.end + 1 && seg.start < f.seg.end + 1
+                    && f.words.joined(separator: " ").contains(phrase)
+            }
+            let (shared, coverage) = echoCoverage(of: mine, in: farWords(around: seg, slack: echoSlack))
+            if exact || (coverage >= strictCoverage && shared >= strictWords) {
+                verdicts[i] = .echo
+                strict += 1
+            } else if coverage >= looseCoverage && shared >= looseWords {
+                verdicts[i] = .loose
+            }
+        }
+        let bleeding = isBleeding(strictEchoes: strict, longLines: long)
+        // The person's lines with the far end's sentences cut out of them,
+        // and how many carried a long one: a whole-line echo is not the
+        // only evidence of a microphone hearing the speakers. Three lines
+        // each holding eight words or more of what the far end had just
+        // said is the same verdict (forced over 13,000 words of the owner's
+        // meetings on headphones, the cut found 4 words in all).
+        var trimmed: [Int: Segment?] = [:]
+        var longRuns = 0
+        if cutsEchoedRuns {
+            for (i, seg) in segments.enumerated() where seg.speaker.isYou && verdicts[i] == nil {
+                let out = withoutEchoedRuns(seg, far: farWords(around: seg, slack: echoRunSlack))
+                guard out?.text != seg.text else { continue }
+                trimmed[i] = out
+                let lost = normalisedWords(seg.text).count - normalisedWords(out?.text ?? "").count
+                if lost >= 8 { longRuns += 1 }
+            }
+        }
+        let cutRuns = bleeding || longRuns >= 3
+        return segments.enumerated().compactMap { i, seg in
+            switch verdicts[i] ?? .mine {
+            case .mine:
+                guard cutRuns, let out = trimmed[i] else { return seg }
+                return out
+            case .echo: return nil
+            case .loose, .shortRepeat: return bleeding ? nil : seg
             }
         }
     }
 
+    /// A `you` line with the far end's own sentence inside it, in a meeting
+    /// that is bleeding: the run goes and the person's words stay.
+    ///
+    /// The whole-line rules above leave a line that is half echo, because
+    /// it is half theirs. On loudspeakers that is most of what remains —
+    /// on 2026-12-03 a twenty-minute call kept 17 such lines, 636 words,
+    /// "Got it. She was very nervous about this whole bot being involved…"
+    /// where the far end had said that sentence and the owner said "Got
+    /// it". Cutting every run of five or more words that the far end said
+    /// in the same words within five seconds took that call from 21.5% to
+    /// 15.7% of words different from Wispr Flow's transcript, and each of
+    /// the day's three other calls down too (19.1, 22.3, 11.1 from 21.6,
+    /// 23.3, 11.6); over the owner's meetings on headphones it removed
+    /// nothing. Five words, because "I think that we should" alone is
+    /// common enough to agree by chance; the far end's words in order,
+    /// because an echo is the same sentence.
+    /// Returns nil when nothing of the person's is left.
+    public static func withoutEchoedRuns(_ seg: Segment, far: [String]) -> Segment? {
+        guard !far.isEmpty else { return seg }
+        let tokens = seg.text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        var flat: [(word: String, token: Int)] = []
+        for (t, token) in tokens.enumerated() {
+            for w in normalisedWords(token) { flat.append((w, t)) }
+        }
+        guard flat.count >= echoRun else { return seg }
+        let there = " " + far.joined(separator: " ") + " "
+        var cut = [Bool](repeating: false, count: flat.count)
+        var i = 0
+        while i + echoRun <= flat.count {
+            var end = 0
+            var j = i + echoRun
+            while j <= flat.count {
+                let phrase = " " + flat[i..<j].map(\.word).joined(separator: " ") + " "
+                guard there.contains(phrase) else { break }
+                end = j
+                j += 1
+            }
+            if end > 0 {
+                for k in i..<end { cut[k] = true }
+                i = end
+            } else {
+                i += 1
+            }
+        }
+        guard cut.contains(true) else { return seg }
+        // A token goes only when every word in it was in a run.
+        var gone = Set<Int>()
+        for t in 0..<tokens.count {
+            let mine = flat.indices.filter { flat[$0].token == t }
+            if !mine.isEmpty, mine.allSatisfy({ cut[$0] }) { gone.insert(t) }
+        }
+        var text = tokens.enumerated().filter { !gone.contains($0.offset) }.map(\.element)
+            .joined(separator: " ")
+        while let f = text.first, f == "," || f == "." || f == " " { text.removeFirst() }
+        guard normalisedWords(text).count >= 1 else { return nil }
+        if let f = text.first, f.isLowercase { text = f.uppercased() + text.dropFirst() }
+        var out = seg
+        out.text = text
+        return out
+    }
+    static let echoRun = 5
+    /// Off only to measure the rule against its absence (`--meeting-test`
+    /// with `MOE_ECHO_RUNS=off`).
+    nonisolated(unsafe) public static var cutsEchoedRuns = true
+    public static let echoRunSlack: Double = 5
+
+    /// How far either side of a `you` line the far end is read. The two
+    /// streams are recognised in separate ten-second windows cut at
+    /// different pauses, so the same sentence starts a second or two apart
+    /// on the two of them.
+    static let echoSlack: Double = 3
+    /// Nearly all of the line, and enough words that it is not chance.
+    static let strictCoverage = 0.85
+    static let strictWords = 6
+    /// The bar inside a meeting already known to be bleeding.
+    static let looseCoverage = 0.7
+    static let looseWords = 4
+
+    /// Several lines that are nearly word for word the far end's, and a
+    /// real share of what was filed under `you`: the microphone is hearing
+    /// the loudspeakers. Three, so that one sentence read back off a slide
+    /// is not a verdict on a whole meeting; a twentieth, so that three in a
+    /// four-hundred-line meeting on headphones is not either (measured:
+    /// none in 651 lines on headphones, 324 in 1,028 on loudspeakers).
+    static func isBleeding(strictEchoes: Int, longLines: Int) -> Bool {
+        strictEchoes >= 3 && Double(strictEchoes) >= Double(longLines) * 0.05
+    }
+
+    /// How much of `mine` appears, in order, in a stretch of `far` about
+    /// its own length: the words shared, and that as a share of the line.
+    ///
+    /// In order, because an echo is the same sentence; and over a window
+    /// rather than the whole of `far`, because thirty seconds of somebody
+    /// talking contains "so", "I", "think", "that" and "we" in that order
+    /// whatever the line was.
+    static func echoCoverage(of mine: [String], in far: [String]) -> (shared: Int, coverage: Double) {
+        guard !mine.isEmpty, !far.isEmpty else { return (0, 0) }
+        let width = Swift.max(mine.count + 2, mine.count * 3 / 2)
+        var best = 0
+        if far.count <= width {
+            best = commonInOrder(mine, far[...])
+        } else {
+            let step = Swift.max(1, mine.count / 4)
+            var i = 0
+            while true {
+                let from = Swift.min(i, far.count - width)
+                best = Swift.max(best, commonInOrder(mine, far[from..<(from + width)]))
+                if from == far.count - width { break }
+                i += step
+            }
+        }
+        return (best, Double(best) / Double(mine.count))
+    }
+
+    /// The longest common subsequence, by length.
+    static func commonInOrder(_ a: [String], _ b: ArraySlice<String>) -> Int {
+        var previous = [Int](repeating: 0, count: b.count + 1)
+        for x in a {
+            var current = [0]
+            current.reserveCapacity(b.count + 1)
+            for (j, y) in b.enumerated() {
+                current.append(x == y ? previous[j] + 1 : Swift.max(previous[j + 1], current[j]))
+            }
+            previous = current
+        }
+        return previous[b.count]
+    }
+
+    /// Drop `you` lines the microphone's own recording says nobody spoke.
+    ///
+    /// `withoutEcho` knows an echo by its words, which worked while the
+    /// leak was transcribed as the far end's own sentence. A better model
+    /// hears it differently: on the fixture recording, where nobody speaks
+    /// into the microphone at all, the far end's "Testing 123, this is the
+    /// system audio, we agreed to ship the meeting feature on Tuesday" came
+    /// back under `you` as "Visit the" and "app and readership the meeting
+    /// feature on Tuesday" (2026-11-30) — no four words in a row the same.
+    ///
+    /// The audio says what the words no longer do. Measured under those two
+    /// lines (2026-12-02): the microphone at an RMS of 0.0053 and 0.0014,
+    /// the far end at 0.043 and 0.060 over the same moments — eight and
+    /// forty times louder. That is what the echo canceller leaves, not a
+    /// person: the median real turn is 0.063 through voice processing, and
+    /// the owner talking into the plain microphone measured about 0.008
+    /// over a whole run, pauses included.
+    ///
+    /// So a `you` line goes when the microphone under it is that quiet
+    /// *and* the far end is talking several times louder over it. A quiet
+    /// line while the far end is silent is someone speaking quietly, and
+    /// is kept; so is anything at the level of speech, whoever else is
+    /// talking.
+    public static func withoutLeak(_ segments: [Segment], mic: [Float], far: [Float],
+                                   isolated: [ClosedRange<Double>] = [],
+                                   sampleRate: Double = meetingSampleRate) -> [Segment] {
+        guard !mic.isEmpty, !far.isEmpty else { return segments }
+        // On headphones nothing leaks: those lines are not judged at all.
+        if !isolated.isEmpty {
+            let safe = segments.filter { $0.speaker.isYou && MicIsolation.covers(isolated, $0) }
+            if !safe.isEmpty {
+                let rest = segments.filter { !($0.speaker.isYou && MicIsolation.covers(isolated, $0)) }
+                return merge(safe, withoutLeak(rest, mic: mic, far: far, sampleRate: sampleRate))
+            }
+        }
+        let levels = segments.map { seg in
+            (mic: rms(mic, from: seg.start, to: seg.end, sampleRate: sampleRate),
+             far: rms(far, from: seg.start, to: seg.end, sampleRate: sampleRate))
+        }
+        // How loud this person is on this microphone, from the lines said
+        // while the far end was quiet: those can only be theirs.
+        let own = zip(segments, levels).filter { $0.0.speaker.isYou && $0.1.far < leakFarFloor }
+            .map { $0.1.mic }.sorted()
+        let ownVoice: Float? = own.isEmpty ? nil : own[own.count / 2]
+        return zip(segments, levels).filter { seg, level in
+            !seg.speaker.isYou || !isLeak(mic: level.mic, far: level.far, ownVoice: ownVoice)
+        }.map(\.0)
+    }
+
+    /// The rule, on the two levels under one `you` line.
+    ///
+    /// `ownVoice` is what this person's own lines measure on this
+    /// microphone, when any were said over a quiet far end. A microphone can
+    /// be very quiet all meeting long: the owner's, with Chrome holding it
+    /// and no gain control, peaked between -47 and -33 dBFS (2026-12-02,
+    /// 18:18Z). There a line as quiet as the canceller's leftovers is simply
+    /// how this person sounds, so a line is only a leak when it is also well
+    /// under their own voice.
+    public static func isLeak(mic: Float, far: Float, ownVoice: Float? = nil) -> Bool {
+        guard mic < leakResidue, far >= leakFarFloor, far >= mic * leakFarOverMic else { return false }
+        guard let ownVoice else { return true }
+        return mic * leakUnderOwnVoice < ownVoice
+    }
+    /// A leak is at least this many times quieter than the person's own
+    /// lines (12 dB).
+    static let leakUnderOwnVoice: Float = 4
+
+    /// Below this a `you` line may be what the canceller left (0.0053 and
+    /// 0.0014 measured), and above it never is.
+    static let leakResidue: Float = 0.007
+    /// …when the far end is this many times louder over it (8× and 40×
+    /// measured)…
+    static let leakFarOverMic: Float = 5
+    /// …and is talking at all (0.04–0.09 on the fixture).
+    static let leakFarFloor: Float = 0.01
+
+    static func rms(_ samples: [Float], from: Double, to: Double, sampleRate: Double) -> Float {
+        let a = Swift.max(0, Swift.min(samples.count, Int(from * sampleRate)))
+        let b = Swift.max(a, Swift.min(samples.count, Int(to * sampleRate)))
+        guard b > a else { return 0 }
+        var sum: Float = 0
+        for i in a..<b { sum += samples[i] * samples[i] }
+        return (sum / Float(b - a)).squareRoot()
+    }
+
     /// Lowercased, punctuation dropped — an echo is the same words, not the
     /// same string: the two passes punctuate and capitalise differently.
-    static func normalisedWords(_ text: String) -> [String] {
+    public static func normalisedWords(_ text: String) -> [String] {
         text.lowercased()
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
             .filter { !$0.isEmpty }
@@ -247,6 +692,37 @@ public enum Timeline {
             s.speaker = .them(order[id])
             return s
         }
+    }
+
+    /// Consecutive lines by one speaker, joined into the paragraph they
+    /// were said as.
+    ///
+    /// A line ends wherever the speaker paused for 0.8 s, which is right
+    /// while a meeting is live — the words appear as they are said — and
+    /// wrong for a transcript somebody reads afterwards: the owner's saved
+    /// meetings run to 869 lines for 87 minutes, with "But um", "to" and
+    /// "Um" each on a line of their own under the same name as the lines
+    /// either side.
+    ///
+    /// Joined only when nobody else spoke in between (the two are adjacent
+    /// in the timeline), the pause was a breath rather than a silence
+    /// (`maxGap`), and the paragraph would still be short enough that its
+    /// one timestamp finds the moment (`maxSeconds`). Nothing is reworded:
+    /// the text is the lines, with a space between.
+    public static func paragraphs(_ segments: [Segment], maxGap: Double = 2,
+                                  maxSeconds: Double = 45) -> [Segment] {
+        var out: [Segment] = []
+        for seg in segments {
+            if var last = out.last, last.speaker == seg.speaker,
+               seg.start - last.end <= maxGap, seg.end - last.start <= maxSeconds {
+                last.text += " " + seg.text
+                last.end = Swift.max(last.end, seg.end)
+                out[out.count - 1] = last
+            } else {
+                out.append(seg)
+            }
+        }
+        return out
     }
 
     /// The transcript as text, one segment per line.
@@ -329,6 +805,62 @@ public enum Windowing {
     /// True when a buffer holds nothing worth transcribing: below
     /// `thresholdDb` rms (-60 dBFS is digital near-silence; room tone on a
     /// laptop mic is around -50).
+    // MARK: A quiet microphone
+
+    /// Where a window's loud frames are brought to before it is gated and
+    /// recognised, and the most it may be raised by.
+    ///
+    /// Measured 2026-12-02 on the owner's own test meeting: the microphone
+    /// was an aggregate device with Chrome holding it, no gain control, and
+    /// the loudest frame in fifteen seconds was -47 dBFS, later -33. The
+    /// same passage through the recogniser at three levels: -6 and -33 dBFS
+    /// read identically; at -47 **nothing at all** came back, because every
+    /// frame sat under `absoluteFloorDb` and the window was dropped as
+    /// silence before the model ever saw it. The model does not mind a
+    /// quiet voice. The gate did.
+    ///
+    /// So a quiet window is raised first. The gate's real test — standing
+    /// 12 dB out of the window's own noise — is a ratio and is untouched by
+    /// gain; only the absolute floor moves, by at most `maxLiftDb`.
+    public static let liftTargetDb: Float = -26
+    public static let maxLiftDb: Float = 18
+
+    /// The gain, in dB, that brings a window's loud frames (its 95th
+    /// percentile) up to `liftTargetDb`. Never negative, never more than
+    /// `maxLiftDb`, and 0 for a window with nothing in it.
+    public static func liftDb(_ samples: [Float], sampleRate: Double = meetingSampleRate) -> Float {
+        let levels = frameLevelsDb(samples, sampleRate: sampleRate).sorted()
+        guard !levels.isEmpty else { return 0 }
+        let loud = levels[Swift.min(levels.count - 1, Int(Double(levels.count) * 0.95))]
+        guard loud > -120 else { return 0 }
+        return Swift.max(0, Swift.min(maxLiftDb, liftTargetDb - loud))
+    }
+
+    public static func lifted(_ samples: [Float], sampleRate: Double = meetingSampleRate) -> [Float] {
+        let db = liftDb(samples, sampleRate: sampleRate)
+        guard db > 0.5 else { return samples }
+        let g = powf(10, db / 20)
+        return samples.map { Swift.max(-1, Swift.min(1, $0 * g)) }
+    }
+
+    // MARK: A pause
+
+    /// How long a quiet stretch at the end of what has been heard counts as
+    /// the end of a sentence, and how far under the loudest frame "quiet"
+    /// is.
+    public static let pauseSeconds: Double = 0.6
+    public static let pauseUnderLoudDb: Float = 18
+
+    /// True when `samples` ends in a pause: its last `pauseSeconds` are all
+    /// well under its loudest frame. Nothing loud in it at all is not a
+    /// pause — it is silence, and there is no sentence to end.
+    public static func endsInPause(_ samples: [Float], sampleRate: Double = meetingSampleRate) -> Bool {
+        let levels = frameLevelsDb(samples, sampleRate: sampleRate)
+        let tail = Int((pauseSeconds / 0.1).rounded())
+        guard levels.count > tail, let loud = levels.max() else { return false }
+        return levels.suffix(tail).allSatisfy { $0 <= loud - pauseUnderLoudDb }
+    }
+
     public static func isSilent(_ samples: [Float], thresholdDb: Float = -60) -> Bool {
         guard !samples.isEmpty else { return true }
         var sum: Double = 0

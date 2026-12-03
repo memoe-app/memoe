@@ -52,6 +52,31 @@ struct NotedLogTests {
         #expect(again[3].noted.count == 1, "a fact already seen is not hung twice")
     }
 
+    /// A Slack fact's line as learn_turn.py writes it (`NO_ANSWER_MARKS`):
+    /// its answer's words are not kept, and it must not fall back to "the
+    /// last answer on screen", which belongs to another conversation.
+    @Test("a Slack fact, whose answer's words are not kept, goes under no answer at all",
+          arguments: ["Tomorrow is sunny, 24 degrees.", "Ok", "", "…", "<no-answer-words-kept>",
+                      "no-answer-words-kept", "noanswerwordskept",
+                      "<no-answer-words-kept> Done. <no-answer-words-kept>",
+                      "It wrote no-answer-words-kept in the file.",
+                      "[slack: no verbatim copy kept — Moe keeps what it learned, not what was said]"])
+    func slackFactGoesNowhere(answer: String) {
+        let now = Date(timeIntervalSince1970: 10_000)
+        let line = #"{"at": 9990, "claim": "a1b2c3d4e5f6", "target": "user", "text": "t", "note": "n", "reply": {"head": "<no-answer-words-kept>", "tail": "<no-answer-words-kept>"}}"#
+        let facts = NotedLog.parse(Data(line.utf8))
+        #expect(facts.count == 1 && facts[0].note == "n")
+        let turns = [Turn(role: .you, text: "what's the weather", at: now.addingTimeInterval(-60)),
+                     Turn(role: .moe, text: answer, at: now.addingTimeInterval(-50))]
+        let (out, consumed) = NotedLog.attach(facts, to: turns, seen: [], now: now)
+        let hungNowhere = out.allSatisfy { $0.noted.isEmpty }
+        #expect(hungNowhere)
+        #expect(consumed == ["a1b2c3d4e5f6"], "looked at once, not again on every read")
+        // The fallback this keeps out of: the same line naming no answer.
+        let bare = NotedLog.parse(Data(Self.line("a1b2c3d4e5f6", at: 9990).utf8))
+        #expect(NotedLog.attach(bare, to: turns, seen: [], now: now).turns[1].noted.count == 1)
+    }
+
     /// Review 2026-09-24 §5, probe A: in a voice conversation the next
     /// question is asked seconds after an answer, before learning finishes.
     @Test("the person has moved on: the fact still goes under the answer it followed, not the new one")

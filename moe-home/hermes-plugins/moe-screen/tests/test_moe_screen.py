@@ -225,7 +225,7 @@ class DeliverTest(unittest.TestCase):
         os.environ.pop("MOE_RUNS_IN", None)
         out = comp.deliver_detached_completion(
             session_id="moe-sess", text="[IMPORTANT: 1 background subagent delegation completed] posted 16 replies",
-            event={"delegation_id": "d1"})
+            event={"delegation_id": "deleg_15623ba5", "status": "error"})
         self.assertTrue(out is True)
         files = sorted(os.listdir(os.path.join(self.tmp, "inbox")))
         self.assertEqual(len(files), 1)
@@ -237,6 +237,10 @@ class DeliverTest(unittest.TestCase):
         # The session it was started from rides with it, so the app can route
         # the result to the conversation that asked (2026-09-29).
         self.assertEqual(body["session_id"], "moe-sess")
+        # Which helper, and how it ended: the app closes that exact
+        # "Running now" record, as failed here (HandoffBook).
+        self.assertEqual(body["delegation_id"], "deleg_15623ba5")
+        self.assertEqual(body["status"], "error")
         # A reminder carries no kind: the app's old reader is unchanged by this.
         path = self.d.write_inbox("Take the salmon out", job="reminder")
         with open(path) as f:
@@ -2972,8 +2976,9 @@ class HoldTest(unittest.TestCase):
 
 
 class SweepTest(unittest.TestCase):
-    """The end-of-conversation sweep (docs/LOOPS.md §2): one small-model
-    read over the person's turns, opening what the brain did not note."""
+    """The end-of-conversation sweep is off: whatever it is given, it asks no
+    model and opens nothing. The readers it shares with per-turn learning,
+    recall and `moe_items` still work."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="moe-screen-test-")
@@ -3002,25 +3007,41 @@ class SweepTest(unittest.TestCase):
         {"role": "user", "content": "(Typed, not spoken: ignore)"},
     ]
 
-    def test_opens_what_the_model_found_from_the_persons_own_turns(self):
+    def test_a_model_with_loops_to_offer_is_never_asked_and_nothing_opens(self):
         out = self.s.sweep(self.CONVO, now=self.now, call=self.answer(
             'Here you go:\n```json\n[{"slug": "kinetric-friday", "what": "the Kinetric table, Friday 7pm, confirmation pending", "kind": "started", "when": "1d"},'
             ' {"slug": "chatgpt-cancel", "what": "test the ChatGPT sign-in twice, then cancel", "kind": "said", "when": "tomorrow-morning"}]\n```'))
-        self.assertEqual(out, ["kinetric-friday", "chatgpt-cancel"])
-        loops = self.d.read_open()
-        self.assertEqual(loops["kinetric-friday"]["kind"], "started")
-        self.assertEqual(loops["kinetric-friday"]["source"], "sweep")
-        self.assertEqual(loops["chatgpt-cancel"]["said"], 0)
-        # Only the person's turns went to the model: no system prompt, no
+        self.assertEqual(out, [])
+        self.assertEqual(self.asked, [])
+        self.assertEqual(os.listdir(self.tmp), [])
+        # The reader still takes only the person's turns: no system prompt, no
         # tool result, no assistant reply, and not the typed-marker line.
-        sent = self.asked[0][1]["content"]
+        sent = "\n".join(self.s.user_turns(self.CONVO))
         self.assertIn("book me a table at Kinetric", sent)
         self.assertIn("test the ChatGPT sign-in", sent)
         self.assertNotIn("you are moe", sent)
         self.assertNotIn("confirmation pending", sent)
         self.assertNotIn("{...}", sent)
         self.assertNotIn("Typed, not spoken", sent)
-        self.assertEqual(self.asked[0][0]["role"], "system")
+
+    def test_it_returns_before_it_reads_anything(self):
+        class Untouchable:
+            def _no(self, *a, **k):
+                raise AssertionError("the sweep is off, and it read something")
+            __iter__ = __bool__ = __len__ = __getitem__ = __call__ = __eq__ = __str__ = __repr__ = _no
+
+            def __getattr__(self, name):
+                self._no()
+        real = self.s._deliver
+        self.s._deliver = Untouchable()
+        try:
+            with unittest.mock.patch.object(self.s.logger, "info", side_effect=AssertionError("it got as far as the log")):
+                out = self.s.sweep(Untouchable(), now=Untouchable(), call=Untouchable(), cfg=Untouchable())
+        finally:
+            self.s._deliver = real
+        self.assertIs(type(out), list)
+        self.assertEqual(out, [])
+        self.assertEqual(os.listdir(self.tmp), [])
 
     # The shape of a user turn as Moe sends it, measured in Hermes's
     # state.db on 2026-09-24: a Now line, sometimes the brief, sometimes a
@@ -3053,8 +3074,9 @@ class SweepTest(unittest.TestCase):
             "and I'll call Dave back about the invoice tomorrow",
             "ok go on",
         ])
-        self.s.sweep(convo, now=self.now, call=self.answer("[]"))
-        sent = self.asked[0][1]["content"]
+        self.assertEqual(self.s.sweep(convo, now=self.now, call=self.answer("[]")), [])
+        self.assertEqual(self.asked, [])
+        sent = "\n".join(self.s.user_turns(convo))
         for moes_own in ("Before you answer", "Now: Thursday", "Typed, not spoken",
                          "You were interrupted", "Calendar: standup", "Background note", "scheduled cron"):
             self.assertNotIn(moes_own, sent)
@@ -3067,42 +3089,55 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(turns[0], "remind me to send the contract to Ana on Friday")
         self.assertLessEqual(len(turns[1]), self.s.MAX_TURN_CHARS + 1)
 
-    def test_a_conversation_too_short_to_sweep_says_so_in_the_log(self):
-        with self.assertLogs(self.s.logger, level="INFO") as logs:
+    def test_a_short_conversation_is_not_read_either(self):
+        # It used to count the person's turns and log "fewer than"; counting
+        # them was reading the conversation.
+        with unittest.mock.patch.object(self.s, "user_turns", side_effect=AssertionError("read the conversation")), \
+                unittest.mock.patch.object(self.s.logger, "info") as log:
             self.assertEqual(self.s.sweep([self.island("what time is it")], now=self.now,
                                           call=self.answer("[]")), [])
-        self.assertIn("fewer than", "\n".join(logs.output))
+        log.assert_not_called()
         self.assertEqual(self.asked, [])
 
-    def test_skips_what_is_already_open_and_what_is_not_a_loop(self):
+    def test_what_is_already_open_stays_as_it_is_and_nothing_joins_it(self):
         self.d.open_loop("kinetric-friday", "the table", kind="started", now=self.now)
+        self.d.open_loop("found-before", "a loop a sweep opened", kind="said", now=self.now, source="sweep")
+        before = self.d.read_open()
+        self.assertEqual(set(before), {"kinetric-friday", "found-before"})
         out = self.s.sweep(self.CONVO, now=self.now, call=self.answer(
             '[{"slug": "kinetric-friday", "what": "again", "kind": "started"},'
             ' {"slug": "Bad Slug!", "what": "x"}, {"what": "no slug"},'
             ' {"slug": "ok-one", "what": "fine", "kind": "nonsense", "when": "soon"}]'))
-        self.assertEqual(out, ["ok-one"])
-        self.assertEqual(self.d.read_open()["kinetric-friday"]["what"], "the table")
-        self.assertEqual(self.d.read_open()["ok-one"]["kind"], "waiting")
-        self.assertIn("kinetric-friday", self.asked[0][1]["content"])   # told to skip it
+        self.assertEqual(out, [])
+        self.assertEqual(self.d.read_open(), before)   # what a sweep once saved is kept too
+        self.assertEqual(self.asked, [])
 
-    def test_nothing_runs_on_a_question_or_with_background_thinking_off(self):
+    def test_nothing_runs_whatever_background_thinking_says(self):
         self.assertEqual(self.s.sweep(self.CONVO[:2], now=self.now, call=self.answer("[]")), [])
         self.assertEqual(self.asked, [])
-        with open(os.path.join(self.tmp, "config.json"), "w") as f:
-            json.dump({"backgroundThinking": False}, f)
-        self.assertEqual(self.s.sweep(self.CONVO, now=self.now, call=self.answer("[]")), [])
-        self.assertEqual(self.asked, [])
+        for saved in ('{"backgroundThinking": false}', '{"backgroundThinking": true}', "{}", "not json",
+                      '{"sweep": true, "loopSweep": true}'):
+            with open(os.path.join(self.tmp, "config.json"), "w") as f:
+                f.write(saved)
+            self.assertEqual(self.s.sweep(self.CONVO, now=self.now, call=self.answer("[]")), [])
+            self.assertEqual(self.s.sweep(self.CONVO, now=self.now, call=self.answer("[]"),
+                                          cfg={"backgroundThinking": True}), [])
+            self.assertEqual(self.asked, [])
 
-    def test_a_call_that_fails_or_answers_nonsense_is_nothing_never_a_raise(self):
+    def test_no_answer_a_model_could_give_opens_anything(self):
         def boom(messages):
+            self.asked.append(messages)
             raise RuntimeError("no small model here")
         self.assertEqual(self.s.sweep(self.CONVO, now=self.now, call=boom), [])
         self.assertEqual(self.s.sweep(self.CONVO, now=self.now, call=self.answer("I found nothing.")), [])
         self.assertEqual(self.s.sweep(self.CONVO, now=self.now, call=self.answer('{"not": "a list"}')), [])
-        self.assertIsNone(self.d.read_open() or None)
-        # At most MAX_OPENED, whatever the model lists.
         many = json.dumps([{"slug": "loop-%d" % i, "what": "thing %d" % i} for i in range(9)])
-        self.assertEqual(len(self.s.sweep(self.CONVO, now=self.now, call=self.answer(many))), self.s.MAX_OPENED)
+        self.assertEqual(self.s.sweep(self.CONVO, now=self.now, call=self.answer(many)), [])
+        # And with no `call` given, the cheapest model is not reached either.
+        with unittest.mock.patch.object(self.s, "default_call", side_effect=boom):
+            self.assertEqual(self.s.sweep(self.CONVO, now=self.now), [])
+        self.assertEqual(self.asked, [])
+        self.assertIsNone(self.d.read_open() or None)
 
 
 def load_ran():
@@ -3623,6 +3658,50 @@ class ReachOwnerTest(unittest.TestCase):
                                        "sender": {"kind": "local"}}}, f)
             self.assertTrue(d.person_asked_for("telegram"))
         finally:
+            for k, v in saved.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+
+    def test_the_turn_is_found_by_its_own_session_not_the_process_env(self):
+        """On Hermes's own loop every turn shares the gateway's process, so
+        os.environ's HERMES_SESSION_ID is some other conversation's (or
+        none). The per-turn context variable names this one."""
+        asked = []
+        grounding = types.ModuleType("agent.recipient_grounding")
+        grounding.current_key = lambda sid="", env=None: asked.append(sid) or sid
+        grounding.ledger_path = lambda key: os.path.join(self.tmp, "ledger-%s.json" % key)
+        agent = types.ModuleType("agent")
+        agent.recipient_grounding = grounding
+        ctx = types.ModuleType("gateway.session_context")
+        ctx.get_session_env = lambda name, default="": "this-turn" if name == "HERMES_SESSION_ID" else default
+        gateway = types.ModuleType("gateway")
+        gateway.session_context = ctx
+        names = ("agent", "agent.recipient_grounding", "gateway", "gateway.session_context")
+        saved = {k: sys.modules.get(k) for k in names}
+        sys.modules.update({"agent": agent, "agent.recipient_grounding": grounding,
+                            "gateway": gateway, "gateway.session_context": ctx})
+        old_env = os.environ.get("HERMES_SESSION_ID")
+        os.environ["HERMES_SESSION_ID"] = "another-conversation"
+        try:
+            d = load_deliver()
+            with open(os.path.join(self.tmp, "ledger-this-turn.json"), "w") as f:
+                json.dump({"current": {"origin": "person", "text": "remind me on Telegram",
+                                       "sender": {"kind": "local"}}}, f)
+            with open(os.path.join(self.tmp, "ledger-another-conversation.json"), "w") as f:
+                json.dump({"current": {"origin": "person", "text": "send it on WhatsApp",
+                                       "sender": {"kind": "local"}}}, f)
+            self.assertEqual(d._turn_words(), "remind me on Telegram")
+            self.assertEqual(asked[-1], "this-turn")
+            # No context bound (a process whose turn it is alone): the environment.
+            ctx.get_session_env = lambda name, default="": default
+            self.assertEqual(d._turn_words(), "send it on WhatsApp")
+        finally:
+            if old_env is None:
+                os.environ.pop("HERMES_SESSION_ID", None)
+            else:
+                os.environ["HERMES_SESSION_ID"] = old_env
             for k, v in saved.items():
                 if v is None:
                     sys.modules.pop(k, None)

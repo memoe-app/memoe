@@ -28,7 +28,7 @@ final class NotchIsland {
     /// means — can be tested without a window. docs/PANEL-FINDINGS.md.
     typealias Presentation = IslandPresentation
 
-    private var panel: NSPanel?
+    private(set) var panel: IslandPanel?
     /// Whether `window` is the island's own panel (Esc in it may stop Moe).
     func owns(_ window: NSWindow?) -> Bool { window != nil && window === panel }
     private var hosting: IslandHostingView?
@@ -50,6 +50,14 @@ final class NotchIsland {
     private let conductor: Conductor
     private var collapseTask: Task<Void, Never>?
     private var hoverExitTask: Task<Void, Never>?
+    /// The arrow's delay, while the pointer has only just arrived.
+    private var arrowTask: Task<Void, Never>?
+    /// The arrow is out beside the folded island (`NotchHover.arrow`). What
+    /// is drawn, the hover zone and the clicks are all laid out from this.
+    private(set) var arrowOut = false
+    /// An exit arrived while the arrow was on its way and the pointer had
+    /// not moved off the notch (`setHovering`).
+    private var arrowExitIgnored = false
     /// The cursor left the island while a dictation was running. The strip is
     /// held open for the whole hold, so the exit is remembered and acted on
     /// when dictation ends.
@@ -117,6 +125,8 @@ final class NotchIsland {
                     // A new dictation: whatever the cursor did during the last
                     // one is no longer interesting.
                     self.cursorLeftWhileDictating = false
+                    // Its strip is shown by hovering, and the cursor is here.
+                    if self.arrowOut { self.apply(.peek, animated: true) }
                     return
                 }
                 let left = self.cursorLeftWhileDictating
@@ -131,6 +141,16 @@ final class NotchIsland {
                 // hover exit that arrived mid-dictation was recorded rather
                 // than dropped, so it is honoured here.
                 let stay = !left && self.cursorIsOverIsland()
+                // Set to the arrow, hovering opened the strip and nothing
+                // else: it does not turn into the conversation panel.
+                if stay, self.conductor.config.notchHover == .arrow {
+                    self.apply(.collapsed, animated: true)
+                    if self.cursorIsOverIsland() {
+                        self.setArrow(true)
+                        self.foldWhenPointerLeaves()
+                    }
+                    return
+                }
                 self.apply(stay ? .peek : .collapsed, animated: true)
             }
 
@@ -518,7 +538,7 @@ final class NotchIsland {
     /// notice's line, comes to about 230 pt past the notch's edge, inside the
     /// 350 pt this leaves either side of centre. The panel's coloured glow,
     /// which this was first sized for, is gone (2026-10-15).
-    private let glowMargin: CGFloat = 120
+    private var glowMargin: CGFloat { IslandEars.windowReach - maxWidth / 2 }
 
     /// The window: fixed, and big enough for the largest state plus its glow.
     ///
@@ -555,24 +575,46 @@ final class NotchIsland {
         if hovering {
             hoverExitTask?.cancel()
             hoverExitTask = nil
-            // The person's switch (Voice › More › "Hovering the notch opens
-            // it"). Off, a hover is nothing at all; a click still opens.
-            guard conductor.config.notchHoverOpens else { return }
-            // The chat is in its window: hovering the notch brings that
-            // window forward (without the keyboard — a hover is not a
-            // request to type). It used to show nothing, and with the window
-            // put away or behind a full-screen app the notch looked dead
-            // (the owner, 2026-11-14). The card itself still never opens.
-            if chatIsOut { floating?.handle(.summon, focus: false); return }
-            // In every state, working included: the stop and the Work
-            // silently switch live on the peek, and hovering is how the peek
-            // is reached. `IslandBehaviour.hoverEntered` is the rule.
-            if let target = IslandBehaviour.hoverEntered(current: presentation,
-                                                         meetingOn: meetingOn) {
-                apply(target, animated: true)
+            // `IslandBehaviour.hoverEntered` is the rule, from the person's
+            // choice (Voice › More › "When you point at the notch"). It is
+            // the same in every state, working included.
+            switch IslandBehaviour.hoverEntered(current: presentation, hover: conductor.config.notchHover,
+                                                chatIsOut: chatIsOut,
+                                                dictating: conductor.dictation != .off) {
+            case nil: return
+            case .peek: apply(.peek, animated: true)
+            // Without the keyboard: a hover is not a request to type. The
+            // card itself still never opens (the owner, 2026-11-14).
+            case .chatForward: floating?.handle(.summon, focus: false)
+            case .arrow:
+                guard !arrowOut, arrowTask == nil else { return }
+                arrowTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(IslandBehaviour.arrowDelay * 1_000_000_000))
+                    guard !Task.isCancelled, let self else { return }
+                    self.arrowTask = nil
+                    // A click may have opened it, or the choice changed.
+                    let exitIgnored = self.arrowExitIgnored
+                    self.arrowExitIgnored = false
+                    if self.presentation == .collapsed, self.conductor.config.notchHover == .arrow {
+                        self.setArrow(true)
+                        // An exit was reported while the pointer sat on the
+                        // notch, and no other may come: the arrow is taken
+                        // back by where the pointer is.
+                        if exitIgnored { self.foldWhenPointerLeaves() }
+                    }
+                }
             }
             return
         }
+        // An exit while the pointer is still on the notch is not one (they
+        // arrive as the pointer rests against the top edge): the arrow that
+        // is on its way still comes.
+        // It used to cancel it, and the arrow then waited for a second hover.
+        if arrowTask != nil, cursorIsOverIsland() { arrowExitIgnored = true; return }
+        arrowExitIgnored = false
+        arrowTask?.cancel()
+        arrowTask = nil
+        if arrowOut { foldWhenPointerLeaves(); return }
         guard presentation == .peek else { return }
         // Hover in, hover out — in every state, dictation included.
         //
@@ -587,19 +629,74 @@ final class NotchIsland {
         // reflows, and collapsing on that is what reads as flicker.
         hoverExitTask?.cancel()
         hoverExitTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 180_000_000)
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard let self, self.presentation == .peek else { return }
-                guard !self.cursorIsOverIsland() else { return }
-                self.apply(.collapsed, animated: true)
+            while true {
+                try? await Task.sleep(nanoseconds: 180_000_000)
+                guard !Task.isCancelled, let self, self.presentation == .peek else { return }
+                switch IslandBehaviour.hoverLeft(cursorOverIsland: self.cursorIsOverIsland(),
+                                                 textInUse: self.textInUse) {
+                case .stay: return
+                case .wait: continue
+                case .fold: self.apply(.collapsed, animated: true); return
+                }
+            }
+        }
+    }
+
+    // MARK: - The pointer itself
+
+    /// Where the pointer is, asked on every move, beside SwiftUI's `.onHover`.
+    ///
+    /// `.onHover` alone was not enough: in a panel that never becomes the
+    /// active app's key window, over a target one notch tall at the very top
+    /// of the screen, its enter is sometimes never delivered. The owner,
+    /// 2026-12-02: "sometimes when I hover, it shows the arrow, sometimes it
+    /// doesn't" — after the exits it reports wrongly had already been dealt
+    /// with. The rectangle is the one the fold has always trusted
+    /// (`cursorIsOverIsland`).
+    private var pointerMonitors: [Any] = []
+    private var pointerOver = false
+
+    private func watchPointer() {
+        guard pointerMonitors.isEmpty, !LoopLedger.underTest else { return }
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved], handler: { [weak self] _ in
+            MainActor.assumeIsolated { self?.pointerMoved() }
+        }) { pointerMonitors.append(global) }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved], handler: { [weak self] event in
+            MainActor.assumeIsolated { self?.pointerMoved() }
+            return event
+        }) { pointerMonitors.append(local) }
+    }
+
+    private func pointerMoved() {
+        let over = cursorIsOverIsland()
+        guard over != pointerOver else { return }
+        pointerOver = over
+        setHovering(over)
+    }
+
+    private func setArrow(_ out: Bool) {
+        guard arrowOut != out else { return }
+        arrowOut = out
+        apply(presentation, animated: true)
+    }
+
+    /// Takes the arrow back once the pointer has been off the island and the
+    /// arrow for the grace period. It keeps looking while the pointer is
+    /// there: an exit reported as the arrow slides out may be the last one.
+    private func foldWhenPointerLeaves() {
+        hoverExitTask?.cancel()
+        hoverExitTask = Task { [weak self] in
+            while true {
+                try? await Task.sleep(nanoseconds: 180_000_000)
+                guard !Task.isCancelled, let self, self.arrowOut else { return }
+                if !self.cursorIsOverIsland() { self.setArrow(false); return }
             }
         }
     }
 
     /// Checked against the real cursor position rather than trusting the
     /// enter/exit events that caused the flicker in the first place.
-    private func cursorIsOverIsland() -> Bool {
+    func cursorIsOverIsland() -> Bool {
         guard let panel, let hosting else { return false }
         let zone = hosting.hoverZone
         // Screen coordinates are bottom-left origin, so the zone hangs down
@@ -631,6 +728,11 @@ final class NotchIsland {
             Log.write("island: \(presentation) → \(target) (muted)")
         }
         presentation = target
+        if target != .collapsed {
+            arrowTask?.cancel()
+            arrowTask = nil
+            arrowOut = false
+        }
         // Folding leaves the inbox, so the next hover opens on the chat and
         // not on a list nobody asked for again. Before the size is taken,
         // which reads `showingInbox`.
@@ -660,6 +762,7 @@ final class NotchIsland {
                               notchSize: notch,
                               capsule: capsule,
                               micOpenSomewhere: capsule != nil && MicIndicatorWatch.shared.open,
+                              showsArrow: arrowOut,
                               contentSize: content,
                               draft: draft,
                               // A panel that opened itself must not swallow the
@@ -701,10 +804,11 @@ final class NotchIsland {
             let drawn = capsule.map { 2 * CapsuleIsland.inner($0, indicatorLive: live).right }
                 ?? (notch.width > 0 && notch.height > 0 ? notch.width : NotchGeometry.virtualNotch.width)
             let right = IslandEars.of(IslandView.earInputs(conductor, open: false, waiting: earWaiting,
-                                                           capsule: capsule != nil)).right
-            let cap = capsule.map { CapsuleIsland.reach($0, left: 0, right: .infinity, indicatorLive: live).right }
+                                                           capsule: capsule != nil, arrow: arrowOut)).right
             if IslandEars.hitsStop(xFromCentre: x, notchWidth: drawn, right: right,
-                                   maximumReach: cap ?? .infinity,
+                                   maximumReach: IslandView.rightLimit(capsule: capsule, indicatorLive: live,
+                                                                       notchWidth: drawn),
+                                   arrow: arrowOut,
                                    measure: IslandView.earMeasure) {
                 Log.write("island: Stop pressed on the folded island's driving ear")
                 conductor.stopEverything()
@@ -728,6 +832,16 @@ final class NotchIsland {
             }
             openByHand()
         }
+    }
+
+    /// The person is dragging in the panel, or has words selected in it.
+    private var textInUse: Bool { panel?.textInUse == true }
+
+    /// A press on text has ended. The text took it, so the panel's own tap
+    /// gesture never saw it, and a click on a hover panel still pins it.
+    private func textPressed() {
+        guard presentation == .peek else { return }
+        tapped()
     }
 
     /// Open the panel because the person asked: any click on the collapsed
@@ -804,10 +918,13 @@ final class NotchIsland {
         guard target == .collapsed else {
             return (CGSize(width: max(content.width, base), height: notch.height + content.height), 0)
         }
-        let r = IslandView.earReach(IslandEars.of(IslandView.earInputs(conductor, open: false,
-                                                                       waiting: earWaiting,
-                                                                       capsule: capsule != nil)))
         let drawn = notch.width > 0 && notch.height > 0 ? notch.width : NotchGeometry.virtualNotch.width
+        let ears = IslandEars.of(IslandView.earInputs(conductor, open: false, waiting: earWaiting,
+                                                      capsule: capsule != nil, arrow: arrowOut))
+        let r = IslandView.earReach(ears, arrow: arrowOut,
+                                    rightLimit: IslandView.rightLimit(capsule: capsule,
+                                                                      indicatorLive: indicatorLive(capsule),
+                                                                      notchWidth: drawn))
         var left = max(base / 2, drawn / 2 + r.left)
         var right = max(base / 2, drawn / 2 + r.right)
         if let capsule {
@@ -884,6 +1001,13 @@ final class NotchIsland {
     /// "Be closed." The other half of §4: the conversation ended, the nudge
     /// was dismissed, everything was stopped. This is the one that folds.
     func dismiss() {
+        // A spoken conversation ends by itself seconds after the answer,
+        // which is just when its words are being selected. The panel stays,
+        // with the ways out it already has: a click elsewhere, ⌃ or Esc.
+        if textInUse, presentation.isOpen {
+            watchForOutsideClick()
+            return
+        }
         collapseTask?.cancel()
         endReveal()
         if let target = IslandBehaviour.visibility(.dismissed, current: presentation) {
@@ -1109,7 +1233,7 @@ final class NotchIsland {
 
     // MARK: - Construction
 
-    private func build(on screen: NSScreen) -> NSPanel {
+    private func build(on screen: NSScreen) -> IslandPanel {
         let notch = notchSize(of: screen)
         let capsule = capsule(of: screen)
         let content = contentSize(for: .collapsed, notch: notch, accessibility: liveAccessibility)
@@ -1181,7 +1305,9 @@ final class NotchIsland {
         // Without this a non-activating panel never sees the cursor and
         // .onHover would never fire.
         p.acceptsMouseMovedEvents = true
+        p.onTextPressed = { [weak self] in self?.textPressed() }
         panel = p
+        watchPointer()
         return p
     }
 }
@@ -1189,8 +1315,61 @@ final class NotchIsland {
 /// A borderless panel cannot take keyboard focus by default; the meeting
 /// panel has a text field, so this one can — without activating the app,
 /// which would pull the user's meeting window back.
-final class IslandPanel: NSPanel {
+class IslandPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+
+    /// True only in tests: built and laid out, but never put on the screen
+    /// or given the keyboard of the Mac running them.
+    var staysOffScreen = false
+    override func makeKey() { if !staysOffScreen { super.makeKey() } }
+    override func orderFrontRegardless() { if !staysOffScreen { super.orderFrontRegardless() } }
+
+    /// A press that began on text has ended, whether it selected or not.
+    var onTextPressed: (() -> Void)?
+    /// Whether the mouse button is down. Replaced in tests.
+    var buttonIsDown: () -> Bool = { NSEvent.pressedMouseButtons & 1 != 0 }
+    private var pressed = false
+    private var pressedOnText = false
+
+    /// A press is still down in this panel, or it has the keyboard and has
+    /// words selected. Once another app has the keyboard, ⌘C is that app's.
+    var textInUse: Bool {
+        if pressed, buttonIsDown() { return true }
+        return isKeyWindow && ((firstResponder as? NSText)?.selectedRange.length ?? 0) > 0
+    }
+
+    /// Presses are followed here because text is an AppKit view over the
+    /// SwiftUI one: SwiftUI's gestures never hear of a press that lands on
+    /// it. The event itself goes on untouched.
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown:
+            pressed = true
+            pressedOnText = isText(at: event.locationInWindow)
+            super.sendEvent(event)
+            // A view that tracks the drag itself takes the button's release.
+            if pressed, !buttonIsDown() { endPress() }
+        case .leftMouseUp:
+            super.sendEvent(event)
+            if pressed { endPress() }
+        default:
+            super.sendEvent(event)
+        }
+    }
+
+    private func endPress() {
+        pressed = false
+        if pressedOnText { onTextPressed?() }
+        pressedOnText = false
+    }
+
+    private func isText(at point: NSPoint) -> Bool {
+        guard let content = contentView else { return false }
+        let hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
+        // Selectable text is a text field until it is pressed, and its
+        // editor, a text view, once it has been.
+        return hit is NSText || hit is NSTextField
+    }
 }
 
 /// Hosting view that only accepts the mouse where the island is actually drawn.
@@ -1227,6 +1406,11 @@ final class IslandHostingView: NSHostingView<IslandView> {
     /// island is spent making the window key and never reaches anything —
     /// which is the whole of "click, then click again".
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// Only text asks for the keyboard, and text is a view of its own. With
+    /// selectable text anywhere in it SwiftUI answers yes for the whole
+    /// panel, and then pressing Stop took the keyboard from the app in front.
+    override var needsPanelToBecomeKey: Bool { false }
 
     override func mouseDown(with event: NSEvent) {
         guard takesTheClick else { super.mouseDown(with: event); return }

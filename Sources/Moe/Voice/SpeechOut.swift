@@ -483,7 +483,7 @@ final class SpeechOut {
                 // rendered audio waits for it rather than being thrown at a
                 // stopped engine and reported as heard.
                 var waited = 0
-                while !frontEnd.isRunning, waited < 25 {
+                while !frontEnd.graphUp, waited < 25 {
                     try? await Task.sleep(nanoseconds: 100_000_000)
                     waited += 1
                     guard self.generation == gen, !Task.isCancelled else { return }

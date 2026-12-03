@@ -48,9 +48,10 @@ enum MeetingNotesWriter {
     /// Runs the writer on the saved transcript. `.idle` means the notes are
     /// on disk and the pane should reload the record; anything else is the
     /// sentence to show, with nothing on disk changed.
-    static func write(folder: URL, brain: MeetingBrain,
+    static func write(folder: URL, brain: MeetingBrain, focus: String? = nil,
                       pauseBetween: Duration = .seconds(3)) async -> State {
-        switch await MeetingNotesRewrite.run(folder: folder, brain: brain, pauseBetween: pauseBetween) {
+        switch await MeetingNotesRewrite.run(folder: folder, brain: brain, pauseBetween: pauseBetween,
+                                             youName: MeetingSession.ownerName(), focus: focus) {
         case .success(let done):
             Log.write("meeting: notes written from the saved transcript of \(folder.lastPathComponent) "
                       + "(\(done.attempts) attempt\(done.attempts == 1 ? "" : "s"))")

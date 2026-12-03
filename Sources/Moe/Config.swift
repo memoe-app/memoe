@@ -116,6 +116,9 @@ struct Config: Codable {
     /// chime's engine and its own note.
     var replyChime: Bool = true
 
+    /// How fast Moe speaks (`SpeakingSpeed`): 1 is as the voice speaks.
+    var speakingSpeed: Double = 1
+
     /// A question typed into the island shows its answer on the Chat page.
     ///
     /// Off by default (docs/DEFAULTS.md row 14): the answer stays in the
@@ -123,10 +126,14 @@ struct Config: Codable {
     /// is what the island used to do, the chat page opens for it.
     var typedAnswersOpenChat: Bool = false
 
-    /// Hovering the notch opens its peek, or, while the chat is popped out,
-    /// brings that window forward. Off, a hover does nothing and only a
-    /// click opens it (the owner asked for the switch, 2026-11-14).
-    var notchHoverOpens: Bool = true
+    /// What pointing at the notch does (the owner, 2026-11-29). It replaced
+    /// `notchHoverOpens`; `NotchHover.saved` is how an old file is read.
+    var notchHover: NotchHover = .arrow {
+        didSet { notchHoverOpens = notchHover != .nothing }
+    }
+    /// The old switch. Still written, so an older Memoe opening this file
+    /// keeps "Do nothing" off, and read only when `notchHover` is missing.
+    private(set) var notchHoverOpens: Bool = true
 
     /// Which speech engine speaks Moe's replies.
     /// "kokoro" (ANE, one voice), "pocket" (many voices + cloning),
@@ -360,6 +367,12 @@ struct Config: Codable {
     /// default: reading Contacts is a permission prompt, and Moe never
     /// prompts for what nobody asked for. See `ContactsVocabulary`.
     var dictationContactsNames: Bool = false
+    /// "Hear the names in my Contacts" on Settings › Voice: the same Contacts
+    /// names, for talking to Moe as well as dictation. nil until the person
+    /// touches the switch, and then `ContactsNames.enabled` decides — on
+    /// exactly when Contacts access is already granted, so the default can
+    /// never be a permission prompt nobody asked for.
+    var contactsNamesForSpeech: Bool? = nil
     /// After a paste, notice a word the user typed over and, once it has
     /// happened twice, add the spelling to vocabulary-learned.txt. Needs
     /// nothing beyond the Accessibility grant the paste already has. See
@@ -499,6 +512,9 @@ struct Config: Codable {
     /// transcript and notes. On by default: the audio has done its job,
     /// and a folder of recordings of other people is a liability.
     var meetingDeleteRecordings: Bool = true
+    /// Keep a fingerprint of each voice that is given a name, so the next
+    /// meeting recognises it (`VoiceBook`). On this Mac only.
+    var meetingRememberVoices: Bool = true
     /// Send the finished notes to the user's own Telegram when a meeting
     /// ends. **Off by default.** This was not a setting: the notes went out
     /// whenever Hermes happened to have a `TELEGRAM_ALLOWED_USERS` entry,
@@ -681,8 +697,12 @@ struct Config: Codable {
         instantAck       = try c.decodeIfPresent(Bool.self,     forKey: .instantAck)       ?? d.instantAck
         spokenProgress   = try c.decodeIfPresent(Bool.self,     forKey: .spokenProgress)   ?? d.spokenProgress
         replyChime       = try c.decodeIfPresent(Bool.self,     forKey: .replyChime)       ?? d.replyChime
+        speakingSpeed    = SpeakingSpeed.clamped(try c.decodeIfPresent(Double.self, forKey: .speakingSpeed) ?? d.speakingSpeed)
         typedAnswersOpenChat = try c.decodeIfPresent(Bool.self, forKey: .typedAnswersOpenChat) ?? d.typedAnswersOpenChat
-        notchHoverOpens = try c.decodeIfPresent(Bool.self, forKey: .notchHoverOpens) ?? d.notchHoverOpens
+        notchHover = NotchHover.saved((try? c.decodeIfPresent(String.self, forKey: .notchHover)) ?? nil,
+                                      present: c.contains(.notchHover),
+                                      oldHoverOpens: (try? c.decodeIfPresent(Bool.self, forKey: .notchHoverOpens)) ?? nil)
+        notchHoverOpens = notchHover != .nothing
         ttsEngine        = try c.decodeIfPresent(String.self,   forKey: .ttsEngine)        ?? d.ttsEngine
         ttsVoice         = try c.decodeIfPresent(String.self,   forKey: .ttsVoice)         ?? d.ttsVoice
         hotKeyCode       = try c.decodeIfPresent(UInt32.self,   forKey: .hotKeyCode)       ?? d.hotKeyCode
@@ -734,6 +754,7 @@ struct Config: Codable {
         dictationPolishThinking = try c.decodeIfPresent(Bool.self, forKey: .dictationPolishThinking) ?? d.dictationPolishThinking
         spokenTurnsOpenQuick = try c.decodeIfPresent(Bool.self, forKey: .spokenTurnsOpenQuick) ?? d.spokenTurnsOpenQuick
         dictationContactsNames = try c.decodeIfPresent(Bool.self, forKey: .dictationContactsNames) ?? d.dictationContactsNames
+        contactsNamesForSpeech = try? c.decodeIfPresent(Bool.self, forKey: .contactsNamesForSpeech)
         dictationCursorContext = try c.decodeIfPresent(Bool.self, forKey: .dictationCursorContext) ?? d.dictationCursorContext
         dictationScreenVocabulary = try c.decodeIfPresent(Bool.self, forKey: .dictationScreenVocabulary) ?? d.dictationScreenVocabulary
         dictationLearnCorrections = try c.decodeIfPresent(Bool.self, forKey: .dictationLearnCorrections) ?? d.dictationLearnCorrections
@@ -791,6 +812,7 @@ struct Config: Codable {
         meetingSummarise = try c.decodeIfPresent(Bool.self, forKey: .meetingSummarise) ?? d.meetingSummarise
         meetingHotkey = try c.decodeIfPresent(Bool.self, forKey: .meetingHotkey) ?? d.meetingHotkey
         meetingDeleteRecordings = try c.decodeIfPresent(Bool.self, forKey: .meetingDeleteRecordings) ?? d.meetingDeleteRecordings
+        meetingRememberVoices = try c.decodeIfPresent(Bool.self, forKey: .meetingRememberVoices) ?? d.meetingRememberVoices
         meetingHintShown = try c.decodeIfPresent(Bool.self, forKey: .meetingHintShown) ?? d.meetingHintShown
         meetingSendTelegram = try c.decodeIfPresent(Bool.self, forKey: .meetingSendTelegram) ?? d.meetingSendTelegram
         meetingAutoDetect = (try? c.decodeIfPresent(DetectMode.self, forKey: .meetingAutoDetect)) ?? d.meetingAutoDetect
@@ -1388,6 +1410,35 @@ enum TestHooks {
         #else
         return nil
         #endif
+    }
+
+    /// Whether `process` is what runs the Swift tests.
+    static func isTestRun(_ process: String = ProcessInfo.processInfo.processName) -> Bool {
+        process == "swiftpm-testing-helper" || process == "xctest"
+    }
+}
+
+/// Where Hermes keeps its data: `env` (a caller's HERMES_HOME) or ~/.hermes.
+///
+/// A test run never gets the real one, even when HERMES_HOME names it: that
+/// is the jobs, the API key and the memory of whoever is at this Mac, and a
+/// test that drove a hand-off read them (2026-11-29). It gets an empty folder
+/// of its own.
+enum HermesHome {
+    static func resolve(env: String?, userHome: String = NSHomeDirectory(),
+                        process: String = ProcessInfo.processInfo.processName) -> URL {
+        let real = URL(fileURLWithPath: userHome, isDirectory: true)
+            .appendingPathComponent(".hermes", isDirectory: true)
+        let home = env.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) } ?? real
+        guard TestHooks.isTestRun(process) else { return home }
+        func path(_ u: URL) -> String { u.standardizedFileURL.resolvingSymlinksInPath().path.lowercased() }
+        // Both spellings of the real one: ~/.hermes may itself be a link.
+        let held = path(home)
+        let mine = real.standardizedFileURL.path.lowercased()
+        guard held == path(real) || held.hasPrefix(path(real) + "/")
+            || held == mine || held.hasPrefix(mine + "/") else { return home }
+        return FileManager.default.temporaryDirectory
+            .appendingPathComponent("memoe-test-hermes-\(getpid())", isDirectory: true)
     }
 }
 

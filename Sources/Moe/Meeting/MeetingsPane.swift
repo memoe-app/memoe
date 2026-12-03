@@ -2,6 +2,7 @@ import AppKit
 import MoeDesign
 import MoeMeeting
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Settings › Meetings.
 ///
@@ -20,6 +21,10 @@ struct MeetingsPane: View {
     /// Held in state so pressing the button can refresh it.
     @State private var calendarOffer: String?
     @State private var calendarRefused = false
+    /// What is typed into "Search your meetings", and the meetings whose
+    /// transcript — not their notes — is where it was found.
+    @State private var query = ""
+    @State private var saidIn: Set<String> = []
     /// A snapshot's pose: one meeting open, with "Write the notes" as it
     /// stands in that state. Nothing is read from disk for it.
     struct Posed {
@@ -58,6 +63,8 @@ struct MeetingsPane: View {
                         conductor.toggleMeetingPause()
                     }
                     .help("Pause: nothing said while paused is recorded or transcribed")
+                } else {
+                    addRecordingButton
                 }
                 startButton
             }
@@ -65,6 +72,12 @@ struct MeetingsPane: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Space.roomy) {
                     nowStrip
+                    if let importProblem {
+                        Text(importProblem)
+                            .font(Theme.Typo.ui(12))
+                            .foregroundStyle(Theme.warn)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     meetingList
                     MeetingAdvanced(conductor: conductor)
                 }
@@ -77,6 +90,37 @@ struct MeetingsPane: View {
 
     /// The one filled button in the pane. Stop is red — it is the only
     /// control here whose effect a person needs to find in a hurry.
+    /// "Add a recording…": notes for audio Memoe did not record.
+    @State private var importProblem: String?
+    private var addRecordingButton: some View {
+        Button {
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = MeetingImport.extensions.compactMap { UTType(filenameExtension: $0) }
+            panel.allowsMultipleSelection = false
+            panel.message = "Choose a recording. Moe writes its transcript and notes; the file itself is left as it is."
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            importProblem = nil
+            conductor.importRecording(url) { problem in
+                importProblem = problem
+                reload()
+            }
+        } label: {
+            Text(conductor.meetingImporting.map { "Reading \($0)…" } ?? "Add a recording…")
+                .font(Theme.Typo.ui(12, weight: .semibold))
+                .foregroundStyle(Theme.ink2)
+                .lineLimit(1)
+                .padding(.horizontal, Theme.Space.cosy)
+                .padding(.vertical, 5)
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.pill, style: .continuous)
+                        .strokeBorder(Theme.rule, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(conductor.meetingImporting != nil || conductor.meeting.isBusy || conductor.meeting.isRecording)
+        .help("Turn an audio or video file into a meeting with a transcript and notes")
+    }
+
     private var startButton: some View {
         Button { conductor.requestMeeting() } label: {
             Text(conductor.meeting.isRecording ? "Stop" : "Start meeting")
@@ -92,6 +136,38 @@ struct MeetingsPane: View {
         .buttonStyle(.plain)
         .disabled(conductor.meeting.isBusy)
         .opacity(conductor.meeting.isBusy ? 0.5 : 1)
+    }
+
+    /// Your own notes, while it records: a few words on what matters, and
+    /// the notes are built around them (`MyNotes`).
+    private var myNotesBox: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.tight) {
+            Text("Your notes")
+                .font(Theme.Typo.ui(12, weight: .semibold))
+                .foregroundStyle(Theme.ink2)
+            ZStack(alignment: .topLeading) {
+                if conductor.meetingMyNotes.isEmpty {
+                    Text("Jot what matters to you — a few words is enough. The notes are written around them, filled in from what was said.")
+                        .font(Theme.Typo.prose(13))
+                        .foregroundStyle(Theme.ink3)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .allowsHitTesting(false)
+                }
+                TextEditor(text: $conductor.meetingMyNotes)
+                    .font(Theme.Typo.prose(13))
+                    .foregroundStyle(Theme.ink)
+                    .scrollContentBackground(.hidden)
+                    .accessibilityLabel("Your notes for this meeting")
+            }
+            .frame(minHeight: 110, maxHeight: 220)
+            .padding(Theme.Space.small)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous)
+                    .fill(Theme.sunk)
+            )
+        }
+        .frame(maxWidth: Theme.measure, alignment: .leading)
     }
 
     private var nowStrip: some View {
@@ -118,6 +194,8 @@ struct MeetingsPane: View {
                     .font(Theme.Typo.ui(11))
                     .foregroundStyle(Theme.ink3)
             }
+
+            if conductor.meeting.isRecording { myNotesBox }
 
             Text("""
             Moe records your microphone and the call's audio, writes the transcript \
@@ -181,10 +259,24 @@ struct MeetingsPane: View {
     @ViewBuilder
     private var meetingList: some View {
         VStack(alignment: .leading, spacing: Theme.Space.small) {
-            Text("Your meetings")
-                .font(Theme.Typo.label(9))
-                .tracking(Theme.tracking)
-                .foregroundStyle(Theme.ink3)
+            HStack(alignment: .firstTextBaseline) {
+                Text("Your meetings")
+                    .font(Theme.Typo.label(9))
+                    .tracking(Theme.tracking)
+                    .foregroundStyle(Theme.ink3)
+                Spacer()
+                // Across meetings: the ones listed — all, or a search's.
+                if shown.filter({ $0.summaryFile != nil }).count >= 2 {
+                    Button { conductor.askAboutMeetings(shown, query: query) } label: {
+                        Label(query.isEmpty ? "Ask Moe about your meetings" : "Ask Moe about these",
+                              systemImage: "bubble.left")
+                            .font(Theme.Typo.ui(12, weight: .medium))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Opens a conversation with the notes of the meetings listed here attached")
+                }
+            }
 
             if past.isEmpty {
                 Text("None yet. Start one above, and the notes land here when it ends.")
@@ -192,14 +284,58 @@ struct MeetingsPane: View {
                     .foregroundStyle(Theme.ink2)
             }
 
-            ForEach(past, id: \.folder) { record in
+            // Worth a field once there is more than a screenful to look
+            // through; before that the list is its own search.
+            if past.count >= 5 {
+                HStack(spacing: Theme.Space.small) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.ink3)
+                        .accessibilityHidden(true)
+                    TextField("Search your meetings: a name, a word, something that was said", text: $query)
+                        .textFieldStyle(.plain)
+                        .font(Theme.Typo.ui(13))
+                        .foregroundStyle(Theme.ink)
+                        .accessibilityLabel("Search your meetings")
+                    if !query.isEmpty {
+                        Button { query = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.ink3)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear the search")
+                    }
+                }
+                .padding(.horizontal, Theme.Space.base)
+                .padding(.vertical, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous)
+                        .fill(Theme.sunk)
+                )
+                .task(id: query) { await searchTranscripts() }
+
+                if !query.isEmpty, shown.isEmpty {
+                    Text("Nothing in your meetings matches \u{201C}\(query)\u{201D}.")
+                        .font(Theme.Typo.prose(14))
+                        .foregroundStyle(Theme.ink2)
+                        .padding(.top, Theme.Space.tight)
+                }
+            }
+
+            ForEach(shown, id: \.folder) { record in
                 Button { openFolder = record.folder } label: {
                     HStack(alignment: .firstTextBaseline, spacing: Theme.Space.base) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(MeetingListing.title(record))
                                 .font(Theme.Typo.ui(13, weight: .medium))
                                 .foregroundStyle(Theme.ink)
-                            Text(MeetingListing.blurb(record))
+                            // The day first: a person looking for last
+                            // Tuesday's call finds it by when it was, and
+                            // the row said everything about a meeting
+                            // except that.
+                            Text(MeetingListing.dateLabel(record.startedAt) + " · "
+                                 + (saidInTranscriptOnly(record) ? "Said in this meeting." : MeetingListing.blurb(record)))
                                 .font(Theme.Typo.ui(11))
                                 .foregroundStyle(Theme.ink3)
                                 .lineLimit(1).truncationMode(.tail)
@@ -224,6 +360,35 @@ struct MeetingsPane: View {
                 .accessibilityHint("Opens this meeting's notes")
             }
         }
+    }
+
+    /// The meetings the search leaves: found in the notes, or in what was
+    /// said.
+    private var shown: [MeetingRecord] {
+        guard !MeetingListing.terms(query).isEmpty else { return past }
+        return past.filter { MeetingListing.matches($0, query: query) || saidIn.contains($0.folder) }
+    }
+
+    /// Found only in the transcript: the row says so, because nothing in
+    /// its title or its one line would explain why it is there.
+    private func saidInTranscriptOnly(_ record: MeetingRecord) -> Bool {
+        !MeetingListing.terms(query).isEmpty && saidIn.contains(record.folder)
+            && !MeetingListing.matches(record, query: query)
+    }
+
+    /// The transcripts, read off the main thread a moment after the typing
+    /// stops. `task(id:)` cancels the one before when the query changes.
+    private func searchTranscripts() async {
+        let query = query
+        guard MeetingListing.terms(query).contains(where: { $0.count >= 3 }) else { saidIn = []; return }
+        try? await Task.sleep(for: .milliseconds(250))
+        guard !Task.isCancelled else { return }
+        let records = past
+        let found = await Task.detached(priority: .userInitiated) {
+            Set(records.filter { MeetingListing.transcriptMatches($0, query: query) }.map(\.folder))
+        }.value
+        guard !Task.isCancelled else { return }
+        saidIn = found
     }
 
     /// "42:07" on screen; "42 minutes" aloud.
@@ -274,6 +439,13 @@ private struct MeetingDetail: View {
 
     @State private var transcript = ""
     @State private var transcriptOpen = false
+    /// The readable copy is shown unless this is on (`CleanBook`).
+    @State private var showOriginal = false
+    @State private var hasReadable = false
+    /// The long parts start folded: the page opens on what was agreed.
+    @State private var discussionOpen = false
+    @State private var myNotesOpen = false
+    @State private var peopleOpen = false
     @State private var confirmingDelete = false
     /// Items whose Reminder is being created. `record` is a value read off
     /// disk, so it still says `reminded == false` until the reload lands —
@@ -289,6 +461,12 @@ private struct MeetingDetail: View {
     @State private var notesOffered: Bool
     @State private var notesWriting: MeetingNotesWriter.State
     private let isPosed: Bool
+    /// "Write the notes again", behind a confirmation: it replaces them.
+    @State private var confirmingRewrite = false
+    /// What to pay attention to this time, typed in that question.
+    @State private var rewriteFocus = ""
+    /// Which of the copy buttons has just been pressed, so it can say so.
+    @State private var copied: String?
 
     /// `posedNotes` is for a snapshot, which runs no task and waits for
     /// nothing: the button as it stands in that state.
@@ -299,7 +477,9 @@ private struct MeetingDetail: View {
         self.onBack = onBack
         self.onChanged = onChanged
         isPosed = posedNotes != nil
-        _notesOffered = State(initialValue: posedNotes != nil)
+        // A posed meeting that has notes is the page as it reads; one
+        // without is the "Write the notes" box.
+        _notesOffered = State(initialValue: posedNotes != nil && !MeetingNotesRewrite.hasNotes(record))
         _notesWriting = State(initialValue: posedNotes ?? .idle)
     }
 
@@ -315,12 +495,16 @@ private struct MeetingDetail: View {
                     summary
                     writeNotes
                     screens
-                    decisions
-                    speakerNames
                     actionItems
-                    todos
+                    decisions
                     openQuestions
-                    transcriptSection
+                    VStack(alignment: .leading, spacing: 0) {
+                        myNotesFold
+                        discussion
+                        speakerNames
+                        transcriptSection
+                    }
+                    .frame(maxWidth: Theme.measure, alignment: .leading)
                 }
                 .padding(.horizontal, Theme.Space.wide)
                 .padding(.vertical, Theme.Space.roomy)
@@ -328,6 +512,7 @@ private struct MeetingDetail: View {
             }
         }
         .background(Theme.raised)
+        .onAppear { if record.ownerVoiceUnknown { peopleOpen = true } }
         .task(id: record.folder + (record.summarised ? "+" : "-")) {
             guard !isPosed, notesWriting == .idle else { return }
             let record = record
@@ -342,6 +527,73 @@ private struct MeetingDetail: View {
             Button("Keep it", role: .cancel) {}
         } message: {
             Text("The recording, the transcript and the notes all go. This cannot be undone.")
+        }
+        .alert("Write these notes again?", isPresented: $confirmingRewrite) {
+            TextField("Anything to focus on? (optional)", text: $rewriteFocus)
+            Button("Write them again") { startWritingNotes() }
+            Button("Keep these", role: .cancel) { rewriteFocus = "" }
+        } message: {
+            Text("Your AI reads the transcript again and replaces these notes. Say what you want more of — a subject, a person, the numbers — or leave it empty. The transcript stays as it is, and action items you have ticked stay in Reminders.")
+        }
+    }
+
+    // MARK: Taking the notes somewhere
+
+    /// Copy, show, write again, delete: one ⋯ menu in the header.
+    ///
+    /// They were a row of four outlined buttons under the title and a red
+    /// outlined Delete above it — five controls of equal weight in front of
+    /// the first word of the notes, none of them what the page is for.
+    private var moreMenu: some View {
+        Menu {
+            if record.notes != nil {
+                Button("Copy notes") { copy(notesMarkdown(), as: "notes") }
+            }
+            Button("Copy transcript") {
+                let url = folder.appendingPathComponent(TranscriptFile.safeName(record.transcriptFile))
+                copy((try? String(contentsOf: url, encoding: .utf8)) ?? "", as: "transcript")
+            }
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+            if MeetingNotesRewrite.hasNotes(record), notesWriting != .writing {
+                Divider()
+                Button("Write the notes again…") { confirmingRewrite = true }
+            }
+            Divider()
+            Button("Delete this meeting…", role: .destructive) { confirmingDelete = true }
+        } label: {
+            Image(systemName: copied == nil ? "ellipsis" : "checkmark")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.ink2)
+                .frame(width: 30, height: 26)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Copy, show in Finder, write the notes again, delete")
+        .accessibilityLabel("More for this meeting")
+    }
+
+    /// The notes file as it stands — a person may have edited it — and the
+    /// record's own notes when the file is not there.
+    private func notesMarkdown() -> String {
+        if let file = record.summaryFile,
+           let text = try? String(contentsOf: folder.appendingPathComponent(TranscriptFile.safeName(file)), encoding: .utf8),
+           !text.isEmpty {
+            return text
+        }
+        return record.notes?.markdown(date: record.startedAt, duration: record.durationSeconds,
+                                      bookmarks: record.bookmarks, captures: record.captures) ?? ""
+    }
+
+    private func copy(_ text: String, as what: String) {
+        guard !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copied = what
+        Task {
+            try? await Task.sleep(for: .seconds(1.6))
+            if copied == what { copied = nil }
         }
     }
 
@@ -367,23 +619,11 @@ private struct MeetingDetail: View {
 
                 Spacer()
 
-                Button { confirmingDelete = true } label: {
-                    HStack(spacing: Theme.Space.snug) {
-                        Image(systemName: "trash").font(.system(size: 10, weight: .medium))
-                            .accessibilityHidden(true)
-                        Text("Delete").font(Theme.Typo.ui(12, weight: .semibold))
-                    }
-                    .foregroundStyle(Theme.bad)
-                    .padding(.horizontal, Theme.Space.base)
-                    .padding(.vertical, 5)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.Radius.pill, style: .continuous)
-                            .strokeBorder(Theme.bad.opacity(0.4), lineWidth: 1.5)
-                    )
-                    .contentShape(Rectangle())
+                PaneButton(title: "Ask Moe about this", symbol: "bubble.left", prominent: true) {
+                    conductor.askAboutMeeting(record)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Delete this meeting")
+                .help("A new conversation with this meeting's notes and transcript attached")
+                moreMenu
             }
             .padding(.horizontal, Theme.Space.wide)
             .padding(.vertical, Theme.Space.base)
@@ -397,9 +637,78 @@ private struct MeetingDetail: View {
                 .font(Theme.Typo.display(26))
                 .foregroundStyle(Theme.ink)
                 .textSelection(.enabled)
-            Text("\(MeetingListing.dateLabel(record.startedAt)) · \(Timeline.clock(record.durationSeconds))")
-                .font(Theme.Typo.data(11))
+            Text(metaLine)
+                .font(Theme.Typo.ui(12))
                 .foregroundStyle(Theme.ink3)
+                .textSelection(.enabled)
+        }
+    }
+
+    /// "Dec 2, 2:00 PM · 47 min · with Eli, Justin and 2 others"
+    private var metaLine: String {
+        var parts = [MeetingListing.dateLabel(record.startedAt), MeetingsPane.spokenLength(record.durationSeconds)]
+        let people = MeetingPage.people(record)
+        if !people.isEmpty { parts.append(people) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// A section's name. Larger and darker than the 9-point tracked label
+    /// it replaces: with the long parts folded there are few of them, and
+    /// they are how the page is scanned.
+    private func heading(_ text: String) -> some View {
+        Text(text)
+            .font(Theme.Typo.ui(13, weight: .semibold))
+            .foregroundStyle(Theme.ink)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    /// A folded part of the page: a rule, its name, how much is in it, and
+    /// a chevron. One shape for Discussion, People and Transcript.
+    private func fold<Content: View>(_ name: String, detail: String, open: Binding<Bool>,
+                                     @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Rectangle().fill(Theme.rule).frame(height: 1)
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) { open.wrappedValue.toggle() }
+            } label: {
+                HStack(spacing: Theme.Space.small) {
+                    Text(name)
+                        .font(Theme.Typo.ui(13, weight: .semibold))
+                        .foregroundStyle(Theme.ink)
+                    Text(detail)
+                        .font(Theme.Typo.ui(12))
+                        .foregroundStyle(Theme.ink3)
+                        .lineLimit(1)
+                    Spacer(minLength: Theme.Space.small)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.ink3)
+                        .rotationEffect(.degrees(open.wrappedValue ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .padding(.vertical, Theme.Space.base)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(name), \(detail)")
+            .accessibilityValue(open.wrappedValue ? "Open" : "Closed")
+            if open.wrappedValue {
+                content().padding(.bottom, Theme.Space.roomy)
+            }
+        }
+    }
+
+    /// One line of a list: a small dot and the sentence.
+    private func bullet(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.small) {
+            Circle().fill(Theme.ink3).frame(width: 3.5, height: 3.5)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 4 }
+                .accessibilityHidden(true)
+            Text(text)
+                .font(Theme.Typo.prose(14))
+                .foregroundStyle(Theme.ink2)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -460,7 +769,7 @@ private struct MeetingDetail: View {
     /// A meeting with no notes and a transcript: write them now. The notes
     /// failed, or the meeting was stopped early, and that used to be final.
     @ViewBuilder private var writeNotes: some View {
-        if notesOffered {
+        if notesOffered || notesWriting != .idle {
             VStack(alignment: .leading, spacing: Theme.Space.small) {
                 HStack(alignment: .top, spacing: Theme.Space.small) {
                     if notesWriting == .writing {
@@ -500,7 +809,9 @@ private struct MeetingDetail: View {
         let folder = folder
         let brain = HermesMeetingBrain(config: conductor.config, purpose: .notes, meetingID: "rewrite")
         Task {
-            let result = await MeetingNotesWriter.write(folder: folder, brain: brain)
+            let focus = rewriteFocus
+            rewriteFocus = ""
+            let result = await MeetingNotesWriter.write(folder: folder, brain: brain, focus: focus)
             notesWriting = result
             if result == .idle {
                 notesOffered = false
@@ -538,88 +849,120 @@ private struct MeetingDetail: View {
     @ViewBuilder private var decisions: some View {
         if let notes = record.notes, !notes.decisions.isEmpty {
             VStack(alignment: .leading, spacing: Theme.Space.snug) {
-                Text("Decisions")
-                    .font(Theme.Typo.label(9))
-                    .tracking(Theme.tracking)
-                    .foregroundStyle(Theme.ink3)
-                ForEach(notes.decisions, id: \.self) { decision in
-                    HStack(alignment: .top, spacing: Theme.Space.small) {
-                        Text("—")
-                            .font(Theme.Typo.prose(15))
-                            .foregroundStyle(Theme.ink3)
-                        Text(decision)
-                            .font(Theme.Typo.prose(15))
-                            .foregroundStyle(Theme.ink2)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+                heading("Decided")
+                ForEach(notes.decisions, id: \.self) { bullet($0) }
             }
             .frame(maxWidth: Theme.measure, alignment: .leading)
         }
     }
 
+    /// Who owes what, by person — yours first — and then what nobody took.
+    ///
+    /// Each line began with its owner's name and ended in a switch, so
+    /// seven items read as seven sentences about Justin and a column of
+    /// switches. The name is now said once, over that person's lines, and
+    /// the switch is a circle to tick, where a list's tick box goes.
     @ViewBuilder private var actionItems: some View {
-        if let notes = record.notes, !notes.actionItems.isEmpty {
-            VStack(alignment: .leading, spacing: Theme.Space.snug) {
-                Text("Action items")
-                    .font(Theme.Typo.label(9))
-                    .tracking(Theme.tracking)
-                    .foregroundStyle(Theme.ink3)
-
-                ForEach(Array(notes.actionItems.enumerated()), id: \.offset) { i, item in
-                    let done = item.reminded == true || ticking.contains(i)
-                    Toggle(isOn: Binding(get: { done }, set: { if $0 { tick(i) } })) {
-                        Text(label(item))
-                            .font(Theme.Typo.prose(14))
-                            .foregroundStyle(done ? Theme.ink3 : Theme.ink2)
-                    }
-                    .toggleStyle(.switch)
-                    .disabled(done)
-                    .padding(.vertical, Theme.Space.snug)
-                    .overlay(alignment: .bottom) {
-                        Rectangle().fill(Theme.rule).frame(height: 1)
+        if let notes = record.notes, !(notes.actionItems.isEmpty && notes.todos.isEmpty) {
+            VStack(alignment: .leading, spacing: Theme.Space.base) {
+                heading("Next steps")
+                ForEach(MeetingPage.groups(notes.actionItems), id: \.who) { group in
+                    VStack(alignment: .leading, spacing: Theme.Space.tight) {
+                        Text(group.who)
+                            .font(Theme.Typo.ui(12, weight: .semibold))
+                            .foregroundStyle(group.who == "You" ? Theme.accent : Theme.ink3)
+                        ForEach(group.items, id: \.index) { entry in
+                            let done = entry.reminded || ticking.contains(entry.index)
+                            Button { if !done { tick(entry.index) } } label: {
+                                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.small) {
+                                    Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(done ? Theme.accent : Theme.ink3)
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(entry.text)
+                                            .font(Theme.Typo.prose(14))
+                                            .foregroundStyle(done ? Theme.ink3 : Theme.ink2)
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        // What was actually said: the check
+                                        // on a step the AI wrote.
+                                        if let said = entry.evidence {
+                                            Text(said)
+                                                .font(Theme.Typo.ui(11))
+                                                .foregroundStyle(Theme.ink3)
+                                                .lineLimit(2)
+                                                .multilineTextAlignment(.leading)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(done)
+                            .help(done ? "In your Reminders" : "Add to your Reminders")
+                            .accessibilityLabel("\(group.who): \(entry.text)")
+                            .accessibilityValue(done ? "In your Reminders" : "Not in Reminders")
+                            .accessibilityHint("Adds it to your Reminders")
+                        }
                     }
                 }
-
-                Text("Ticking one puts it in your Reminders. Unticking is done in Reminders.")
-                    .font(Theme.Typo.ui(11))
-                    .foregroundStyle(Theme.ink3)
-                    .padding(.top, Theme.Space.tight)
+                // Work the meeting said needs doing that nobody took on:
+                // no owner, so nothing to tick it off against.
+                if !notes.todos.isEmpty {
+                    VStack(alignment: .leading, spacing: Theme.Space.tight) {
+                        Text("Nobody took these")
+                            .font(Theme.Typo.ui(12, weight: .semibold))
+                            .foregroundStyle(Theme.ink3)
+                        ForEach(notes.todos, id: \.self) { bullet($0) }
+                    }
+                }
+                if !notes.actionItems.isEmpty {
+                    Text("Tick one to put it in your Reminders.")
+                        .font(Theme.Typo.ui(11))
+                        .foregroundStyle(Theme.ink3)
+                }
             }
             .frame(maxWidth: Theme.measure, alignment: .leading)
         }
     }
 
-    /// Work the meeting said needs doing that nobody took on. Separate from
-    /// action items and deliberately below them: there is no owner to tick
-    /// it off against, so it gets no Reminders toggle — it is a list to read
-    /// and decide about, not a list to close.
-    @ViewBuilder private var todos: some View {
-        if let notes = record.notes, !notes.todos.isEmpty {
-            VStack(alignment: .leading, spacing: Theme.Space.snug) {
-                Text("To do")
-                    .font(Theme.Typo.label(9))
-                    .tracking(Theme.tracking)
-                    .foregroundStyle(Theme.ink3)
-                ForEach(notes.todos, id: \.self) { todo in
-                    HStack(alignment: .top, spacing: Theme.Space.small) {
-                        Text("—")
-                            .font(Theme.Typo.prose(15))
-                            .foregroundStyle(Theme.ink3)
-                        Text(todo)
-                            .font(Theme.Typo.prose(15))
-                            .foregroundStyle(Theme.ink2)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
+    /// What the person typed while it recorded, as they typed it.
+    @ViewBuilder private var myNotesFold: some View {
+        if let mine = MyNotes.read(URL(fileURLWithPath: record.folder, isDirectory: true)) {
+            fold("Your notes", detail: "as you typed them", open: $myNotesOpen) {
+                Text(mine)
+                    .font(Theme.Typo.prose(14))
+                    .foregroundStyle(Theme.ink2)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: Theme.measure, alignment: .leading)
+            }
+        }
+    }
+
+    /// The meeting subject by subject: what the summary has no room for.
+    /// Folded: it is most of the page's length and the part read least.
+    @ViewBuilder private var discussion: some View {
+        if let notes = record.notes, !notes.topics.isEmpty {
+            fold("Discussion", detail: MeetingPage.count(notes.topics.count, "topic", "topics"),
+                 open: $discussionOpen) {
+                VStack(alignment: .leading, spacing: Theme.Space.base) {
+                    ForEach(Array(notes.topics.enumerated()), id: \.offset) { _, topic in
+                        VStack(alignment: .leading, spacing: Theme.Space.snug) {
+                            if !topic.heading.isEmpty {
+                                Text(topic.heading)
+                                    .font(Theme.Typo.ui(13, weight: .semibold))
+                                    .foregroundStyle(Theme.ink2)
+                                    .textSelection(.enabled)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
+                            ForEach(topic.points, id: \.self) { bullet($0) }
+                        }
                     }
                 }
-                Text("Nobody put their name to these.")
-                    .font(Theme.Typo.ui(11))
-                    .foregroundStyle(Theme.ink3)
-                    .padding(.top, Theme.Space.tight)
             }
-            .frame(maxWidth: Theme.measure, alignment: .leading)
         }
     }
 
@@ -631,58 +974,58 @@ private struct MeetingDetail: View {
     @ViewBuilder private var openQuestions: some View {
         if let notes = record.notes, !notes.openQuestions.isEmpty {
             VStack(alignment: .leading, spacing: Theme.Space.snug) {
-                Text("Open questions")
-                    .font(Theme.Typo.label(9))
-                    .tracking(Theme.tracking)
-                    .foregroundStyle(Theme.ink3)
-                ForEach(notes.openQuestions, id: \.self) { question in
-                    HStack(alignment: .top, spacing: Theme.Space.small) {
-                        Text("—")
-                            .font(Theme.Typo.prose(15))
-                            .foregroundStyle(Theme.ink3)
-                        Text(question)
-                            .font(Theme.Typo.prose(15))
-                            .foregroundStyle(Theme.ink2)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+                heading("Still open")
+                ForEach(notes.openQuestions, id: \.self) { bullet($0) }
             }
             .frame(maxWidth: Theme.measure, alignment: .leading)
         }
     }
 
     private var transcriptSection: some View {
-        DisclosureGroup(isExpanded: $transcriptOpen) {
+        fold("Transcript", detail: "everything that was said", open: $transcriptOpen) {
             Group {
                 if transcript.isEmpty {
                     Text("The transcript is empty.")
                         .font(Theme.Typo.prose(14))
                         .foregroundStyle(Theme.ink3)
                 } else {
+                    if hasReadable {
+                        HStack {
+                            Text(showOriginal ? "Exactly as the speech model heard it."
+                                              : "Cleaned up for reading. The original is kept.")
+                                .font(Theme.Typo.prose(12))
+                                .foregroundStyle(Theme.ink3)
+                            Spacer()
+                            Toggle("Show original", isOn: $showOriginal)
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .font(Theme.Typo.prose(12))
+                        }
+                    }
                     ScrollView {
+                        // Prose, not data: it is a conversation, read in
+                        // paragraphs (`TranscriptFile.forReading`).
                         Text(transcript)
-                            .font(Theme.Typo.data(11))
+                            .font(Theme.Typo.prose(13))
+                            .lineSpacing(2)
                             .foregroundStyle(Theme.ink2)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(Theme.Space.base)
                     }
-                    .frame(height: 260)
+                    .frame(height: 420)
                     .background(
                         RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous)
                             .fill(Theme.sunk)
                     )
                 }
             }
-            .padding(.top, Theme.Space.small)
-        } label: {
-            Text("Transcript")
-                .font(Theme.Typo.label(9))
-                .tracking(Theme.tracking)
-                .foregroundStyle(Theme.ink3)
         }
         .onChange(of: transcriptOpen) { _, open in if open { loadTranscript() } }
+        .onChange(of: showOriginal) { _, _ in
+            transcript = ""
+            loadTranscript()
+        }
     }
 
     /// Who was speaking, and where a name gets corrected.
@@ -692,11 +1035,16 @@ private struct MeetingDetail: View {
     /// nothing here says cluster or diarizer.
     @ViewBuilder private var speakerNames: some View {
         if !voices.isEmpty {
+            fold("People", detail: peopleDetail, open: $peopleOpen) {
             VStack(alignment: .leading, spacing: Theme.Space.snug) {
-                Text("Who was speaking")
-                    .font(Theme.Typo.label(9))
-                    .tracking(Theme.tracking)
-                    .foregroundStyle(Theme.ink3)
+                // A room, and Moe could not tell which voice was the
+                // owner's: say so here, where the answer is one menu away.
+                if record.ownerVoiceUnknown {
+                    Text("This was recorded in a room, on one microphone, and Moe could not tell which voice is yours. Pick it: **This is me**.")
+                        .font(Theme.Typo.ui(12))
+                        .foregroundStyle(Theme.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 ForEach(voices, id: \.speaker) { entry in
                     VStack(alignment: .leading, spacing: Theme.Space.snug) {
@@ -704,8 +1052,17 @@ private struct MeetingDetail: View {
                             Text(entry.label)
                                 .font(Theme.Typo.ui(13))
                                 .foregroundStyle(Theme.ink)
+                            if entry.source == .voice, entry.name != nil {
+                                Text("recognised by voice")
+                                    .font(Theme.Typo.ui(11))
+                                    .foregroundStyle(Theme.ink3)
+                            }
                             Spacer(minLength: Theme.Space.small)
                             Menu(entry.name == nil ? "Give this voice a name" : "Change") {
+                                if record.ownerVoiceUnknown {
+                                    Button("This is me") { claim(entry.speaker) }
+                                    Divider()
+                                }
                                 ForEach(choices(for: entry), id: \.self) { name in
                                     Button(name) { rename(entry.speaker, to: name) }
                                 }
@@ -746,12 +1103,18 @@ private struct MeetingDetail: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .frame(maxWidth: Theme.measure, alignment: .leading)
+            }
         }
     }
 
-    private func label(_ item: MeetingNotes.ActionItem) -> String {
-        (item.who.isEmpty ? "" : "\(item.who): ") + item.what + (item.when.isEmpty ? "" : " — by \(item.when)")
+    /// "Eli, Justin · 2 voices without a name"
+    private var peopleDetail: String {
+        let named = voices.compactMap(\.name).filter { !$0.isEmpty }
+        let unnamed = voices.count - named.count
+        var parts: [String] = []
+        if !named.isEmpty { parts.append(named.joined(separator: ", ")) }
+        if unnamed > 0 { parts.append("\(MeetingPage.count(unnamed, "voice", "voices")) without a name") }
+        return parts.joined(separator: " · ")
     }
 
     /// One row per voice heard. Taken from the record's names *and* from
@@ -797,6 +1160,22 @@ private struct MeetingDetail: View {
         }
     }
 
+    /// "This is me". The labels are swapped at once; the sentences around
+    /// them were written about a numbered stranger, so the page then offers
+    /// to write the notes again.
+    private func claim(_ speaker: Int) {
+        guard !renaming.contains(speaker) else { return }
+        renaming.insert(speaker)
+        Task {
+            _ = await Conductor.claimSpeaker(in: record, speaker: speaker)
+            transcript = ""
+            if transcriptOpen { loadTranscript() }
+            renaming.remove(speaker)
+            onChanged()
+            if MeetingNotesRewrite.hasNotes(record) { confirmingRewrite = true }
+        }
+    }
+
     private func tick(_ index: Int) {
         guard !ticking.contains(index) else { return }
         ticking.insert(index)
@@ -815,7 +1194,17 @@ private struct MeetingDetail: View {
     private func loadTranscript() {
         guard transcript.isEmpty else { return }
         let url = folder.appendingPathComponent(TranscriptFile.safeName(record.transcriptFile))
-        transcript = TranscriptFile.read(url)
+        var text = TranscriptFile.read(url)
+        // The readable copy, built from the record line for line with the
+        // cleaned words the meeting's book holds. A meeting from before it
+        // existed has no book and reads as it always did.
+        let book = CleanBook.load(folder)
+        hasReadable = !book.lines.isEmpty
+        if hasReadable, !showOriginal {
+            text = text.split(separator: "\n", omittingEmptySubsequences: false)
+                .map { CleanBook.readableLine(String($0), book: book) }.joined(separator: "\n")
+        }
+        transcript = TranscriptFile.forReading(text, names: record.nameBook)
     }
 }
 // MARK: - Capture
@@ -897,6 +1286,7 @@ private struct CaptureThumb: View {
 private struct MeetingAdvanced: View {
     @ObservedObject var conductor: Conductor
     @State private var open = false
+    @State private var knownVoices: [String] = MeetingSession.knownVoices
 
     var body: some View {
         // Outside a `Form` now, so the toggles need to be asked for as
@@ -908,9 +1298,9 @@ private struct MeetingAdvanced: View {
                     get: { conductor.config.meetingSummarise },
                     set: { conductor.setMeetingSummarise($0) }))
                 Text("""
-                While the meeting runs, the new lines go to your connected AI once a \
-                minute so it can spot action items and answer you; at the end the whole \
-                transcript goes once for the title, summary and decisions. Off, nothing \
+                While the meeting runs, the new lines go to your connected AI every two \
+                minutes so it can spot action items and answer you; at the end the whole \
+                transcript goes once for the notes. Off, nothing \
                 leaves this Mac and only the transcript is written.
                 """)
                 .font(.caption).foregroundStyle(.secondary)
@@ -928,6 +1318,23 @@ private struct MeetingAdvanced: View {
                 says which happened.
                 """)
                     .font(.caption).foregroundStyle(.secondary)
+
+                Toggle("Remember the voices you name", isOn: Binding(
+                    get: { conductor.config.meetingRememberVoices },
+                    set: { conductor.setMeetingRememberVoices($0) }))
+                Text("""
+                When a voice in a meeting has a name — you gave it one, or the meeting made \
+                it plain — Moe keeps a fingerprint of how it sounds and uses the name in \
+                later meetings. The fingerprints stay on this Mac and are sent nowhere. \
+                \(knownVoices.isEmpty ? "No voices are remembered yet." : "Remembered: \(knownVoices.joined(separator: ", ")).")
+                """)
+                .font(.caption).foregroundStyle(.secondary)
+                if !knownVoices.isEmpty {
+                    Button("Forget every voice") {
+                        MeetingSession.forgetVoices()
+                        knownVoices = []
+                    }
+                }
 
                 let telegramTarget = conductor.meetingTelegramTarget
                 // The stored setting, never `stored && configured`.

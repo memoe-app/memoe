@@ -244,9 +244,15 @@ struct PermissionGuide: Identifiable, Sendable {
 
     /// Everything a failure can point at: what Moe asks for (`all`), plus the
     /// grants a tool can report missing that Moe never asks for itself —
-    /// Files & Folders, and CuaDriver's two rows. Not shown in onboarding or
-    /// Settings › Permissions (slice 5 adds the driver's rows there).
-    static let catalogue: [PermissionGuide] = all + [filesAndFolders, driverAccessibility, driverScreenRecording]
+    /// Files & Folders, and CuaDriver's two rows. Not shown in onboarding;
+    /// Settings › Permissions shows CuaDriver's (`driver`) under their own
+    /// heading.
+    static let catalogue: [PermissionGuide] = all + [filesAndFolders] + driver
+
+    /// CuaDriver's two rows, on their own in Settings › Permissions. Setup
+    /// found one of them missing on every launch and only the log said so,
+    /// while the docs said this page shows it (2026-11-29).
+    static let driver: [PermissionGuide] = [driverAccessibility, driverScreenRecording]
 
     static func find(_ id: String) -> PermissionGuide? { catalogue.first { $0.id == id } }
 
@@ -283,7 +289,8 @@ struct PermissionGuide: Identifiable, Sendable {
         case .mcpNeedsReauth, .mcpNotConnected: return .openConnections
         case .claudeLoginExpired: return .signInToBrain
         case .browserExtensionMissing: return .openChromeExtension
-        case .claudeUsageCap, .browserMissing, .profileLocked: return .explain
+        case .browserMissing: return .installBrowser
+        case .claudeUsageCap, .profileLocked: return .explain
         // Hermes already says "switch to it, or I can" and can do it itself.
         case .windowOtherSpace: return .noCard
         // The job's own report says the step is waiting for them; a card
@@ -373,6 +380,8 @@ enum FixRemedy {
     /// Moe's Chrome extension is not connected: Connections › Chrome, which
     /// sets it up (ticket #13).
     case openChromeExtension
+    /// The browser Moe drives is missing: Install fetches it (`BrowserFetch`).
+    case installBrowser
     /// Nothing to press; the card says what is going on, and Dismiss.
     case explain
     /// Say nothing: Moe handles it itself.

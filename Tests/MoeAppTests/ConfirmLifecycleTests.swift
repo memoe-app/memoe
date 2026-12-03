@@ -282,38 +282,34 @@ struct ConfirmLifecycleTests {
 
     // MARK: - Placement
 
-    let screen = CGRect(x: 0, y: 0, width: 1512, height: 944)
-    let card = CGSize(width: 480, height: 420)
+    // This Mac, measured: 1512 x 982, a 38 pt notch, and the menu bar under it.
+    let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    let visible = CGRect(x: 0, y: 0, width: 1512, height: 944)
+    let card = CGSize(width: 440, height: 300)
 
-    @Test func centredWhenNothingIsInTheWay() {
-        let o = ConfirmPlacement.origin(card: card, visible: screen, avoid: [])
-        #expect(o == CGPoint(x: 516, y: 262))
+    @Test func itHangsFromTheNotchTopCentre() {
+        let o = ConfirmPlacement.origin(card: card, screen: screen, visible: visible, topInset: 38)
+        #expect(o == CGPoint(x: 536, y: 644))          // top edge at 944, centred
     }
 
-    @Test func stepsOutFromOverTheChat() {
-        // A chat window to one side of centre, with room beside it.
-        let chat = CGRect(x: 300, y: 250, width: 500, height: 500)
-        let o = ConfirmPlacement.origin(card: card, visible: screen, avoid: [chat])
-        let placed = CGRect(origin: o, size: card)
-        #expect(!placed.intersects(chat))
-        #expect(screen.contains(placed))
+    @Test func withoutANotchItHangsFromTheMenuBar() {
+        let plain = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let under = CGRect(x: 0, y: 0, width: 1440, height: 875)
+        let o = ConfirmPlacement.origin(card: card, screen: plain, visible: under, topInset: 0)
+        #expect(o == CGPoint(x: 500, y: 575))
     }
 
-    /// No room to clear it: on screen whole, and covering less of the chat
-    /// than the centre would have.
-    @Test func coversAsLittleAsItCanWhenNothingFitsClear() {
-        let chat = CGRect(x: 456, y: 300, width: 600, height: 500)
-        let o = ConfirmPlacement.origin(card: card, visible: screen, avoid: [chat])
-        let placed = CGRect(origin: o, size: card)
-        #expect(screen.contains(placed))
-        let centre = CGRect(x: 516, y: 262, width: 480, height: 420)
-        let area = { (r: CGRect) in r.intersection(chat).width * r.intersection(chat).height }
-        #expect(area(placed) < area(centre))
+    @Test func aSecondCardStepsDownAndRight() {
+        let first = ConfirmPlacement.origin(card: card, screen: screen, visible: visible, topInset: 38)
+        let second = ConfirmPlacement.origin(card: card, screen: screen, visible: visible, topInset: 38, slot: 1)
+        #expect(second == CGPoint(x: first.x + 26, y: first.y - 26))
     }
 
-    @Test func windowServerRectsAreFlipped() {
-        let r = ConfirmPlacement.cocoaRect(fromWindowServer: CGRect(x: 10, y: 20, width: 100, height: 50),
-                                           primaryHeight: 944)
-        #expect(r == CGRect(x: 10, y: 874, width: 100, height: 50))
+    /// A card taller than the room under the notch keeps its buttons on screen.
+    @Test func itsButtonsNeverLeaveTheScreen() {
+        let tall = CGSize(width: 440, height: 2000)
+        let o = ConfirmPlacement.origin(card: tall, screen: screen, visible: visible, topInset: 38, slot: 6)
+        #expect(o.y == 0)
+        #expect(o.x + tall.width <= visible.maxX)
     }
 }

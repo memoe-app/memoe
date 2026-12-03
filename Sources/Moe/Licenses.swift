@@ -60,7 +60,10 @@ enum Licenses {
     ]
 
     static let models: [Component] = [
-        Component(name: "Parakeet TDT 0.6B v3", role: "Transcriber, English & European",
+        Component(name: "Parakeet Ultra", role: "Transcriber, English & European",
+                  licence: "CC-BY-4.0",
+                  url: "https://huggingface.co/moondream/parakeet-ultra"),
+        Component(name: "Parakeet TDT 0.6B v3", role: "Transcriber (fallback; the base of Parakeet Ultra)",
                   licence: "CC-BY-4.0",
                   url: "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3"),
         Component(name: "Whisper large-v3-turbo", role: "Transcriber, other languages",
@@ -84,8 +87,9 @@ enum Licenses {
     Realtime EOU 120M by NVIDIA Corporation. Parakeet TDT 0.6B v3 and Parakeet \
     TDT-CTC 110M are used under CC-BY-4.0 \
     (https://creativecommons.org/licenses/by/4.0/). Parakeet Realtime EOU 120M is \
-    licensed by NVIDIA Corporation under the NVIDIA Open Model License. CoreML \
-    conversions by the FluidInference team. Whisper large-v3-turbo © OpenAI, \
+    licensed by NVIDIA Corporation under the NVIDIA Open Model License. Parakeet \
+    Ultra, Moondream's post-training of Parakeet TDT 0.6B v3, is used under \
+    CC-BY-4.0. CoreML conversions by the FluidInference team. Whisper large-v3-turbo © OpenAI, \
     MIT; CoreML conversion by Argmax, Inc., MIT.
 
     Speech recognition framework — WhisperKit © 2024 Argmax, Inc., MIT.

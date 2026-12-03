@@ -7,6 +7,7 @@ import MoeChat
 import MoeComponents
 import MoeDesign
 import MoeLedger
+import MoeMeeting
 import MoeVoice
 
 let args = CommandLine.arguments
@@ -175,6 +176,9 @@ if args.count > 1, args[1] == "--load-components" {
         }
         do {
             let dir = root.appendingPathComponent(ComponentCatalog.speakerDiarization.folder, isDirectory: true)
+            // As the meeting path does before its load (MeetingTranscriber):
+            // a kept folder predates FluidAudio's revision pin.
+            print("  diarizer revision: \(DiarizerRevision.prepare(root: root))")
             _ = try await DiarizerModels.downloadIfNeeded(to: dir)
             print("✓ speaker-diarization loaded from \(dir.path), network off")
         } catch {
@@ -461,6 +465,18 @@ if args.count > 1, args[1] == "--stt-test" {
 // Models load once for the whole set. See SttBench.
 if args.count > 2, args[1] == "--stt-bench" {
     exit(await SttBench.run(directory: args[2], locale: args.count > 3 ? args[3] : "en-US"))
+}
+
+// `Moe --stt-engines <dir> [--terms <file>] [--whisper]`: the same clips
+// through every engine a voice turn can land on, side by side — the accurate
+// model with and without the vocabulary, the endpointer's live words, and
+// optionally the universal model. See SttEngineBench.
+if args.count > 2, args[1] == "--stt-engines" {
+    let rest = Array(args.dropFirst(3))
+    let terms = rest.firstIndex(of: "--terms").flatMap { $0 + 1 < rest.count ? rest[$0 + 1] : nil }
+    let candidates = rest.firstIndex(of: "--candidates").flatMap { $0 + 1 < rest.count ? rest[$0 + 1] : nil }
+    exit(await SttEngineBench.run(directory: args[2], termsFile: terms, whisper: rest.contains("--whisper"),
+                                  candidates: candidates.map { URL(fileURLWithPath: $0, isDirectory: true) }))
 }
 
 // `Moe --tts-bench [engine…]` times every speech engine on *this* Mac: how
@@ -1010,6 +1026,21 @@ if args.count > 2, args[1] == "--read" {
     exit(0)
 }
 
+// `Moe --mic-probe` opens the microphone the way Moe does between turns and
+// for one, and prints what that does to the Mac: whether a voice-processing
+// unit is running, what the device and the input node read, who Core Audio
+// lists as running input, how long a press waits, and how much audio the
+// switch loses. No models, no sound out. See MicProbe.
+// `Moe --mic-hold N`: the probe's stand-in for another app on the microphone.
+if args.count > 2, args[1] == "--mic-hold" {
+    exit(await MicHold.run(seconds: Double(args[2]) ?? 5))
+}
+if args.count > 1, args[1] == "--mic-probe" {
+    let code = await MicProbe.run()
+    Log.flush()
+    exit(code)
+}
+
 // `Moe --voice-test` proves the local voice loop before any UI exists:
 // downloads the CoreML models, speaks a sentence so you can judge the voice,
 // then listens and prints what it heard.
@@ -1402,6 +1433,39 @@ if args.count > 1, args[1] == "--ax-dump-meeting" {
     let code = ActiveSpeakerProbe.run(seconds: seconds, out: out)
     Log.flush()
     exit(code)
+}
+
+// `Moe --clean-transcript <meeting folder>` writes the readable copy of a
+// meeting already on disk (`TranscriptCleanup`): transcript.txt's lines,
+// through the cheapest model the configured provider serves, checked line
+// by line, into transcript-clean.json and transcript-clean.txt beside it.
+// transcript.txt is never touched. Prints the counts; exits 1 when there is
+// no transcript.
+if args.count > 2, args[1] == "--clean-transcript" {
+    setvbuf(stdout, nil, _IONBF, 0)
+    let folder = URL(fileURLWithPath: args[2], isDirectory: true)
+    guard let text = try? String(contentsOf: folder.appendingPathComponent("transcript.txt"), encoding: .utf8) else {
+        FileHandle.standardError.write(Data("no transcript.txt in \(folder.path)\n".utf8))
+        exit(1)
+    }
+    let lineCount = CleanBook.recordLines(text).count
+    let record = try? MeetingRecord.load(folder.appendingPathComponent("meeting.json"))
+    let terms = MeetingVocabulary.terms(attendees: record?.attendees ?? [], eventTitle: record?.eventTitle,
+                                        known: [])
+    let config = Config.load()
+    let id = folder.lastPathComponent
+    let cleaner = MeetingTranscriptCleaner(
+        folder: folder, terms: { terms },
+        brainFor: { block in HermesMeetingBrain(config: config, purpose: .cleanup, meetingID: "\(id)#redo\(Int(Date().timeIntervalSince1970))-\(block)") },
+        onChange: { _ in })
+    let started = Date()
+    await cleaner.finish()
+    let stats = await cleaner.stats
+    print(String(format: "%d lines; %d to the model, %d taken, %d kept as said, %d unanswered; %.0f s",
+                 lineCount, stats.sent, stats.taken, stats.refused, stats.failed,
+                 Date().timeIntervalSince(started)))
+    Log.flush()
+    exit(0)
 }
 
 if args.count > 2, args[1] == "--meeting-test" {

@@ -10,8 +10,9 @@ Speech recognition — Parakeet TDT 0.6B v3, Parakeet TDT-CTC 110M and Parakeet
 Realtime EOU 120M by NVIDIA Corporation. Parakeet TDT 0.6B v3 and Parakeet
 TDT-CTC 110M are used under CC-BY-4.0
 (https://creativecommons.org/licenses/by/4.0/). Parakeet Realtime EOU 120M is
-licensed by NVIDIA Corporation under the NVIDIA Open Model License. CoreML
-conversions by the FluidInference team. Whisper large-v3-turbo © OpenAI, MIT;
+licensed by NVIDIA Corporation under the NVIDIA Open Model License. Parakeet
+Ultra, Moondream's post-training of Parakeet TDT 0.6B v3, is used under
+CC-BY-4.0. CoreML conversions by the FluidInference team. Whisper large-v3-turbo © OpenAI, MIT;
 CoreML conversion by Argmax, Inc., MIT.
 
 Speech recognition framework — WhisperKit © 2024 Argmax, Inc., MIT.

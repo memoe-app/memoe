@@ -875,7 +875,8 @@ class ClaimStoreProvider(MemoryProvider):
             return
         _learn_turn.learn_from_turn(self._store, user_content, assistant_content,
                                     targets=self._targets, call=self._turn_call(),
-                                    sweep=_sweep_module())
+                                    sweep=_sweep_module(),
+                                    platform=getattr(self, "_platform", ""))
 
     def _spool_turn(self, user_content: str, assistant_content: str) -> None:
         try:
@@ -916,19 +917,14 @@ class ClaimStoreProvider(MemoryProvider):
     def on_session_end(self, messages: List[Dict[str, Any]]) -> None:
         self._project("session-end")
         self._write_documents("session-end")
-        # The sweep (docs/LOOPS.md §2): once the conversation is over, one
-        # small-model read over what the person said, for the loops the
-        # brain did not write down in the turn. It lives in moe-screen, which
-        # owns the ledger; this is the one hook that is handed the messages.
-        self._sweep_loops(messages)
+        # No sweep here, and `messages` is never read: the end-of-conversation
+        # sweep is off until it has had a privacy review (moe-screen/sweep.py).
 
     def _sweep_loops(self, messages) -> None:
-        try:
-            mod = _sweep_module()
-            if mod is not None:
-                mod.sweep(messages)
-        except Exception as e:  # noqa: BLE001 — never out of a session-end hook
-            logger.info("claimstore: loop sweep skipped: %s: %s", type(e).__name__, e)
+        """Off, and nothing calls it. It must not load `sweep.py` to ask: the
+        module cached in `sys.modules`, or beside this plugin, can be an older
+        one that still sweeps. `sweep()` is off in its own file as well."""
+        return None
 
     @property
     def keyring(self):

@@ -930,8 +930,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
        company's, and the name here is the same one the Terms of Service
        name as the other party — moebot.app/terms. -->
   <key>NSHumanReadableCopyright</key>  <string>Copyright © 2026 Yisrael Gottlieb. All rights reserved.</string>
-  <key>CFBundleShortVersionString</key><string>0.3.25</string>
-  <key>CFBundleVersion</key>           <string>32</string>
+  <key>CFBundleShortVersionString</key><string>0.3.26</string>
+  <key>CFBundleVersion</key>           <string>33</string>
   <!-- Which tree this binary came from. Without it CFBundleVersion is the
        only thing telling two builds apart, so an app built before a merge
        and one built after are both "16" — which is exactly how a missing
@@ -1000,7 +1000,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSRemindersFullAccessUsageDescription</key>
   <string>Moe reads your reminders so it knows what you still owe people, and adds reminders when you ask. Nothing leaves this Mac.</string>
   <key>NSContactsUsageDescription</key>
-  <string>Moe looks up the people you mention, and — if you switch it on in Settings › Voice — spells their names right when you dictate.</string>
+  <string>Moe looks up the people you mention, and — if you switch it on in Settings › Voice — hears their names right when you talk to it.</string>
   <!-- Asked the first time a question needs a place (moe_location), never
        at launch. macOS 11+ reads the WhenInUse key; the bare one is what
        older documentation names for the Mac, and costs nothing to carry. -->

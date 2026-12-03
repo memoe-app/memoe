@@ -65,6 +65,10 @@ public enum IslandEars {
         /// Moe is working, on a floating capsule: the word ("Thinking",
         /// "Working"), with the ring beside it when the left side is taken.
         case working(String, ring: Bool)
+        /// At rest with helpers still running: "1 job running · 4m"
+        /// (`HandoffBook.summary`). A small persistent marker, never a glow;
+        /// opening the island lists them.
+        case jobs(String)
     }
 
     public struct Inputs: Equatable, Sendable {
@@ -105,12 +109,29 @@ public enum IslandEars {
         /// waiting to hear whether you go on — and nobody is speaking.
         /// `listening` is still true then; on a capsule that is rest.
         public var betweenTurns = false
+        /// "1 job running · 4m" while helpers Moe handed work to are still
+        /// running (`HandoffBook.summary`); nil with none.
+        public var jobs: String?
+        /// The arrow is out on the right (`NotchHover.arrow`).
+        public var arrow = false
 
         public init() {}
     }
 
-    /// Both ears for a state. Nil is an ear tucked away behind the notch.
+    /// Both ears for a state. Nil is an ear tucked away behind the notch,
+    /// or, on the right with the arrow out, one that holds only the arrow.
     public static func of(_ i: Inputs) -> (left: Left?, right: Right?) {
+        var e = sides(i)
+        // The arrow says Moe is there, so it takes the dim dot's place. With
+        // nothing else beside it, something waiting puts the white dot there,
+        // on a capsule too. Anything else on the right stays as it is.
+        if i.arrow, !i.open, e.right == nil || e.right == .presence {
+            e.right = i.waiting ? .waiting : nil
+        }
+        return e
+    }
+
+    private static func sides(_ i: Inputs) -> (left: Left?, right: Right?) {
         guard !i.open else { return (nil, nil) }
         guard i.capsule else { return (left(i), right(i)) }
         var l = left(i), r = right(i)
@@ -163,6 +184,8 @@ public enum IslandEars {
         // During a meeting the Recording ear is the presence; a second mark
         // over somebody's call says nothing new.
         if i.recording { return nil }
+        // Helpers still at work: the one thing at rest that is not idle.
+        if let jobs = i.jobs, !jobs.isEmpty, !i.dictationOn { return .jobs(jobs) }
         return i.waiting ? .waiting : .presence
     }
 
@@ -194,6 +217,8 @@ public enum IslandEars {
     /// The "Stop" chip in the driving ear.
     public static let stopWord = "Stop"
     public static let stopPad: CGFloat = 7
+    /// The arrow's round button. It fits the shortest island, the 24 pt tab.
+    public static let arrowSize: CGFloat = 22
 
     static var barsWidth: CGFloat { CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * barGap }
 
@@ -227,6 +252,7 @@ public enum IslandEars {
         case .driving(let s): return measure(s) + gap + measure(stopWord) + stopPad * 2
         case .meeting(let s): return measure(s)
         case .working(let s, let ring): return (ring ? glyph + gap : 0) + measure(s)
+        case .jobs(let s): return dotSize + gap + measure(s)
         }
     }
 
@@ -240,20 +266,46 @@ public enum IslandEars {
     /// driving ear's Stop. Generous by a few points on the inside, because
     /// the chip is small and sits at the top edge of the screen.
     public static func hitsStop(xFromCentre x: CGFloat, notchWidth: CGFloat, right: Right?,
-                                maximumReach: CGFloat = .infinity,
+                                maximumReach: CGFloat = .infinity, arrow: Bool = false,
                                 measure: (String) -> CGFloat) -> Bool {
         guard case .driving? = right else { return false }
-        let outer = notchWidth / 2 + min(reach(right, measure: measure), maximumReach)
+        let outer = notchWidth / 2 + rightReach(right, arrow: arrow, limit: maximumReach, measure: measure)
         let chip = measure(stopWord) + stopPad * 2
-        return x <= outer && x >= outer - outerPad - chip - 4
+        // With the arrow out, Stop ends halfway across the gap between them.
+        let end = arrow ? arrowSpan(outer: outer).lowerBound - gap : outer - outerPad
+        return x <= (arrow ? end + gap / 2 : outer) && x >= end - chip - 4
+    }
+
+    /// How far the right side reaches when it may reach no further than
+    /// `limit`; a longer line ends in "…".
+    ///
+    /// Beside Stop the arrow's room is kept even while it is in. The arrow
+    /// comes out as a pointer reaches for Stop, and at the limit it would
+    /// push Stop aside and take the press meant for it.
+    public static func rightReach(_ right: Right?, arrow: Bool, limit: CGFloat,
+                                  measure: (String) -> CGFloat) -> CGFloat {
+        let full = reach(right, arrow: arrow, measure: measure)
+        if case .driving? = right, !arrow { return min(full, max(limit - gap - arrowSize, 0)) }
+        return min(full, max(limit, 0))
+    }
+
+    /// The island's window reaches this far either side of the cutout's
+    /// centre and never resizes, so nothing can be drawn past it.
+    public static let windowReach: CGFloat = 350
+
+    /// Where the arrow is drawn, `outer` being its side's outer edge. It is
+    /// always the last thing on that side.
+    public static func arrowSpan(outer: CGFloat) -> ClosedRange<CGFloat> {
+        (outer - outerPad - arrowSize)...(outer - outerPad)
     }
 
     public static func reach(_ left: Left?, measure: (String) -> CGFloat) -> CGFloat {
         reach(left.map { contentWidth($0, measure: measure) })
     }
 
-    public static func reach(_ right: Right?, measure: (String) -> CGFloat) -> CGFloat {
-        reach(right.map { contentWidth($0, measure: measure) })
+    public static func reach(_ right: Right?, arrow: Bool = false, measure: (String) -> CGFloat) -> CGFloat {
+        let content = right.map { contentWidth($0, measure: measure) }
+        return reach(arrow ? (content.map { $0 + gap } ?? 0) + arrowSize : content)
     }
 }
 

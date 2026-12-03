@@ -13,6 +13,7 @@ import Foundation
 /// Several files can feed one vocabulary (`init(sources:)`): `.shared` reads
 /// the hand-written `vocabulary.txt`, then `vocabulary-learned.txt` (what
 /// `CorrectionLearner` picked up from the user's own edits), then
+/// `vocabulary-memory.txt` (names in what Moe remembers, `MemoryNames`), then
 /// `vocabulary-contacts.txt` (names the app caches from Contacts). An earlier
 /// source wins when two define the same heard form, so a line the user typed
 /// is never overridden by something inferred. `additionalTerms` is a final,
@@ -40,9 +41,22 @@ public final class Vocabulary: @unchecked Sendable {
     /// File names under `homeDirectory`, highest priority first.
     public static let userFile = "vocabulary.txt"
     public static let learnedFile = "vocabulary-learned.txt"
+    public static let memoryFile = "vocabulary-memory.txt"
     public static let contactsFile = "vocabulary-contacts.txt"
 
-    public static let shared = Vocabulary(sources: [userFile, learnedFile, contactsFile].map {
+    /// The order is the priority, and with `promptTerms(limit:)` it is also
+    /// who keeps their place when the cap bites: the names Moe has heard the
+    /// person talk about come before a whole address book.
+    public static let sourceFiles = [userFile, learnedFile, memoryFile, contactsFile]
+
+    public static let shared = Vocabulary(sources: sourceFiles.map {
+        homeDirectory.appendingPathComponent($0)
+    })
+
+    /// Only what the person wrote or Moe learned from their corrections:
+    /// no names cached from memory or Contacts. What a meeting boosts with
+    /// (`SpeechRouter.termsForBoost(adding:)`).
+    public static let ownWords = Vocabulary(sources: [userFile, learnedFile].map {
         homeDirectory.appendingPathComponent($0)
     })
 

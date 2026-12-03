@@ -63,9 +63,9 @@ import Testing
         #expect(tray(working: true, offersQuiet: true)
                 == [.mic(muted: false), .updates(quiet: false), cc, .stop(driving: false)])
         #expect(tray(voiced: true, shown: true)
-                == [.mic(muted: false), cc, .startOver, .pause, .copy, .openChat])
+                == [.mic(muted: false), cc, .startOver, .pause, .speed(1), .copy, .openChat])
         #expect(tray(voiced: true, paused: true, shown: true)
-                == [.mic(muted: false), cc, .startOver, .resume, .copy, .openChat])
+                == [.mic(muted: false), cc, .startOver, .resume, .speed(1), .copy, .openChat])
     }
 
     @Test func oneStopOnlyWhileThereIsSomethingToStop() {
@@ -74,7 +74,7 @@ import Testing
     }
 
     @Test func aFinishedAnswerCanBeReadAloudAndCopied() {
-        #expect(tray(conversation: false, playable: true, shown: true) == [.readAloud, .copy, .openChat])
+        #expect(tray(conversation: false, playable: true, shown: true) == [.readAloud, .speed(1), .copy, .openChat])
     }
 
     @Test func switchesShowTheirStateNotTheirAction() {

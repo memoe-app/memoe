@@ -299,20 +299,42 @@ struct LiveActionsIntoSummaryTests {
         func complete(system: String, user: String) async throws -> String { reply }
     }
 
-    @Test func summaryConfirmsAndDedupesTheLiveItems() async throws {
+    /// Records what it was asked, so the test can read the prompt.
+    final class Asked: MeetingBrain, @unchecked Sendable {
+        let reply: String
+        private let lock = NSLock()
+        private var users: [String] = []
+        init(reply: String) { self.reply = reply }
+        var lastUser: String { lock.withLock { users.last ?? "" } }
+        func complete(system: String, user: String) async throws -> String {
+            lock.withLock { users.append(user) }
+            return reply
+        }
+    }
+
+    /// The scan's items are candidates the full read judges, not lines
+    /// appended after it. The owner's 7 October notes had seven action
+    /// items from the full read and seventeen more appended from the scan.
+    @Test func theFullReadJudgesTheLiveItems() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("moe-live-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let reply = #"{"title":"T","summary":"S","action_items":[{"who":"them (speaker 2)","what":"send the notes","when":"after"}]}"#
+        let reply = #"{"title":"T","summary":"S","action_items":[{"who":"them (speaker 2)","what":"send the notes","when":"after"},{"who":"them (speaker 2)","what":"Send the notes.","when":"not specified"}]}"#
         let live = [MeetingNotes.ActionItem(who: "Dan", what: "Send the notes", when: ""),
                     MeetingNotes.ActionItem(who: "you", what: "book the follow-up", when: "Friday")]
+        let brain = Asked(reply: reply)
         let out = await MeetingSummary.write(folder: dir, segments: [seg(0, .them(1), "hi")], startedAt: Date(), duration: 5,
                                              drift: DriftReport(systemFrames: 80_000, micFrames: 80_000, wallSeconds: 5),
-                                             liveActions: live, brain: Canned(reply: reply), summarise: true)
-        #expect(out.record.notes?.actionItems.map(\.what) == ["send the notes", "book the follow-up"])
+                                             liveActions: live, brain: brain, summarise: true)
+        // The model was shown both candidates…
+        #expect(brain.lastUser.contains("book the follow-up — by Friday"))
+        #expect(brain.lastUser.contains("Send the notes"))
+        // …and what it returned is the list: the one it kept, once.
+        #expect(out.record.notes?.actionItems.map(\.what) == ["send the notes"])
         let md = try String(contentsOf: dir.appendingPathComponent("summary.md"), encoding: .utf8)
-        #expect(md.contains("**you**: book the follow-up — by Friday"))
-        #expect(md.components(separatedBy: "send the notes").count == 2)
+        #expect(md.contains("**Speaker 2**: send the notes — by after"))
+        #expect(!md.contains("book the follow-up"))
+        #expect(!md.contains("not specified"))
     }
 
     @Test func remindedFlagRoundTripsAndIsAbsentByDefault() throws {

@@ -87,6 +87,23 @@ struct ChromeExtensionDetail: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: Theme.measure, alignment: .leading)
             }
+            if model.profiles.count > 1 {
+                // Every profile (and every Chromium browser) with the extension
+                // starts its own host; Moe works in one of them per call.
+                VStack(alignment: .leading, spacing: Theme.Space.snug) {
+                    settingsLabel(ChromeExtension.Copy.profilesLabel)
+                    ForEach(model.profiles) { p in prose(p.label) }
+                    Picker(ChromeExtension.Copy.pickLabel, selection: Binding(
+                        get: { model.report?.preferredProfile ?? "" },
+                        set: { key in Task { await model.setPreferredProfile(key) } })) {
+                        Text(ChromeExtension.Copy.pickNewest).tag("")
+                        ForEach(model.profiles) { p in Text(p.label).tag(p.key) }
+                    }
+                    .font(Theme.Typo.ui(12))
+                    .frame(maxWidth: Theme.measure, alignment: .leading)
+                    .disabled(model.busy)
+                }
+            }
             VStack(alignment: .leading, spacing: Theme.Space.snug) {
                 settingsLabel("What it does")
                 prose(ChromeExtension.Copy.whatItDoes)

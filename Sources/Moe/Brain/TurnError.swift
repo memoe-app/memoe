@@ -65,13 +65,14 @@ enum TurnError {
     ///   failure that clears itself, or that Moe has no opinion about).
     static func personWords(_ message: String, provider: BrainProviderKind,
                             failureReason: String? = nil,
-                            failureRetryable: Bool? = nil) -> (words: String, keep: BrainTrouble.Kind?) {
+                            failureRetryable: Bool? = nil,
+                            failureResetsAt: Double? = nil) -> (words: String, keep: BrainTrouble.Kind?) {
         // The work limit is the person's own setting and outranks everything
         // else: they chose 5 minutes, Moe stopped at 5 minutes, and that is
         // not their provider failing however the brain phrased it.
         if let limit = WorkLimit.personWords(forTurnError: message) { return (limit, nil) }
         switch BrainTrouble.verdict(reason: failureReason, retryable: failureRetryable,
-                                    message: message, provider: provider) {
+                                    message: message, provider: provider, resetsAt: failureResetsAt) {
         case .hard(let kind, let words):  return (words, kind)
         case .temporary(let words):       return (words, nil)
         case .thisRequest(let words):     return (words, nil)

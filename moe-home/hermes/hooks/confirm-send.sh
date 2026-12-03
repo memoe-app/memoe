@@ -1526,7 +1526,10 @@ if not _gate_exempt and (
 # script the model writes and runs can still assemble the path at run time.
 # The boundary is a different user or a sandbox profile for the agent shell.
 SECRET_BASENAMES = ("admin-token", "thread-keys.json", "device-identity.json",
-                    "credential.json")
+                    "credential.json",
+                    # The key to the WhatsApp bridge, beside its creds.json:
+                    # with it, any client could send as the owner.
+                    ".bridge-token")
 SECRET_FRAGMENTS = ("/.hermes/.env", "/opt/data/.env", "/.hermes/auth.json",
                     "/opt/data/auth.json")
 KEYCHAIN_READ = re.compile(
@@ -1544,6 +1547,8 @@ def _secret_inodes():
         for name in ("admin-token", "credential.json", "device-identity.json"):
             out.add(os.path.join(home, "cloud", name))
     out.add(os.path.join(HERMES_HOME, ".env"))
+    for session in ("whatsapp/session", "platforms/whatsapp/session"):
+        out.add(os.path.join(HERMES_HOME, session, ".bridge-token"))
     inodes = set()
     for path in out:
         try:
@@ -2745,8 +2750,9 @@ SETTINGS_DIRECT = {
     "typedRepliesReadAsText": ("on", "off"),
     "panelOnReply": ("always", "silent", "never"),
     "typedAnswersOpenChat": ("on", "off"),
-    "notchHoverOpens": ("on", "off"),
+    "notchHover": ("arrow", "open", "nothing"),
     "tenMinuteCheck": ("off",),
+    "speakingSpeed": ("1", "1.2", "1.5", "1.7", "2"),
 }
 _SETTING_ON = ("on", "true", "yes", "1", "enable", "enabled")
 _SETTING_OFF = ("off", "false", "no", "0", "disable", "disabled")
@@ -2754,7 +2760,30 @@ _SETTING_OFF = ("off", "false", "no", "0", "disable", "disabled")
 SETTINGS_TOGGLES = frozenset((
     "replyChime", "instantAck", "spokenProgress", "speakSpokenReplies", "speakTypedReplies",
     "nudges", "quietHours", "situationOffers", "meetingAutoStopOnCallEnd",
-    "typedRepliesReadAsText", "typedAnswersOpenChat", "notchHoverOpens", "tenMinuteCheck"))
+    "typedRepliesReadAsText", "typedAnswersOpenChat", "tenMinuteCheck"))
+
+
+def settings_change_is_theirs(a):
+    """True when the catalogue says the setting is the person's to flip.
+
+    moe_settings_change refuses those itself, before anything is changed
+    (moe-screen/settings.py, and the app again), so asking the person first
+    only asks them to approve a refusal: on 2026-12-03 the owner pressed
+    Confirm and was told Moe could not do it. Read from the same catalogue
+    the tool reads, so the two agree; anything unreadable is not theirs and
+    still asks.
+    """
+    if not isinstance(a, dict) or not isinstance(a.get("id"), str):
+        return False
+    try:
+        with open(os.path.join(MOE_HOME, "settings-catalogue.json"), encoding="utf-8") as f:
+            rows = json.load(f).get("settings") or []
+    except (OSError, ValueError, AttributeError):
+        return False
+    for r in rows:
+        if isinstance(r, dict) and r.get("id") == a["id"]:
+            return r.get("who") not in (None, "moe")
+    return False
 
 
 def settings_change_is_direct(a):
@@ -2775,6 +2804,8 @@ kind, why = declared(tool, bare, server, own)
 if own and bare == "moe_settings_change":
     if settings_change_is_direct(args):
         kind, why = "local", "it only makes Moe do or say less, or changes how answers are shown"
+    elif settings_change_is_theirs(args):
+        kind, why = "local", "the setting is the person's to flip, so the tool refuses it without changing anything"
     else:
         kind, why = "act", "it lets Moe do, say or listen more, so the person is asked first"
 elif own and bare == "connect_service":
@@ -3943,6 +3974,12 @@ def gate_browser(bare, args, session_id):
             {k: v for k, v in args.items() if k != "code"}, ensure_ascii=False, indent=1)
         detail = "\n".join(l.rstrip() for l in detail.splitlines() if l.strip())[:1200]
         _arm_class_grant(session_id, cls)
+        # One yes runs the whole call, so one card says everything in it that
+        # has a card of its own. Only this class's grant is armed: the next
+        # call that would do one of the others still asks about it.
+        for other, _verb, also, _fb in _BROWSER_CLASSES:
+            if other != cls and other in hits and not _class_grant_allowed(session_id, other):
+                why_ask += "\n\n" + also
         emit_session(
             "browser " + cls, domain,
             "%s\n\nIf you say yes, Moe can %s again in this "
@@ -4830,19 +4867,42 @@ fi
 # it, or the model hears "timed out" instead of "nobody answered".
 HOOK_BUDGET_SECONDS=300
 CARD_MARGIN_SECONDS=20
+#
+# Two routes to the same verdict, because the hook runs in two places. Under
+# the claude-code runtime its parent is the hermes-tools server, which has the
+# bridge. On Hermes's own loop (every other provider's brain) its parent is the
+# gateway, which never sets HERMES_TOOL_BRIDGE_SOCKET — so this used to print
+# nothing there, and a scheduled job's send or click waited ~280 s on a card
+# nobody saw, then failed. There the gateway judges the turn in-process and
+# puts the verdict in the payload: `extra.turn_presence` {"live", "why"} (the
+# fork's agent/shell_hooks.py). An older Hermes without that field still
+# names a cron session `cron_<job>_<time>`, so that id is the fallback.
 turn_unattended() { # prints "card<TAB>why" or "hold<TAB>why", or nothing
-  python3 - "$MOE_HOME" <<'PY' 2>/dev/null
+  printf '%s' "$RAW_CALL" | python3 -c '
 import json, os, socket, sys, time
 HOLDABLE = {  # moe-connectors HOLDABLE_REASONS — the same list, on purpose
     "a scheduled job", "a background helper started earlier", "a background worker",
     "a background note from the app", "a webhook turn", "a msgraph webhook turn",
     "a turn that has already ended",
 }
+try:
+    payload = json.load(sys.stdin)
+except Exception:
+    payload = {}
+payload = payload if isinstance(payload, dict) else {}
 path = (os.environ.get("HERMES_TOOL_BRIDGE_SOCKET") or "").strip()
 token = (os.environ.get("HERMES_TOOL_BRIDGE_TOKEN") or "").strip()
+verdict = None
 if not path or not token:
-    sys.exit(0)
-try:
+    extra = payload.get("extra") if isinstance(payload.get("extra"), dict) else {}
+    verdict = extra.get("turn_presence")
+    sid = str(payload.get("session_id") or "")
+    if not isinstance(verdict, dict) and sid.startswith("cron_"):
+        verdict = {"live": False, "why": "a scheduled job"}
+    if not isinstance(verdict, dict):
+        sys.exit(0)
+else:
+  try:
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     conn.settimeout(10)
     conn.connect(path)
@@ -4857,7 +4917,7 @@ try:
     conn.close()
     reply = json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
     verdict = json.loads(reply.get("result") or "") if reply.get("ok") else None
-except Exception:
+  except Exception:
     sys.exit(0)
 if not isinstance(verdict, dict) or verdict.get("live") is not False:
     sys.exit(0)
@@ -4874,7 +4934,7 @@ try:
 except Exception:
     at_mac = False
 print(("card" if at_mac else "hold") + "\t" + why)
-PY
+' "$MOE_HOME" 2>/dev/null
 }
 hold_for_owner() { # why — the moe-connectors held-send note, in the owner's inbox
   python3 - "$MOE_HOME" "$1" "$CHANNEL" "$TO" "$TOOL" "$KIND" "$HEADLINE" "$BODY" <<'PY' 2>/dev/null

@@ -113,6 +113,58 @@ def prune_store(path: str, sites: Sequence[str]) -> int:
         db.close()
 
 
+#: The same loop as ``prune_store``, standalone, for the browser's own uid to run: on the cloud
+#: computer Chromium runs as a uid of its own and chmods its profile 0700, so the gateway cannot
+#: open the store at all (2026-11-14 audit, C1). Sites arrive as argv (domain names, not secrets).
+_PRUNE_AS_OWNER = r"""
+import json, os, sqlite3, sys
+data_dir, sites = sys.argv[1], json.loads(sys.argv[2])
+def allowed(h):
+    h = h.lstrip(".").lower()
+    return any(h == s or h.endswith("." + s) for s in sites)
+deleted, seen = 0, 0
+for rel in (os.path.join("Default", "Network", "Cookies"), os.path.join("Default", "Cookies")):
+    path = os.path.join(data_dir, rel)
+    if not os.path.isfile(path):
+        continue
+    seen += 1
+    db = sqlite3.connect(path, timeout=2)
+    try:
+        for (h,) in list(db.execute("SELECT DISTINCT host_key FROM cookies")):
+            if not allowed(h):
+                deleted += db.execute("DELETE FROM cookies WHERE host_key = ?", (h,)).rowcount
+        db.commit()
+    finally:
+        db.close()
+print(json.dumps({"deleted": deleted, "stores": seen}))
+"""
+
+
+def _browser_owner():
+    """The browser's own uid when the fork runs Chromium as one (terminal.browser_run_as_user),
+    else None. Raises when it is configured and unusable: then nothing is pruned, and it says so."""
+    try:
+        from tools.environments import run_as
+    except ImportError:
+        return None, None
+    return run_as, run_as.resolve_browser()
+
+
+def _prune_as_owner(run_as, target, data_dir: str, sites: Sequence[str]) -> dict:
+    import sys
+    r = run_as.run(target, [sys.executable, "-I", "-", data_dir, json.dumps(list(sites))],
+                   input=_PRUNE_AS_OWNER, timeout=30)
+    try:
+        out = json.loads((r.stdout or "").strip().splitlines()[-1])
+        deleted = int(out["deleted"])
+    except (ValueError, KeyError, IndexError, TypeError):
+        logger.warning("cloud browser: pruning as the browser's own user failed (exit %s)", r.returncode)
+        return {"pruned": False, "why": "pruning as the browser's user failed"}
+    if deleted:
+        logger.info("cloud browser: %d cookie(s) for sites not on the person's list removed", deleted)
+    return {"pruned": True, "deleted": deleted, "sites": len(sites)}
+
+
 def prune(hermes_home: str, moe_home: str, proc_root: str = "/proc") -> dict:
     """Hold the kept profile to the person's list. Never raises; says what it did."""
     sites = allowed_sites(moe_home)
@@ -123,6 +175,21 @@ def prune(hermes_home: str, moe_home: str, proc_root: str = "/proc") -> dict:
         return {"pruned": False, "why": "no kept profile yet"}
     if browser_running(data_dir, proc_root):
         return {"pruned": False, "why": "the browser is running"}
+    try:
+        run_as, target = _browser_owner()
+    except Exception as exc:  # RunAsUnavailable: configured, and nobody to run it as
+        logger.warning("cloud browser: not pruned: %s", exc)
+        return {"pruned": False, "why": "the browser's user is unavailable"}
+    if target is not None:
+        try:
+            return _prune_as_owner(run_as, target, data_dir, sites)
+        except Exception as exc:
+            logger.warning("cloud browser: not pruned: %s", exc)
+            return {"pruned": False, "why": "pruning as the browser's user failed"}
+    default = os.path.join(data_dir, "Default")
+    if os.path.isdir(default) and not os.access(default, os.R_OK | os.X_OK):
+        # A store this uid cannot open is not an empty store: say so, never "pruned 0".
+        return {"pruned": False, "why": "the kept profile is not readable here"}
     deleted = 0
     for rel in COOKIE_STORES:
         path = os.path.join(data_dir, rel)

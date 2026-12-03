@@ -50,6 +50,14 @@ enum WorkLimit {
         }
     }
 
+    /// The Hermes key that bounds one turn on this provider's runtime:
+    /// the Claude Code child's ceiling on the Claude plan, the agent loop's
+    /// run budget everywhere else. `configure-hermes.py --set-turn-timeout`
+    /// writes both, so a later switch of provider keeps the choice.
+    static func configKey(for provider: BrainProviderKind) -> String? {
+        provider == .claudeCode ? "claude_code.turn_timeout" : "agent.run_budget_seconds"
+    }
+
     /// What the Claude Code child's turn ceiling says when it fires. Spelled
     /// as the fork spells it (`f"claude turn exceeded {elapsed}s"`).
     static let exceededMarker = "claude turn exceeded"

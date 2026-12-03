@@ -191,6 +191,27 @@ def test_an_unknown_id_is_never_sent(tool, monkeypatch):
     assert a.requests == []
 
 
+@pytest.mark.parametrize("call", ["change", "show"])
+def test_a_replaced_id_is_never_sent_and_names_its_successor(tool, monkeypatch, call):
+    verdict(monkeypatch, PERSON)
+    a = app(tool, monkeypatch, {"status": "ok"})
+    new = {"id": "notchHover", "title": "When you point at the notch", "who": "moe", "kind": "choice",
+           "value": "arrow", "choices": [{"value": "arrow", "label": "Show an arrow"}]}
+    monkeypatch.setattr(tool, "load", lambda: CATALOGUE["settings"] + [new])
+    out = change(tool, id="notchHoverOpens", value="off") if call == "change" \
+        else show(tool, id="notchHoverOpens")
+    assert out["success"] is False and out["status"] == "replaced"
+    assert "'notchHover'" in out["error"] and out["choices"] == new["choices"]
+    assert a.requests == []
+
+
+def test_a_replaced_id_without_its_successor_is_unknown(tool, monkeypatch):
+    verdict(monkeypatch, PERSON)
+    a = app(tool, monkeypatch, {"status": "ok"})
+    assert change(tool, id="notchHoverOpens", value="off")["status"] == "unknown"
+    assert a.requests == []
+
+
 def test_already_set_asks_nothing(tool, monkeypatch):
     verdict(monkeypatch, PERSON)
     a = app(tool, monkeypatch, {"status": "ok"})

@@ -2737,7 +2737,8 @@ _LAST_INBOX_MS = 0
 
 def write_inbox(text, source="", job="", chat_id=SCREEN, said="",
                 job_id="", loops=(), kind="", offer="", instruction="",
-                session_id="", title="", summary="", subject="", options=()):
+                session_id="", title="", summary="", subject="", options=(),
+                delegation_id="", status=""):
     """One message for the app. Returns the path written.
 
     `kind` says what the app should do with it. Unset (every reminder) is a
@@ -2784,6 +2785,14 @@ def write_inbox(text, source="", job="", chat_id=SCREEN, said="",
     # app had left, and were answered from one that had never started them).
     if session_id:
         body["session_id"] = session_id
+    # A finished helper's id and how it ended, in Hermes's own words
+    # (`completed`, `error`, `stalled`…): the app's "Running now" record
+    # closes on this exact helper with this outcome (HandoffBook), rather
+    # than guessing which of a conversation's helpers just came back.
+    if delegation_id:
+        body["delegation_id"] = delegation_id
+    if status:
+        body["status"] = status
     # An offer from the situations engine (docs/PROACTIVE-MEMORY.md §4.8):
     # the situation's id, which the island reads its prepared work from, and
     # the sentence the brain is given when the person plays or answers it.
@@ -3442,6 +3451,23 @@ def owner_channels(now_s=None, edge=None):
 
 # ── whose words asked for a channel ─────────────────────────────────────
 
+def _turn_session_id():
+    """This turn's session id. The per-turn context variable first, as
+    moe-connectors reads it (`_session_key`): on Hermes's own loop every turn
+    runs in the gateway's one process, so `os.environ["HERMES_SESSION_ID"]`
+    is whichever session last wrote it — or nothing — and "remind me on
+    Telegram" was looked up under another conversation's words. The
+    environment is only the fallback, for a process whose turn it is alone."""
+    try:
+        from gateway.session_context import get_session_env  # type: ignore
+        sid = (get_session_env("HERMES_SESSION_ID", "") or "").strip()
+        if sid:
+            return sid
+    except Exception:
+        pass
+    return os.environ.get("HERMES_SESSION_ID", "")
+
+
 def _turn_words():
     """The words of the turn this call belongs to, when a PERSON said them —
     from the fork's recipient-grounding ledger (slice B,
@@ -3452,7 +3478,7 @@ def _turn_words():
     except Exception:
         return None
     try:
-        key = grounding.current_key(os.environ.get("HERMES_SESSION_ID", ""))
+        key = grounding.current_key(_turn_session_id())
         if not key:
             return None
         doc = _read_json_file(str(grounding.ledger_path(key)))

@@ -132,6 +132,63 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class TheBrowsersOwnUid(unittest.TestCase):
+    """On the cloud computer Chromium runs as a uid of its own and chmods its profile 0700
+    (2026-11-14 audit, C1): the gateway cannot open the store, and must neither report a
+    prune it could not do nor write the store as itself."""
+
+    def _owner(self, ran):
+        import subprocess
+        import types
+
+        def run(target, cmd, input=None, timeout=15, extra_env=None):
+            ran.append((target, cmd[1:3]))
+            return subprocess.run(cmd, input=input, capture_output=True, text=True, timeout=timeout)
+        return types.SimpleNamespace(run=run), "browser-target"
+
+    def test_with_the_browser_uid_it_prunes_as_that_uid_and_the_same_way(self):
+        m = Machine(["x.com", "https://accounts.google.com/signin"])
+        ran = []
+        real = bs._browser_owner
+        bs._browser_owner = lambda: self._owner(ran)
+        try:
+            out = m.prune()
+        finally:
+            bs._browser_owner = real
+        self.assertEqual(out, {"pruned": True, "deleted": len(HOSTS) - 3, "sites": 2})
+        self.assertEqual(m.hosts(), sorted([".x.com", "api.x.com", "accounts.google.com"]))
+        self.assertEqual(ran[0][0], "browser-target")
+        self.assertEqual(ran[0][1], ["-I", "-"])
+
+    def test_a_configured_browser_uid_that_is_unusable_prunes_nothing_and_says_so(self):
+        m = Machine([])
+        real = bs._browser_owner
+
+        def boom():
+            raise RuntimeError("terminal.browser_run_as_user is 'browser', and no such user exists")
+        bs._browser_owner = boom
+        try:
+            out = m.prune()
+        finally:
+            bs._browser_owner = real
+        self.assertFalse(out["pruned"])
+        self.assertEqual(len(m.hosts()), len(HOSTS))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a 0000 directory anyway")
+    def test_a_store_this_uid_cannot_open_is_not_reported_as_pruned(self):
+        m = Machine([])
+        default = os.path.join(bs.kept_dir(m.hermes), "Default")
+        real = bs._browser_owner
+        bs._browser_owner = lambda: (None, None)
+        os.chmod(default, 0)
+        try:
+            out = m.prune()
+        finally:
+            os.chmod(default, 0o700)
+            bs._browser_owner = real
+        self.assertEqual(out, {"pruned": False, "why": "the kept profile is not readable here"})
+
+
 class ThePluginHoldsTheList(unittest.TestCase):
     """The send gate's hook runs the pruning first for browser calls, and only for them."""
 

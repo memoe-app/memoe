@@ -1,4 +1,5 @@
 import Foundation
+import MoeBrain
 import MoeChat
 import MoeLedger
 
@@ -55,6 +56,9 @@ enum Activity {
         case job
         /// Something on a clock stopped.
         case incident
+        /// A job Moe handed to a helper (`HandoffBook`): running, or done.
+        /// One that failed or was lost is an `incident`.
+        case handedOff
     }
 
     struct Event: Identifiable, Equatable {
@@ -297,6 +301,11 @@ enum Activity {
             guard let convo = projector.project(thread: thread) else { continue }
             feed.events.append(contentsOf: sittings(convo, since: since))
         }
+        // Moe's own record, not Hermes's: a turn it ended for going quiet,
+        // and the jobs it handed to helpers.
+        feed.events.append(contentsOf: TurnStalls.read().filter { $0.at >= since }.map(event(stall:)))
+        feed.events.append(contentsOf: handoffs().filter { ($0.endedAt ?? Date()) >= since }
+            .map { event(handoff: $0) })
 
         guard let answer = ask(days: days, logLines: logLines) else {
             // The ledger half still stands. A screen that showed nothing
@@ -427,6 +436,61 @@ enum Activity {
                      note: "",
                      thread: "",
                      upkeep: run.upkeep)
+    }
+
+    /// A turn Moe ended because nothing real came back (`TurnStalls`). An
+    /// incident, because it is a thing that did not finish; never folded
+    /// away as upkeep, because it was somebody's question.
+    static func event(stall: TurnStalls.Entry) -> Event {
+        let minutes = max(1, stall.quietSeconds / 60)
+        let span = minutes == 1 ? "a minute" : "\(minutes) minutes"
+        return Event(id: "stall:\(Int(stall.at.timeIntervalSince1970))",
+                     at: stall.at,
+                     kind: .incident,
+                     title: "Moe stopped mid-answer",
+                     detail: "Nothing came back for \(span)"
+                        + (stall.stepOpen ? " while a step was still running" : "")
+                        + ", so Moe gave up on that attempt.",
+                     note: "Moe told you in the chat, with Retry under it.",
+                     thread: stall.thread)
+    }
+
+    /// The "Running now" record the app keeps (`Conductor.handoffsURL`).
+    static func handoffs(at url: URL? = nil) -> [Handoff] {
+        guard let data = try? Data(contentsOf: url ?? Conductor.handoffsURL) else { return [] }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        return (try? dec.decode(HandoffBook.self, from: data))?.items ?? []
+    }
+
+    /// A job handed to a helper. Running and done are "Handed off"; one
+    /// that failed or was lost is an incident, never folded away.
+    static func event(handoff h: Handoff, now: Date = Date()) -> Event {
+        let label = h.label.isEmpty ? "A job" : h.label
+        let ran = HandoffBook.minutes((h.endedAt ?? now).timeIntervalSince(h.startedAt))
+        let detail: String
+        var kind = Kind.handedOff
+        switch h.state {
+        case .starting, .running:
+            detail = "Running now, for \(ran)."
+                + (h.step.map { " Last step: \($0)." } ?? "")
+                + (h.lastUpdate.map { " Last sign of life at \(clock($0))." } ?? "")
+        case .done:
+            detail = "Finished after \(ran). Moe told you the outcome."
+        case .failed:
+            kind = .incident
+            detail = "Stopped after \(ran) without finishing."
+        case .lost:
+            kind = .incident
+            detail = "No result came back after \(ran), and nothing is still working on it."
+        }
+        return Event(id: "handoff:\(h.id)",
+                     at: h.endedAt ?? h.startedAt,
+                     kind: kind,
+                     title: "Handed off: \(label)",
+                     detail: detail,
+                     note: "",
+                     thread: h.thread)
     }
 
     /// A failure Hermes minted, one row each and never rolled up: it is

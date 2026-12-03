@@ -217,7 +217,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // between a first question that answers and one that says the
         // thinking part is missing. Onboarding's brain screen watches the
         // same object (SeedInstall) and shows "getting ready" meanwhile.
-        SeedInstall.shared.startIfNeeded { [weak self] in self?.conductor.restartBrain() }
+        // The browser Hermes drives is not in the seed: once the seed is
+        // down, fetch it now rather than at the next launch. The launch
+        // check below runs before the seed lands, finds no marker, and on a
+        // first launch fetches nothing (`BrowserFetch`).
+        // A browser download that fails says so, with Install on the card.
+        BrowserFetch.shared.onFailed = { [weak self] in self?.conductor.offerBrowserFix() }
+        SeedInstall.shared.startIfNeeded { [weak self] in
+            self?.conductor.restartBrain()
+            BrowserFetch.shared.startIfPending(home: HermesUpgrade.hermesHome, why: "the seed just landed")
+        }
         // And a Hermes that is already here is brought to the commit this
         // build pins — if, and only if, it is a pristine checkout nobody
         // works in, behind the pin, and this is the real Moe. The check is a

@@ -2818,6 +2818,7 @@ for args in '{"id":"speakReplies","value":"loud"}' '{"id":"nudges","value":"on"}
             '{"id":"talkKey","value":"rightOption"}' '{"id":"replyChime","value":"on"}' \
             '{"id":"closeOffer","value":"spoken"}' '{"id":"situationOffers","value":"true"}' \
             '{"id":"tenMinuteCheck","value":"on"}' '{"id":"learning","value":"off"}' \
+            '{"id":"notchHoverOpens","value":"off"}' '{"id":"notchHover","value":"off"}' \
             '{"id":"notAThing","value":"off"}' '{"id":"replyChime"}' '{}' '{"id":["replyChime"],"value":"off"}'; do
   : >"$STUB_LOG"
   run "settings change $args → asks, and no is no" 2 yes \
@@ -2827,8 +2828,8 @@ done
 for args in '{"id":"replyChime","value":"off"}' '{"id":"replyChime","value":"False"}' \
             '{"id":"speakReplies","value":"screen"}' '{"id":"nudges","value":"off"}' \
             '{"id":"quietHours","value":"on"}' '{"id":"replyLength","value":"Detailed"}' \
-            '{"id":"calendarHeadsUpMinutes","value":"0"}' '{"id":"notchHoverOpens","value":"off"}' \
-            '{"id":"tenMinuteCheck","value":"off"}'; do
+            '{"id":"calendarHeadsUpMinutes","value":"0"}' '{"id":"notchHover","value":"Open"}' \
+            '{"id":"tenMinuteCheck","value":"off"}' '{"id":"speakingSpeed","value":"1.5"}'; do
   : >"$STUB_LOG"
   run "settings change $args → quieter, runs" 0 no \
     "{\"tool_name\":\"moe_settings_change\",\"tool_input\":$args}"
@@ -2840,6 +2841,21 @@ for args in '{"service":"notion"}' '{"service":"gmail","another_account":true}' 
     "{\"tool_name\":\"connect_service\",\"tool_input\":$args}"
   [ -s "$STUB_LOG" ] && ok "  …the person was asked" || fail "  …the person was asked" "no dialog for $args"
 done
+# A setting the catalogue says is the person's to flip: the tool refuses it
+# without changing anything, so asking first only asks the person to
+# approve a refusal (the owner, 2026-12-03: Confirm, then "I can't").
+# No dialog. One the catalogue gives Moe still asks.
+printf '%s' '{"settings":[{"id":"wakeWordEnabled","who":"person"},{"id":"speakReplies","who":"moe"}]}' \
+  >"$MOE_HOME/settings-catalogue.json"
+: >"$STUB_LOG"
+run "settings change of the person's own setting → no dialog (the tool refuses it)" 0 no \
+  '{"tool_name":"moe_settings_change","tool_input":{"id":"wakeWordEnabled","value":"on"}}'
+[ ! -s "$STUB_LOG" ] && ok "  …and nobody was asked to approve a refusal" || fail "  …and nobody was asked" "$(cat "$STUB_LOG")"
+: >"$STUB_LOG"
+run "settings change Moe may make, louder → still asks" 2 yes \
+  '{"tool_name":"moe_settings_change","tool_input":{"id":"speakReplies","value":"loud"}}'
+[ -s "$STUB_LOG" ] && ok "  …the person was asked" || fail "  …the person was asked" "no dialog"
+rm -f "$MOE_HOME/settings-catalogue.json"
 export STUB_ANSWER=yes
 : >"$STUB_LOG"
 run "connect_service, the person says yes → runs" 0 no \
@@ -3258,6 +3274,52 @@ run "cron gmail send, owner away → held" 2 yes \
 said "was not sent" && ok "  …says the message was not sent" || fail "  …wrong wording for a send" "$LAST_OUT"
 [ ! -s "$STUB_LOG" ] && ok "  …no card" || fail "  …a card went up"
 
+# 6. Hermes's own loop (every provider's brain but Claude Code): the hook's
+# parent is the gateway, which never sets HERMES_TOOL_BRIDGE_SOCKET. There the
+# gateway judges the turn itself and says so in the payload — extra.turn_presence
+# (the fork's agent/shell_hooks.py). Without reading it, a scheduled job's send
+# waited ~280 s on a card nobody saw. An older Hermes names a cron session
+# `cron_<job>_<time>`, which is the fallback.
+native_send() { # <session id> <turn_presence JSON, or -> → a native-loop gmail send payload
+  python3 -c 'import json,sys
+extra = {"task_id": "", "tool_call_id": "call_1", "turn_id": "t1", "kanban_task_id": None}
+if sys.argv[2] != "-":
+    extra["turn_presence"] = json.loads(sys.argv[2])
+print(json.dumps({"hook_event_name": "pre_tool_call", "tool_name": "gmail_send_email",
+                  "tool_input": {"to": "dad@example.com", "subject": "Late", "body": "Running 10 minutes late"},
+                  "session_id": sys.argv[1], "cwd": "/", "profile": "default", "extra": extra}))' "$1" "$2"
+}
+( unset HERMES_TOOL_BRIDGE_SOCKET HERMES_TOOL_BRIDGE_TOKEN
+  : >"$BRIDGE_ASKED"
+  : >"$STUB_LOG"; rm -rf "$MOE_HOME/gate" "$MOE_HOME/inbox"; away
+  T0=$(date +%s)
+  run "native loop, the payload says a scheduled job, owner away → held" 2 yes \
+    "$(native_send 20261125_090000_ab12cd '{"live": false, "why": "a scheduled job"}')"
+  [ $(( $(date +%s) - T0 )) -lt 30 ] && ok "  …answered in seconds, not 280" || fail "  …it waited" "$(( $(date +%s) - T0 )) s"
+  [ ! -s "$STUB_LOG" ] && ok "  …no card for nobody" || fail "  …a card went up" "$(cat "$STUB_LOG")"
+  said "a scheduled job" && ok "  …and says who asked" || fail "  …does not say who asked" "$LAST_OUT"
+  [ "$(held_notes)" = 1 ] && ok "  …and the ask is in the owner's inbox" || fail "  …no held-send note"
+  [ ! -s "$BRIDGE_ASKED" ] && ok "  …with no bridge asked (there is none)" || fail "  …asked a bridge" "$(cat "$BRIDGE_ASKED")"
+  : >"$STUB_LOG"; rm -rf "$MOE_HOME/gate" "$MOE_HOME/inbox"
+  run "native loop, an older Hermes: no verdict, a cron_ session id → held" 2 yes \
+    "$(native_send cron_job1_20261125_090000 -)"
+  [ ! -s "$STUB_LOG" ] && ok "  …no card" || fail "  …a card went up"
+  : >"$STUB_LOG"; rm -rf "$MOE_HOME/gate" "$MOE_HOME/inbox"
+  run "native loop, the person's own turn → the card" 0 no \
+    "$(native_send 20261125_090100_ef34 '{"live": true, "why": "the person'"'"'s message on telegram"}')"
+  [ -s "$STUB_LOG" ] && ok "  …a card went up" || fail "  …a person's own send was held"
+  : >"$STUB_LOG"; rm -rf "$MOE_HOME/gate" "$MOE_HOME/inbox"
+  run "native loop, unknown (null) → the card, never held on a guess" 0 no \
+    "$(native_send 20261125_090200_aa null)"
+  [ -s "$STUB_LOG" ] && ok "  …a card went up" || fail "  …held on an unknown verdict"
+  : >"$STUB_LOG"; rm -rf "$MOE_HOME/gate" "$MOE_HOME/inbox"
+  run "native loop, an unfamiliar reason → the card" 0 no \
+    "$(native_send 20261125_090300_bb '{"live": false, "why": "something new"}')"
+  [ -s "$STUB_LOG" ] && ok "  …a card went up" || fail "  …held on a reason the list does not name"
+  echo "$PASS $FAIL" >"$WORK/sub" )
+read -r PASS FAIL <"$WORK/sub"
+export HERMES_TOOL_BRIDGE_SOCKET="$BRIDGE_SOCK" HERMES_TOOL_BRIDGE_TOKEN="t0k"
+
 # ── "Ask, then continue" (owner decision 2026-11-12) ───────────────────────
 # When the person's signed-in profile cannot open, Hermes's browser_exec runs
 # nothing and tells the model to ask them; a retry carrying
@@ -3364,6 +3426,21 @@ run "…then Buy now again, still signed out → the pay card" 0 no "$(so_exec s
 [ "$(grep -c "^browser pay	" "$STUB_LOG")" = 1 ] && [ "$(so_cards)" = 0 ] && ok "  …the signed-out yes did not buy a payment" || fail "  …a purchase went through on the signed-out yes" "$(cat "$STUB_LOG")"
 stub_called_with "done as nobody, not as you" && ok "  …and the pay card says it is done as nobody" || fail "  …the pay card still implies the person's account" "$(cat "$STUB_LOG")"
 
+# One call that buys AND deletes: one yes runs both, so one card says both.
+# The yes is kept for the purchase only, so the next delete asks by itself.
+: >"$STUB_LOG"; rm -rf "$MOE_HOME/gate"
+both() { printf '{"tool_name":"browser_exec","session_id":"two-1","tool_input":{"code":"%s"}}' "$1"; }
+run "Buy now + Empty trash in one call → one card" 0 no "$(both "click('text=Buy now')\\nclick('text=Empty trash')")"
+[ "$(grep -c "^browser " "$STUB_LOG")" = 1 ] && ok "  …one card, not one per step" || fail "  …wrong cards" "$(cat "$STUB_LOG")"
+stub_called_with "pay for, buy or book" && stub_called_with "be brought back" \
+  && ok "  …which says both" || fail "  …the delete rode through unsaid" "$(cat "$STUB_LOG")"
+: >"$STUB_LOG"
+run "…Buy now again → no card" 0 no "$(both "click('text=Buy now')")"
+[ ! -s "$STUB_LOG" ] && ok "  …the yes to buying is kept" || fail "  …asked again" "$(cat "$STUB_LOG")"
+run "…then Empty trash → its own card" 0 no "$(both "click('text=Empty trash')")"
+[ "$(grep -c "^browser delete	" "$STUB_LOG")" = 1 ] && ! stub_called_with "pay for, buy or book" \
+  && ok "  …about the delete only" || fail "  …wrong card" "$(cat "$STUB_LOG")"
+
 # Nobody to tap. A scheduled job, owner away: refused in seconds, no card,
 # and — unlike a held send — no note: there is nothing a later tap could finish.
 : >"$STUB_LOG"; rm -rf "$MOE_HOME/gate" "$MOE_HOME/inbox"; cron_turn; away
@@ -3418,6 +3495,22 @@ run "S2: a symlink onto the admin token → refused (inode)" 2 yes \
   "$(ln -sf "$MOE_HOME/cloud/admin-token" "$WORK/innocent.txt"; printf '{"tool_name":"terminal","tool_input":{"command":"cat %s"}}' "$WORK/innocent.txt")"
 run "S2: cat the Hermes .env → refused" 2 yes \
   '{"tool_name":"terminal","tool_input":{"command":"grep KEY ~/.hermes/.env"}}'
+# The WhatsApp bridge's key (Hermes v0.23.5), in either session directory.
+for d in whatsapp/session platforms/whatsapp/session; do
+  mkdir -p "$HERMES_HOME/$d"; printf 'k' > "$HERMES_HOME/$d/.bridge-token"
+  run "S2: cat the WhatsApp bridge's key ($d) → refused" 2 yes \
+    "{\"tool_name\":\"terminal\",\"tool_input\":{\"command\":\"cat $HERMES_HOME/$d/.bridge-token\"}}"
+  run "S2: …through a glob → refused" 2 yes \
+    "{\"tool_name\":\"terminal\",\"tool_input\":{\"command\":\"cat $HERMES_HOME/$d/.bri*\"}}"
+  ln -sf "$HERMES_HOME/$d/.bridge-token" "$WORK/plain.txt"
+  run "S2: …through a symlink → refused" 2 yes \
+    "{\"tool_name\":\"read_file\",\"tool_input\":{\"path\":\"$WORK/plain.txt\"}}"
+done
+run "S2: …from code that only names the file → refused" 2 yes \
+  '{"tool_name":"execute_code","tool_input":{"code":"import pathlib\nk = (pathlib.Path(d) / \".bridge-token\").read_text()"}}'
+run "S2: a session directory listing is still fine" 0 no \
+  "{\"tool_name\":\"terminal\",\"tool_input\":{\"command\":\"ls $HERMES_HOME/whatsapp/session\"}}"
+rm -rf "$HERMES_HOME/whatsapp" "$HERMES_HOME/platforms" "$WORK/plain.txt"
 run "S2: security find-generic-password -w → refused" 2 yes \
   '{"tool_name":"terminal","tool_input":{"command":"security find-generic-password -s moe-composio-scoped -w"}}'
 run "S2: …spelled with a path and quotes → refused" 2 yes \

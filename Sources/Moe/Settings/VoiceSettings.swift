@@ -32,7 +32,7 @@ struct VoiceSettingsModel {
         // More
         case shortcut, language, alsoAfterHold, sayOnIt, tellProgress, ding,
              speakSpoken, speakTyped, typedReadAsText, panelOpens, panelStays,
-             typedOpensChat, hoverOpens, premium
+             typedOpensChat, pointing, premium
 
         /// The key in config.json this control writes.
         var configKey: String {
@@ -58,7 +58,7 @@ struct VoiceSettingsModel {
             case .panelOpens: return "panelOnReply"
             case .panelStays: return "replyReadingSeconds"
             case .typedOpensChat: return "typedAnswersOpenChat"
-            case .hoverOpens: return "notchHoverOpens"
+            case .pointing: return "notchHover"
             case .premium: return "cloudVoice"
             }
         }
@@ -189,9 +189,9 @@ struct VoiceSettingsModel {
         let c = conductor
         return Binding(get: { c.config.typedAnswersOpenChat }, set: { c.setTypedAnswersOpenChat($0) })
     }
-    var hoverOpens: Binding<Bool> {
+    var pointing: Binding<NotchHover> {
         let c = conductor
-        return Binding(get: { c.config.notchHoverOpens }, set: { c.setNotchHoverOpens($0) })
+        return Binding(get: { c.config.notchHover }, set: { c.setNotchHover($0) })
     }
     var premium: Binding<Bool> {
         let c = conductor

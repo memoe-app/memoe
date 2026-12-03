@@ -66,7 +66,7 @@ enum HermesSeed {
         return sha.count == 40 && sha.allSatisfy({ $0.isHexDigit }) ? sha : nil
     }
     static var destination: URL {
-        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".hermes", isDirectory: true)
+        HermesHome.resolve(env: nil)
     }
 
     static func stampURL(in root: URL) -> URL { root.appendingPathComponent(".seed") }

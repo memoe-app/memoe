@@ -33,8 +33,7 @@ extension NotesPanel {
 
     /// Exactly the string `IslandView` puts beside the checkbox.
     static func line(_ item: MeetingNotes.ActionItem) -> String {
-        (item.who.isEmpty ? "" : "\(item.who): ") + item.what
-            + (item.when.isEmpty ? "" : " — by \(item.when)")
+        item.label
     }
 
     /// What became of this meeting's audio, when that is worth a line.

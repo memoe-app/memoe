@@ -58,3 +58,31 @@ struct WorkLimitTests {
         #expect(WorkLimit.personWords(forTurnError: "claude produced no output for 120s") == nil)
     }
 }
+
+/// First hour, item 6 (2026-11-25): the work limit is offered, and obeyed,
+/// on every provider — not only on the Claude plan.
+struct WorkLimitEveryProviderTests {
+    @Test func everyProviderHasTheKeyItsRuntimeReads() {
+        for p in BrainProviderKind.allCases {
+            #expect(WorkLimit.configKey(for: p) != nil, "\(p) has no work limit")
+        }
+        #expect(WorkLimit.configKey(for: .codex) == "agent.run_budget_seconds")
+        #expect(WorkLimit.configKey(for: .claudeCode) == "claude_code.turn_timeout")
+    }
+
+    /// The pane shows the row by asking the same question, not by naming
+    /// the Claude plan.
+    @Test func thePaneShowsTheRowOnEveryProvider() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let pane = try String(contentsOf: root.appendingPathComponent("Sources/Moe/Settings/BrainPane.swift"), encoding: .utf8)
+        let group = try #require(pane.components(separatedBy: "private var workLimitGroup: some View {").dropFirst().first?
+            .components(separatedBy: "SettingRow(").first)
+        #expect(group.contains("WorkLimit.configKey(for: provider) != nil"))
+        #expect(!group.contains("provider == .claudeCode"))
+    }
+
+    /// The app's one route to the setting writes both keys.
+    @Test func theAppAsksForTheLimitThroughOneFlag() {
+        #expect(BrainSetup.workLimitArguments(minutes: 60) == ["--set-turn-timeout", "3600"])
+    }
+}

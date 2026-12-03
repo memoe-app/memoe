@@ -25,9 +25,16 @@ enum MeetingPipelineTest {
             err("meeting-test: speech model failed to load: \(error)"); return 3
         }
         err(String(format: "meeting-test: speech model ready in %.1f s", Date().timeIntervalSince(t0)))
-        let asr = SpeechModels(router: router, locale: config.locale)
+        // `MOE_MEETING_TERMS=Name,Other Name` (debug builds): an invite's
+        // names, as a live meeting has them once the calendar is read.
+        let invite = (TestHooks.env("MOE_MEETING_TERMS") ?? "").split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if TestHooks.env("MOE_ECHO_RUNS") == "off" { Timeline.cutsEchoedRuns = false }
+        let asr = SpeechModels(router: router, locale: config.locale,
+                               meetingTerms: invite.isEmpty ? nil : MeetingTerms(invite))
         let diarizer = FluidDiarizer()
         let transcriber = MeetingTranscriber(folder: out, asr: asr, diarizer: diarizer)
+        transcriber.ownerVoice = MeetingOwnerVoiceprint()
 
         // Frame counts from the files, as the recorder would report them.
         func frames(_ url: URL) -> Int {
@@ -46,6 +53,7 @@ enum MeetingPipelineTest {
                    duration, Date().timeIntervalSince(t1), segments.count,
                    Timeline.speakerNumbers(segments).map(String.init).joined(separator: ",")))
         for w in transcriber.warnings { err("meeting-test: warning: \(w)") }
+        if let line = transcriber.roomLine { err("meeting-test: \(line)") }
 
         let drift = DriftReport(systemFrames: frames(system), micFrames: frames(mic), wallSeconds: duration)
         // `MOE_MEETING_BOOKMARKS=3.5,7` (debug builds) plays "note this" at
@@ -101,9 +109,12 @@ enum MeetingPipelineTest {
         let outcome = await MeetingSummary.write(
             folder: out, segments: segments, startedAt: Date(), duration: duration, drift: drift,
             warnings: transcriber.warnings, bookmarks: bookmarks, liveActions: liveActions,
+            room: transcriber.room,
+            voiceprints: transcriber.voiceprints, voiceBook: MeetingSession.voiceBookFile,
             captures: captures, callApp: captures.isEmpty ? nil : "Zoom", brain: brain,
             summarise: config.meetingSummarise, deleteRecordings: false)
         err("meeting-test: \(outcome.message)")
+        if let line = outcome.record.voiceLine { err("meeting-test: \(line)") }
         if let n = transcriber.diarizedSpeakers { err("meeting-test: diarizer found \(n) speaker(s)") }
         Log.write("meeting: \(outcome.message) (\(segments.count) lines, speakers \(outcome.record.speakers))")
         if let f = outcome.record.summaryFailure { err("meeting-test: no notes: \(f)") }

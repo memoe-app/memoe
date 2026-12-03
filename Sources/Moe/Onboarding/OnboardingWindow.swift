@@ -169,16 +169,88 @@ enum Onboarding {
                         : "Signed in with \(account ?? "your plan")."
         }
 
+        /// Between "the sign-in is stored" and "the brain answers on it".
+        /// Until 2026-11-25 the sheet closing moved straight on to Say
+        /// hello while the switch to the new provider (its model, the
+        /// config, a gateway restart) was still running behind it: a first
+        /// question on a ChatGPT plan reached a gateway still set up for
+        /// the default provider, which refused it for want of a Claude
+        /// sign-in. Now the brain screen says "Getting Moe ready…" and
+        /// moves on only once the new brain has said it is up.
+        enum Readying: Equatable {
+            /// The provider, its model and the config are being written.
+            case switching
+            /// Written; the brain is restarting on it.
+            case starting
+            /// It did not come up. The sentence says why; Try again is beside it.
+            case problem(String)
+        }
+        private(set) var readying: Readying?
+        /// The providers the sign-in being readied is for.
+        private var target: [BrainProviderKind] = []
+        /// The sheet has closed on a stored sign-in.
+        private var sheetClosed = false
+        /// The brain came up on the new sign-in.
+        private var up = false
+        /// The provider the stored sign-in is for, once it is the one
+        /// thinking — what Say hello checks against the config.
+        private(set) var provider: BrainProviderKind?
+
         init(account: String? = nil, viaSettings: Bool = false) {
             self.account = account
             self.viaSettings = viaSettings
+            if let account, !viaSettings {
+                provider = [BrainPath.claude, BrainPath.chatgpt]
+                    .first { $0.accountName == account }?.providers.first
+            }
         }
 
-        /// A sign-in sheet closed. The screen to move to, or nil to stay.
+        /// The sign-in was stored and the brain is being switched to it.
+        /// Called before the sheet closes (`onStored` always runs first).
+        mutating func storing(_ path: BrainPath) {
+            target = path.providers
+            readying = .switching
+            sheetClosed = false
+            up = false
+            provider = nil
+        }
+
+        /// The choice is written and the brain is restarting on it.
+        mutating func switched() {
+            if readying == .switching { readying = .starting }
+        }
+
+        /// The switch could not be made, or the brain did not come up.
+        mutating func failed(_ why: String) {
+            guard readying != nil else { return }
+            readying = .problem(why)
+        }
+
+        /// The brain's state moved. The screen to move to once the sheet
+        /// has closed and the brain is up on the provider just signed in to.
+        /// A brain that was already up before the switch does not count:
+        /// only one seen after `switched()` does.
+        mutating func observe(provider now: BrainProviderKind, connected: Bool) -> Screen? {
+            switch readying {
+            case .starting?, .problem?: break
+            default: return nil
+            }
+            guard connected, target.contains(now) else { return nil }
+            readying = nil
+            up = true
+            provider = now
+            return sheetClosed ? .tryIt : nil
+        }
+
+        /// A sign-in sheet closed. The screen to move to, or nil to stay —
+        /// on a cancelled sheet, and while the brain is still being readied.
         mutating func finished(_ path: BrainPath, ok: Bool) -> Screen? {
             guard ok else { return nil }
             account = path.accountName
             viaSettings = false
+            sheetClosed = true
+            if readying != nil { return nil }
+            if !up { provider = path.providers.first }
             return .tryIt
         }
 
@@ -191,7 +263,39 @@ enum Onboarding {
         }
 
         /// The sign-in was stored but could not be made the choice.
-        mutating func undo() { account = nil; viaSettings = false }
+        mutating func undo() {
+            account = nil; viaSettings = false; readying = nil; provider = nil
+            sheetClosed = false; up = false
+        }
+
+        static let gettingReady = "Getting Moe ready…"
+        static let gettingReadyLine = "Switching me over to your plan and starting me up on it. A few seconds — then Say hello."
+        static func notReady(_ account: String, _ why: String) -> String {
+            "I couldn't start thinking with \(account): \(why) Try again, or pick another way in."
+        }
+        /// How long the brain has to come up after the switch is written.
+        static let readyDeadline: TimeInterval = 90
+        static let timedOut = "it didn't start within a minute and a half."
+        static let refused = "the sign-in wasn't accepted."
+    }
+
+    /// True when a question asked right now would get an answer: the
+    /// thinking part is installed, a sign-in that is being readied has
+    /// finished, a stored sign-in is for the provider the config names,
+    /// and a plan's provider has its credential (Claude) or its brain is
+    /// up (ChatGPT, whose sign-in is checked by the gateway coming up).
+    /// Until 2026-11-25 anything but the Claude path read as ready.
+    static func brainReady(bootstrapDone: Bool, provider: BrainProviderKind, signIn: SignIn,
+                           claudeTokenStored: Bool, connected: Bool) -> Bool {
+        guard bootstrapDone, signIn.readying == nil else { return false }
+        if signIn.signedIn, !signIn.viaSettings, let signed = signIn.provider, signed != provider {
+            return false
+        }
+        switch provider.access {
+        case .claudeSignIn: return signIn.provider == provider || claudeTokenStored
+        case .codexSignIn: return connected || signIn.provider == provider
+        case .apiKey, .localServer: return true
+        }
     }
 
     /// The download of the sign-in tool failed. Said in place, with Try
@@ -421,6 +525,10 @@ struct OnboardingView: View {
         var signedInAccount = BrainPath.claude.accountName
         /// …or a key or local model set up in Settings › Brain.
         var signedInViaSettings = false
+        /// A ChatGPT sign-in stored and the brain starting on it (posed
+        /// for a snapshot), and why it did not come up, if it did not.
+        var readying = false
+        var readyingProblem: String?
         /// The sign-in tool's download failed (posed for a snapshot).
         var signInToolFailed = false
         /// A key or local-model row was pressed and Settings › Brain is
@@ -495,6 +603,8 @@ struct OnboardingView: View {
     /// what is said after that counts as trying it.
     @State private var sayHelloBaseline: Int
     @State private var brainNote = ""
+    /// Which readying run is current: a Try again outdates the last one's deadline.
+    @State private var readyGeneration = 0
     @State private var bootstrapDone: Bool
     @State private var claudeReady: Bool
     @State private var installing: Bool
@@ -555,8 +665,15 @@ struct OnboardingView: View {
         _step = State(initialValue: pose.step)
         _micAsked = State(initialValue: pose.micAsked)
         _micDenied = State(initialValue: pose.micDenied)
-        _signIn = State(initialValue: Onboarding.SignIn(account: pose.signedIn ? pose.signedInAccount : nil,
-                                                             viaSettings: pose.signedIn && pose.signedInViaSettings))
+        var posedSignIn = Onboarding.SignIn(account: pose.signedIn ? pose.signedInAccount : nil,
+                                            viaSettings: pose.signedIn && pose.signedInViaSettings)
+        if pose.readying {
+            posedSignIn.storing(.chatgpt)
+            _ = posedSignIn.finished(.chatgpt, ok: true)
+            posedSignIn.switched()
+            if let why = pose.readyingProblem { posedSignIn.failed(why) }
+        }
+        _signIn = State(initialValue: posedSignIn)
         _signInToolFailed = State(initialValue: pose.signInToolFailed)
         _sayHelloBaseline = State(initialValue: conductor.turns.count)
         _accessibilityAsked = State(initialValue: pose.accessibilityAsked)
@@ -620,7 +737,7 @@ struct OnboardingView: View {
         }
         .onAppear {
             flow.rehearsal = rehearsal
-            flow.onStored = { if !rehearsal { conductor.restartBrain() } }
+            flow.onStored = { readyBrain(for: .claude) }
         }
         // They said something and the answer has been heard: that screen
         // is done, move on. Both halves — a turn arriving, and Moe going
@@ -632,7 +749,13 @@ struct OnboardingView: View {
         .onChange(of: conductor.config.brainProvider) { _, _ in handoffMayBeDone() }
         .onChange(of: conductor.config.brainModel) { _, _ in handoffMayBeDone() }
         .onChange(of: conductor.config.brainExtras["baseURL"]) { _, _ in handoffMayBeDone() }
-        .onChange(of: conductor.connected) { _, _ in handoffMayBeDone() }
+        .onChange(of: conductor.connected) { _, _ in handoffMayBeDone(); signInMayBeReady() }
+        .onChange(of: conductor.config.brainProvider) { _, _ in signInMayBeReady() }
+        // The new brain would not start for want of a sign-in: said on the
+        // readying card rather than discovered as a failed first question.
+        .onChange(of: conductor.needsSignIn) { _, now in
+            if now, signIn.readying == .starting { signIn.failed(Onboarding.SignIn.refused) }
+        }
         // Coming back from System Settings: the grant may have changed.
         .onChange(of: step) { _, now in
             stepChanged(now)
@@ -646,9 +769,73 @@ struct OnboardingView: View {
 
     /// One way forward for every sign-in (`Onboarding.SignIn`).
     private func signInFinished(_ path: BrainPath, ok: Bool) {
-        if let next = signIn.finished(path, ok: ok) {
+        let next = signIn.finished(path, ok: ok)
+        if ok {
             brainNote = ""
             signInToolFailed = false
+        }
+        if let next { step = next }
+    }
+
+    /// The sign-in is stored: make its provider the choice, restart the
+    /// brain on it, and wait for it to come up before Say hello
+    /// (`Onboarding.SignIn.Readying`). Try again on the card runs this again.
+    private func readyBrain(for path: BrainPath) {
+        signIn.storing(path)
+        readyGeneration += 1
+        let gen = readyGeneration
+        if rehearsal {
+            later(1.2) { guard gen == readyGeneration else { return }; signIn.switched() }
+            later(3.0) {
+                guard gen == readyGeneration, let p = path.providers.first else { return }
+                if let next = signIn.observe(provider: p, connected: true), step == .brain { step = next }
+            }
+            return
+        }
+        guard path.providers.first == .codex else {
+            // The Claude plan is the provider a fresh config already names;
+            // the sign-in only needs the brain brought up again on it.
+            conductor.restartBrain()
+            readyStarted(gen)
+            return
+        }
+        Task {
+            let (written, sel) = await Task.detached(priority: .userInitiated) {
+                // A model this account offers, not a guess.
+                let sel = BrainSelection(provider: .codex,
+                                         model: BrainSetup.startingModel(for: .codex),
+                                         reasoningEffort: "")
+                return (BrainSetup.apply(sel, baseURL: "", key: nil), sel)
+            }.value
+            guard gen == readyGeneration else { return }
+            if case .failure(let f) = written {
+                // Stored, but not made the choice: back to the rows, with
+                // the reason.
+                signIn.undo()
+                brainNote = f.message
+                step = .brain
+                return
+            }
+            conductor.applyBrain(sel, baseURL: "", polishModel: "", restartGateway: true)
+            readyStarted(gen)
+        }
+    }
+
+    /// The switch is written and the brain restarting: the deadline starts.
+    private func readyStarted(_ gen: Int) {
+        signIn.switched()
+        signInMayBeReady()
+        later(Onboarding.SignIn.readyDeadline) {
+            guard gen == readyGeneration, signIn.readying == .starting else { return }
+            Log.write("onboarding: the brain did not come up after the sign-in within \(Int(Onboarding.SignIn.readyDeadline)) s")
+            signIn.failed(Onboarding.SignIn.timedOut)
+        }
+    }
+
+    private func signInMayBeReady() {
+        guard !rehearsal, !snapshot, signIn.readying != nil else { return }
+        if let next = signIn.observe(provider: conductor.config.brainProvider, connected: conductor.connected),
+           step == .brain {
             step = next
         }
     }
@@ -857,6 +1044,27 @@ struct OnboardingView: View {
                         }
                     }
                 }
+            } else if let readying = signIn.readying {
+                // Stored; the brain is being switched over and started on
+                // it. Say hello waits for it (`Onboarding.SignIn.Readying`).
+                card {
+                    VStack(alignment: .leading, spacing: Theme.Space.small) {
+                        cardTitle(Onboarding.SignIn.gettingReady)
+                        cardText(Onboarding.SignIn.gettingReadyLine)
+                        if case .problem(let why) = readying {
+                            note(Onboarding.SignIn.notReady(signIn.account ?? "your plan", why))
+                            HStack(spacing: Theme.Space.base) {
+                                PaneButton(title: "Try again") {
+                                    readyBrain(for: signIn.account == BrainPath.chatgpt.accountName ? .chatgpt : .claude)
+                                }
+                                PaneButton(title: "Pick another way") { signIn.undo() }
+                            }
+                            .padding(.top, Theme.Space.tight)
+                        } else {
+                            progressLine(readying == .switching ? "Switching to your plan…" : "Starting up on it…")
+                        }
+                    }
+                }
             } else if signedIn {
                 // The choice is made: the four cards would only be a list of
                 // things not chosen, and with the confirmation and the
@@ -906,26 +1114,7 @@ struct OnboardingView: View {
                     // Signing in is choosing: the old Terminal flow ended on
                     // "back in Moe, choose ChatGPT and press Apply", a step
                     // onboarding never showed anyone.
-                    chatgptFlow.onStored = {
-                        Task {
-                            let (written, sel) = await Task.detached(priority: .userInitiated) {
-                                // A model this account offers, not a guess.
-                                let sel = BrainSelection(provider: .codex,
-                                                         model: BrainSetup.startingModel(for: .codex),
-                                                         reasoningEffort: "")
-                                return (BrainSetup.apply(sel, baseURL: "", key: nil), sel)
-                            }.value
-                            if case .failure(let f) = written {
-                                // Stored, but not made the choice: back to
-                                // the rows, with the reason.
-                                signIn.undo()
-                                brainNote = f.message
-                                step = .brain
-                                return
-                            }
-                            conductor.applyBrain(sel, baseURL: "", polishModel: "", restartGateway: true)
-                        }
-                    }
+                    chatgptFlow.onStored = { readyBrain(for: .chatgpt) }
                     showChatGPT = true
                 }
                 .sheet(isPresented: $showChatGPT) {
@@ -1153,11 +1342,10 @@ struct OnboardingView: View {
     /// stored. Anything else is told on the screen rather than discovered as
     /// a failed first question.
     private var brainReady: Bool {
-        guard bootstrapDone else { return false }
-        if conductor.config.brainProvider == .claudeCode {
-            return signedIn || (!snapshot && HermesKey.childOAuthTokenExists())
-        }
-        return true
+        Onboarding.brainReady(bootstrapDone: bootstrapDone, provider: conductor.config.brainProvider,
+                              signIn: signIn,
+                              claudeTokenStored: !snapshot && HermesKey.childOAuthTokenExists(),
+                              connected: snapshot || conductor.connected)
     }
 
     private var tryIt: some View {

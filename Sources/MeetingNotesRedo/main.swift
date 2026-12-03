@@ -21,6 +21,8 @@ import MoeMeeting
 ///     swift run MeetingNotesRedo ~/.moe/meetings/2026-08-31-0946
 ///     swift run MeetingNotesRedo --all          # every meeting in ~/.moe/meetings
 ///     swift run MeetingNotesRedo --all --dry-run
+///     swift run MeetingNotesRedo <folder> --dry-run --print   # show the notes it would write
+///     swift run MeetingNotesRedo --all --echo                 # no AI: what the echo rule would drop
 ///
 /// The brain is the `claude` CLI rather than the Hermes gateway, so this runs
 /// whether or not Moe is up.
@@ -82,13 +84,61 @@ func redo(_ folder: URL, brain: MeetingBrain, dryRun: Bool) async -> Bool {
         let notes = done.record.notes
         let delta = "\(done.actionItemsBefore) → \(notes?.actionItems.count ?? 0) action items, \(notes?.todos.count ?? 0) to do"
         print(dryRun ? "· \(name): would rewrite — \(delta)" : "✓ \(name): \(delta)")
+        let named = done.record.speakerNames.compactMap { n in n.name.map { "speaker \(n.speaker) = \($0) (\(n.source.rawValue))" } }
+        if !named.isEmpty { print("  names: " + named.joined(separator: ", ")) }
+        if printNotes, let notes {
+            print("\n" + notes.markdown(date: done.record.startedAt, duration: done.record.durationSeconds) + "\n")
+        }
         return true
+    }
+}
+
+// MARK: - What the echo rule does to a saved transcript
+
+/// No brain and nothing written: how many `you` lines a meeting has, and
+/// how many `Timeline.withoutEcho` says were the far end heard through the
+/// loudspeakers. This is the measurement the rule's thresholds were set
+/// from, kept so they can be measured again.
+func echoReport(_ folder: URL) {
+    let name = folder.lastPathComponent
+    guard let text = try? String(contentsOf: folder.appendingPathComponent("transcript.txt"), encoding: .utf8) else {
+        print("· \(name): no transcript"); return
+    }
+    let book = (try? MeetingRecord.load(folder.appendingPathComponent("meeting.json")))?.nameBook ?? SpeakerNameBook()
+    let segments = Timeline.parse(text, names: book)
+    let mine = segments.filter(\.speaker.isYou).count
+    let kept = Timeline.withoutEcho(segments)
+    let dropped = segments.count - kept.count
+    let paragraphs = Timeline.paragraphs(kept).count
+    print("· \(name): \(segments.count) lines, \(mine) yours — \(dropped) were the other side heard twice; "
+          + "\(kept.count) lines read as \(paragraphs) paragraphs")
+    // `--runs`: every `you` line with the far end's words cut out, as a
+    // bleeding meeting has them — the saved transcript has already lost the
+    // whole-line echoes that made it bleeding, so the verdict is assumed.
+    if args.contains("--runs") {
+        let far = segments.filter { !$0.speaker.isYou }
+        let out = segments.compactMap { seg -> Segment? in
+            guard seg.speaker.isYou else { return seg }
+            let words = far.filter { $0.start < seg.end + Timeline.echoRunSlack && seg.start < $0.end + Timeline.echoRunSlack }
+                .flatMap { Timeline.normalisedWords($0.text) }
+            return Timeline.withoutEchoedRuns(seg, far: words)
+        }
+        try? out.map(\.line).joined(separator: "\n").write(
+            to: folder.appendingPathComponent("transcript-runs.txt"), atomically: true, encoding: .utf8)
+    }
+    if verbose {
+        let keptSet = Set(kept.map { "\($0.start)|\($0.text)" })
+        for seg in segments where seg.speaker.isYou && !keptSet.contains("\(seg.start)|\(seg.text)") {
+            print("    − \(seg.line.prefix(110))")
+        }
     }
 }
 
 // MARK: - Main
 
 let args = Array(CommandLine.arguments.dropFirst())
+let printNotes = args.contains("--print")
+let verbose = args.contains("--verbose")
 let dryRun = args.contains("--dry-run")
 let paths = args.filter { !$0.hasPrefix("--") }
 let meetingsRoot = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".moe/meetings")
@@ -105,6 +155,11 @@ if args.contains("--all") {
     exit(2)
 }
 guard !folders.isEmpty else { print("no meetings in \(meetingsRoot.path)"); exit(1) }
+
+if args.contains("--echo") {
+    for folder in folders { echoReport(folder) }
+    exit(0)
+}
 
 guard let claude = ["\(NSHomeDirectory())/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
     .first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {

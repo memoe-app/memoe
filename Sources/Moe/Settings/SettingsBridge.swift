@@ -81,6 +81,9 @@ final class SettingsBridge {
             return Self.refused("Not done: no turn of the person's at the Mac is asking for it.")
         }
         guard let entry = SettingsCatalogue.entry(r.id) else {
+            if let id = SettingsCatalogue.replaced[r.id], let now = SettingsCatalogue.entry(id) {
+                return Self.refused("Nothing was changed: that setting is now “\(now.title)” (id \(id)), with different choices.")
+            }
             return Self.refused("Memoe has no setting with that id.")
         }
         await SettingsCatalogue.Live.refresh()

@@ -73,12 +73,23 @@
 #   bc7d807e → af69bf56 is 9 paths: 7 modified, 2 deleted, no uv.lock.
 set -u
 
+# The files whose change means "the venv's contents change", so this route
+# refuses (exit 3). **The only copy of the list.** reseed-hermes.sh --needed
+# asks for it with --lock-files and compares the same files offline, so the
+# refusal and the decision to skip it cannot drift apart.
+LOCK_FILES="uv.lock pyproject.toml .python-version"
+if [ "${1:-}" = "--lock-files" ]; then
+  printf '%s\n' $LOCK_FILES
+  exit 0
+fi
+
 usage() {
   cat >&2 <<'EOF'
 usage: refresh-hermes-seed.sh <hermes-agent-dir> [options]
   --to <sha>          the commit to refresh to (default: the installer's pin)
   --installer <path>  where to read the pin from (default: this repo's scripts/install-hermes.sh)
   --check             say what would happen and change nothing
+       refresh-hermes-seed.sh --lock-files   print the files whose change exits 3
 EOF
   exit 2
 }
@@ -209,7 +220,8 @@ CHANGES="$(git diff --no-renames --name-status "$FROM" "$TO")" \
   || die "could not diff ${FROM:0:10}..${TO:0:10}; nothing was changed"
 
 # A dependency change is a venv change, and this route does not rebuild venvs.
-DEPS="$(printf '%s\n' "$CHANGES" | awk -F'\t' '$2=="uv.lock"||$2=="pyproject.toml"||$2==".python-version"{print $2}')"
+DEPS="$(printf '%s\n' "$CHANGES" | awk -F'\t' -v locks="$LOCK_FILES" \
+  'BEGIN { n = split(locks, l, " "); for (i = 1; i <= n; i++) want[l[i]] = 1 } ($2 in want) { print $2 }')"
 if [ -n "$DEPS" ]; then
   # Exit 3, not 1: this refusal has a remedy the others do not. The release
   # that moved the pin carries a seed built at it, and install-hermes.sh lays

@@ -72,7 +72,9 @@ final class Conductor: ObservableObject {
         var isBusy: Bool { self == .starting || self == .stopping }
     }
 
-    @Published private(set) var mode: Mode = .idle
+    @Published private(set) var mode: Mode = .idle {
+        didSet { if mode != oldValue { refreshHearingNote() } }
+    }
     @Published private(set) var dictation: DictationState = .off
     /// Double-tapped: recording with nothing held. The island breathes.
     @Published private(set) var dictationLatched = false
@@ -91,6 +93,10 @@ final class Conductor: ObservableObject {
     /// a stop for it instead of a play.
     @Published private(set) var replayingTurnID: UUID?
     @Published private(set) var partial: String = ""
+    /// "Getting the accurate model ready…" while a turn is heard by the
+    /// endpointer alone (`HearingNote`); empty otherwise. Shown on the
+    /// island as a dim line under your words, never spoken.
+    @Published private(set) var hearingNote: String = ""
 
     /// Live speech-to-text for a *dictation*, kept apart from `partial`.
     ///
@@ -374,6 +380,23 @@ final class Conductor: ObservableObject {
     @Published private(set) var meetingStatus = ""
     /// The live transcript, for the Meetings pane.
     @Published private(set) var meetingTimeline: [Segment] = []
+    /// What is being said right now, before it settles into the timeline.
+    /// Drawn dimmer under it; never saved, never sent to the notes.
+    @Published private(set) var meetingPreview: [Segment] = []
+    /// The timeline as the panel draws it, echoes removed; nil until the
+    /// first line, and in a posed snapshot, where the timeline itself is it.
+    @Published private(set) var meetingShownLines: [Segment]?
+    /// The cleaned form of each line said so far (`MeetingTranscriptCleaner`).
+    @Published private(set) var meetingCleanBook = CleanBook()
+    /// Each line in its cleaned form when the model has done it, and with
+    /// the rules (fillers, repeats) at once until then.
+    var meetingShown: [Segment] {
+        (meetingShownLines ?? meetingTimeline).map { s in
+            var s = s
+            s.text = meetingCleanBook.clean(s.text) ?? TranscriptCleanup.rules(s.text)
+            return s
+        }
+    }
     /// The last finished meeting's record, for the "Open notes" link.
     @Published private(set) var meetingOutcome: MeetingSummary.Outcome?
     /// "mic silent" / "no meeting audio", or empty. See ChannelHealth.
@@ -438,6 +461,15 @@ final class Conductor: ObservableObject {
         }
     }
     private var meetingSession: MeetingSession?
+    /// "Your notes", typed on the Meetings page while recording (`MyNotes`):
+    /// saved into the meeting's folder as typed, read when the notes are
+    /// written. Held here so it survives leaving the page.
+    @Published var meetingMyNotes = "" {
+        didSet {
+            guard meetingMyNotes != oldValue, let folder = meetingSession?.folder else { return }
+            MyNotes.save(meetingMyNotes, in: folder)
+        }
+    }
     private var meetingClockTimer: Timer?
     private var meetingTapCheck: Task<Void, Never>?
     private var meetingScanTimer: Timer?
@@ -469,7 +501,17 @@ final class Conductor: ObservableObject {
     }
     @Published private(set) var meetingOffer: MeetingOffer?
     /// "Your Zoom meeting seems to have ended — stop and write the notes?"
+    /// Shown in the recording panel after a meeting started from the call
+    /// offer: tell the others, with the line to paste one click away.
+    @Published private(set) var meetingTellOthers = false
+    /// Set by `acceptMeetingOffer`, read once by `startMeeting`.
+    private var startedFromOffer = false
+    /// A call that began while the last meeting's notes were still being
+    /// written, so no offer could be shown for it.
+    private var callWaiting: CallApp?
     @Published private(set) var meetingEndOffer: String?
+    /// Whether the meeting has gone quiet long enough to ask about.
+    private var quietMeeting = QuietMeeting()
     /// "Moe heard 4 other voices and could not put names to them." Set once,
     /// after a meeting Calendar access would have named, and only while the
     /// permission has never been asked for.
@@ -601,6 +643,111 @@ final class Conductor: ObservableObject {
             // what you typed while it ran goes now.
             if oldValue, !awaitingReply { offerTurnEnded() }
             if oldValue, !awaitingReply, queuedTyped != nil { sendQueued() }
+            // Nothing is owed, so nothing can have gone quiet.
+            if oldValue, !awaitingReply { stopQuietWatch() }
+        }
+    }
+
+    // MARK: No progress (TurnProgress)
+
+    /// How long the turn in flight has gone without anything real coming
+    /// back — a word, a thought, a step starting or ending, a status — once
+    /// that is past `TurnProgress.warnAfter`; nil otherwise. The working row
+    /// on the island and in the chat turns amber on it, with Stop and Try
+    /// again. Shown, never spoken: nothing deterministic is said aloud.
+    ///
+    /// Keepalives cannot reset it: Hermes's `: keepalive` comments are
+    /// dropped by the brain's SSE reader and never become an event. The
+    /// brain ends the turn itself at `TurnProgress.endAfter`
+    /// (`HermesBrain.stallLocked`); this is the visible half before that.
+    @Published private(set) var noProgressFor: TimeInterval?
+
+    // MARK: Handed off (HandoffBook; Conductor+Handoffs.swift)
+
+    /// Every job handed to a helper that is still running, and those that
+    /// ended in the last week — what "Running now" shows on the island, in
+    /// the chat under the reply that handed it off, and in Activity.
+    @Published var handoffs: [Handoff] = []
+    var handoffBook = HandoffBook()
+    var handoffTimer: Timer?
+    /// Inbox results already counted against a record, so a result waiting
+    /// for its conversation to open is not counted again every pass.
+    var handoffResultsSeen: Set<URL> = []
+    private var turnProgress: TurnProgress?
+    private var quietTimer: Timer?
+
+    /// Something real arrived on the turn in flight.
+    private func heardProgress(at now: Date = Date()) {
+        guard turnProgress != nil else { return }
+        turnProgress?.heard(at: now)
+        if noProgressFor != nil {
+            Log.write("turn: progress again after a quiet stretch")
+            noProgressFor = nil
+        }
+    }
+
+    private func startQuietWatch(at now: Date = Date()) {
+        turnProgress = TurnProgress(start: now)
+        noProgressFor = nil
+        quietTimer?.invalidate()
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] t in
+            Task { @MainActor in
+                guard let self, self.turnProgress != nil else { t.invalidate(); return }
+                self.checkQuiet(now: Date())
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        quietTimer = timer
+    }
+
+    private func stopQuietWatch() {
+        quietTimer?.invalidate(); quietTimer = nil
+        turnProgress = nil
+        if noProgressFor != nil { noProgressFor = nil }
+    }
+
+    /// The timer's body, and a test's: is the turn still getting anywhere?
+    func checkQuiet(now: Date) {
+        guard awaitingReply, let progress = turnProgress else {
+            if noProgressFor != nil { noProgressFor = nil }
+            return
+        }
+        switch progress.verdict(now: now, stepOpen: !runningTools.isEmpty) {
+        case .fine:
+            if noProgressFor != nil { noProgressFor = nil }
+        case .quiet(let s), .stalled(let s):
+            if noProgressFor == nil {
+                Log.write("turn: no progress for \(Int(s)) s — the working row says so")
+            }
+            noProgressFor = s
+        }
+    }
+
+    /// Tests only: the quiet clock, started as a turn would start it.
+    func startQuietWatchForTests(at start: Date) { startQuietWatch(at: start) }
+
+    /// The working row's words while `noProgressFor` is set.
+    var noProgressLabel: String? {
+        guard let s = noProgressFor else { return nil }
+        let step = runningTools.isEmpty ? nil : workingStep.map { WorkingRow.label(step: $0) }
+        return TurnProgress.quietLabel(s, step: step)
+    }
+
+    /// Try again, on a turn that has gone quiet: drop it, and ask the same
+    /// question again as though it had just been asked.
+    func tryAgainAfterNoProgress() {
+        guard awaitingReply, let askedAt = turns.lastIndex(where: { $0.role == .you }) else { return }
+        let asked = turns[askedAt]
+        Log.write("turn: Try again on a turn with no progress for \(Int(noProgressFor ?? 0)) s")
+        stopEverything()
+        // The stopped attempt — the question, whatever came of it, and
+        // "Stopped." — goes; the question is asked again in its place.
+        if askedAt < turns.count, turns[askedAt].id == asked.id {
+            turns.removeSubrange(askedAt...)
+        }
+        submit(asked.text, origin: .typed, starter: .person, attachments: asked.attachments)
+        if let again = turns.lastIndex(where: { $0.role == .you }), turns[again].text == asked.text {
+            turns[again].storedID = asked.storedID ?? asked.id.uuidString
         }
     }
 
@@ -783,12 +930,22 @@ final class Conductor: ObservableObject {
         // (a definite "no vision" never gets a screenshot; unknown does).
         self.screen.enabled = config.screenContext && config.brainCapabilities.mayAttachImages
         wire()
+        loadHandoffs()
         grantWatch.onGranted = { [weak self] watch in
             self?.grantTurnedOn(watch) ?? .dropped("the app is going away")
         }
         // Refreshes a day-old Contacts cache, or removes it when the
         // setting is off. No prompt unless the user opted in.
-        ContactsVocabulary.sync(enabled: config.dictationContactsNames)
+        ContactsVocabulary.sync(enabled: ContactsNames.enabled(config))
+        // The names in what Moe remembers, for the speech engines' boost —
+        // on every install, free included, since it asks for nothing.
+        // Not in a test process: the suite builds real Conductors, and the
+        // feed would read this Mac's Hermes memory and load the boost model.
+        if !LoopLedger.underTest {
+            let stt = voice.stt
+            let locale = config.locale
+            MemoryVocabulary.start(changed: { stt.warmBoost(locale: locale) })
+        }
         // Pull the system dictionary into memory now, off the main thread.
         // `CommonWords.system` is 200k words read lazily on first touch, and
         // its first toucher is the screen harvest — which runs on the main
@@ -819,6 +976,13 @@ final class Conductor: ObservableObject {
         }
         bridge.onEvent = { [weak self] event in
             guard let self else { return }
+            // The quiet clock hears everything real the brain says about the
+            // turn in flight (`noProgressFor`). Keepalives never get here.
+            switch event {
+            case .textDelta, .reasoningDelta, .toolStarted, .toolFinished, .status, .notice:
+                if self.awaitingReply, !self.replyIsAbandoned { self.heardProgress() }
+            default: break
+            }
             switch event {
             case .ready(_, let tools, let servers):
                 let wasConnected = self.connected
@@ -871,7 +1035,13 @@ final class Conductor: ObservableObject {
                 // a job reads like the account Hermes gives of it.
                 let shown = emoji.map { "\($0) \(detail)" } ?? detail
                 self.runningTools[id] = shown
-                self.runningToolNames[id] = toolName
+                self.runningToolNames[id] = Self.stepToolName(toolName, detail: detail)
+                self.turnToolNames.append(toolName)
+                if HandoffClaim.isHandOff(tool: toolName) {
+                    self.handOffStarted(callID: id, label: detail, thread: self.conversationID,
+                                        session: self.bridge.currentSessionID,
+                                        replyTurn: self.streamingTurnID?.uuidString ?? "")
+                }
                 self.statusLine = shown
                 self.lastToolDetail = detail
                 self.workingStep = spoken ?? detail
@@ -911,6 +1081,9 @@ final class Conductor: ObservableObject {
                 if let spoken { self.narrateStep(spoken) }
 
             case .toolFinished(let id, let fix):
+                // Before the abandon check: a hand-off's call coming back is
+                // a fact about the helper, whoever stopped listening.
+                self.handOffCallReturned(callID: id)
                 guard !self.replyIsAbandoned else { return }
                 if let fix { self.offerFix(fix) }
                 self.runningTools[id] = nil
@@ -994,6 +1167,7 @@ final class Conductor: ObservableObject {
                 // A continuation writes on the end of the reply it continues:
                 // the promise and what followed it are one answer.
                 let base = self.continuationBase ?? ""
+                let wasContinuation = self.continuationBase != nil
                 self.continuationBase = nil
                 self.finishStreamingTurn(base.isEmpty ? answer
                     : (base + answer).trimmingCharacters(in: .whitespacesAndNewlines))
@@ -1040,7 +1214,11 @@ final class Conductor: ObservableObject {
                 // stopped after a sleep because it had already sent or paid, or
                 // handed to the cloud — must never be told to carry on.
                 if wasOwed, end == .answered, !stepsRunning, !saidGoodbye, meetingAsk == nil {
-                    self.continueIfStalled(answer)
+                    if wasContinuation {
+                        self.checkContinuationStarted(answer)
+                    } else {
+                        self.continueIfStalled(answer)
+                    }
                 }
 
             case .status(let s):
@@ -1054,7 +1232,7 @@ final class Conductor: ObservableObject {
                 // speaks, and an unchanged one stays quiet.
                 guard self.lastNotice != text else { break }
                 self.lastNotice = text
-                Log.write("notice: \(text)")
+                Log.write("notice: \(LoggedWords.show(text))")
                 self.turns.append(Turn(role: .system, text: text))
 
             case .error(let message):
@@ -1223,6 +1401,7 @@ final class Conductor: ObservableObject {
             self.inConversation = self.voice.inConversation
             self.applyVoiceState(s)
         }
+        voice.onHearingChanged = { [weak self] in self?.refreshHearingNote() }
 
         voice.onError = { [weak self] message in
             guard let self else { return }
@@ -1326,6 +1505,12 @@ final class Conductor: ObservableObject {
     ///
     /// A typed turn keeps its own `thinking` (set by `submit`, cleared by
     /// `settleMode`); a spoken one is whatever the machine says it is.
+    /// The island's quiet hearing line, from the voice's own answer.
+    private func refreshHearingNote() {
+        let note = voice.hearingNote(listening: mode == .listening) ?? ""
+        if note != hearingNote { hearingNote = note }
+    }
+
     private func applyVoiceState(_ s: VoiceEngine.State) {
         if statusLine == Self.readingBack {
             if case .deciding = s {} else { statusLine = "" }
@@ -1407,6 +1592,12 @@ final class Conductor: ObservableObject {
         // The brain is usually done before the audio is: the cut and
         // the note apply either way, the reset only to a busy brain.
         let brainBusy = awaitingReply
+        // Talking over a card is not an answer to it: it goes, unsent, and
+        // the brain is told with the words that follow.
+        if confirmWaiting != nil {
+            setConfirmCardAside("the person spoke while it was up")
+            cardSetAsideBySpeech = true
+        }
         replyAbandoned = true
         // A pane opened in the turn being abandoned has nobody to carry on for.
         let abandoned = personTurns
@@ -1518,6 +1709,9 @@ final class Conductor: ObservableObject {
     /// What the person heard of the reply they cut off, waiting for the words
     /// that will say whether they are amending the request or dropping it.
     private var interruptedHeard: String?
+    /// A confirmation card was up when the person spoke over the turn; said
+    /// to the brain with their next words.
+    private var cardSetAsideBySpeech = false
 
     /// The interruption was nothing (a cough, "mm-hmm", Moe's own echo):
     /// say the rest of the reply from the last sentence that was heard.
@@ -2061,6 +2255,7 @@ final class Conductor: ObservableObject {
         retireExpiredNudge(now: now)
         tidyNotices(now: now)
         let queued = ReminderChannels.pending()
+        noteHelperResults(queued.filter { $0.kind == "turn" }, now: now)
         // A finished helper runs a turn, so it waits for a quiet moment in
         // its file: not during a meeting, and only while idle.
         // Reminders behind it are still kept, in the same pass.
@@ -2217,7 +2412,7 @@ final class Conductor: ObservableObject {
     /// the person asked for "in the background" and got neither the
     /// background nor the result.
     func reportFinishedHelper(_ result: String) {
-        Log.write("helper finished: \(result.prefix(80))")
+        Log.write("helper finished: \(result.count) characters")
         // Measured 2026-09-19 (moe.log 02:16–02:18Z): given a result that was
         // only a pointer to a summary file, the model said "Research's done —
         // here's the synthesis" — spoken at once, because sentences are spoken
@@ -2258,12 +2453,27 @@ final class Conductor: ObservableObject {
     /// nothing running, and only once per turn the person started.
     private func continueIfStalled(_ answer: String) {
         guard !stallContinuationSent, !meeting.isRecording,
-              let promise = StallGuard.promise(in: answer),
               let id = turns.last(where: { $0.role == .moe })?.id,
               let idx = turns.firstIndex(where: { $0.id == id }) else { return }
+        // By structure first: the reply says work goes on after it, and
+        // nothing this turn ran could be doing it (`HandoffClaim`). The
+        // closing-promise phrases are the second signal (`StallGuard`).
+        let note: String
+        if let claim = HandoffClaim.unbacked(reply: answer, tools: turnToolNames) {
+            note = HandoffClaim.note(for: claim)
+            Log.write("stall guard: the reply says work is going on (\"\(LoggedWords.show(claim.prefix(120)))\") "
+                      + "but the turn started nothing that could do it — steps: "
+                      + (turnToolNames.isEmpty ? "none" : turnToolNames.joined(separator: ", "))
+                      + " — sending one continuation")
+        } else if let promise = StallGuard.promise(in: answer) {
+            note = StallGuard.note(for: promise)
+            Log.write("stall guard: the reply ended on a promise with nothing running — "
+                      + "sending one continuation: \"\(promise.prefix(120))\"")
+        } else {
+            return
+        }
         stallContinuationSent = true
-        Log.write("stall guard: the reply ended on a promise with nothing running — "
-                  + "sending one continuation: \"\(promise.prefix(120))\"")
+        toolsBeforeContinuation = turnToolNames.count
         // Not `submit`: this is the same turn going on, not a new one. No
         // line of the person's, no "on it", and the promise is not cut off —
         // it is still being said. The words that come stream onto the end of
@@ -2290,9 +2500,30 @@ final class Conductor: ObservableObject {
         // what is said next is not dropped as "still working on the last one".
         if turnOrigin == .spoken { voice.replyContinues() }
         // Moe's own words, not the person's — whoever asked the turn.
-        bridge.send(StallGuard.note(for: promise), images: [], silent: false,
+        bridge.send(note, images: [], silent: false,
                     logAs: "(stall guard: carry on)", starter: .background)
     }
+
+    /// The continuation's own end. If it ran nothing at all and still says
+    /// the work is going on (or about to), the claim had nothing behind it
+    /// twice: said on screen, with Retry under it — never spoken, and never
+    /// a third prod.
+    private func checkContinuationStarted(_ answer: String) {
+        let ranSomething = turnToolNames.count > toolsBeforeContinuation
+        guard !ranSomething,
+              HandoffClaim.claim(in: answer) != nil || StallGuard.promise(in: answer) != nil
+        else { return }
+        Log.write("stall guard: the continuation started nothing either — telling the person")
+        var note = Turn(role: .system, text: HandoffClaim.unstartedNote)
+        note.failed = true
+        turns.append(note)
+    }
+
+    /// Hermes's names for the steps of the turn in flight, in order, across
+    /// its continuation. What `HandoffClaim` checks a claim against.
+    private var turnToolNames: [String] = []
+    /// How many of `turnToolNames` came before the continuation was sent.
+    private var toolsBeforeContinuation = 0
 
     /// A reply is owed to someone who asked. The one place a question is
     /// armed, which is what makes `onReply` exactly "the user asked and got
@@ -2671,6 +2902,7 @@ final class Conductor: ObservableObject {
             return
         }
         lastStartAt = Date()
+        finishMeetingsThatWereCutOff()
         watchForNudges()
         loadNotices()
         watchForInbox()
@@ -3242,8 +3474,10 @@ final class Conductor: ObservableObject {
         config = Config.update { $0.dictationPolishBudget = seconds }
     }
 
+    /// "Hear the names in my Contacts" (Voice) and the dictation sheet's
+    /// Contacts switch are one setting: either sets both.
     func setDictationContactsNames(_ on: Bool) {
-        config = Config.update { $0.dictationContactsNames = on }
+        config = Config.update { $0.dictationContactsNames = on; $0.contactsNamesForSpeech = on }
         // Switching on is the one moment a Contacts prompt is welcome:
         // the user just asked for it. Off deletes the cache.
         if on { ContactsVocabulary.refreshNow() } else { ContactsVocabulary.sync(enabled: false) }
@@ -3931,6 +4165,8 @@ final class Conductor: ObservableObject {
         let wasCapturing = Self.captureIsOpen(voice.state) || unconfirmedPressAt != nil
         _ = dropUnconfirmedPress()
         dropQueued()
+        // Stop ends what asked for the card; the card goes with it.
+        setConfirmCardAside("Stop")
         abandonTalkLatch()
         // A whisper to Moe mid-meeting is a hold like any other: the key
         // that started it must not find it still open, and the meeting's mic
@@ -4332,6 +4568,7 @@ final class Conductor: ObservableObject {
     /// all until the answer arrived, so there was no way to tell whether Moe
     /// was working or had died.
     private func startProgressNarration() {
+        startQuietWatch()
         progressTimer?.invalidate()
         var ticks = 0
         let timer = Timer(timeInterval: 7, repeats: true) { [weak self] t in
@@ -4473,6 +4710,11 @@ final class Conductor: ObservableObject {
             note = interruptedHeard.map { Interruption.note(heard: $0, saying: trimmed) }
                 ?? interruptionNote ?? ""
         }
+        var noteWithCard = note
+        if cardSetAsideBySpeech {
+            cardSetAsideBySpeech = false
+            noteWithCard += (note.isEmpty ? "" : " ") + ConfirmWait.setAsideNote
+        }
         interruptionNote = nil
         interruptedHeard = nil
         stagedContext = nil
@@ -4532,6 +4774,9 @@ final class Conductor: ObservableObject {
                 // typed while waiting go together, in order.
                 queuedTyped = [queuedTyped, trimmed].compactMap { $0 }.joined(separator: "\n\n")
                 queuedAttachments += attachments
+                // A card waiting on the person would hold this until they
+                // answered it, and what they typed may be about the card.
+                setConfirmCardAside("a message was typed while it was up")
             } else {
                 turns.append(Turn(role: .system, text: "Still working on the last one — one sec."))
             }
@@ -4555,13 +4800,15 @@ final class Conductor: ObservableObject {
         // Past every early return, so this turn is certainly the one that will
         // be answered. See the note at the top of this method.
         turnOrigin = origin
+        // The mark is nil for a turn typed into the chat window, so the budget
+        // only ever measures someone actually waiting to hear something.
+        turnBeganAt = spokenTurnBeganAt
         // A turn the person (or the app) started: the stall guard's one
         // continuation is available to it again.
         stallContinuationSent = false
         continuationBase = nil
-        // The mark is nil for a turn typed into the chat window, so the budget
-        // only ever measures someone actually waiting to hear something.
-        turnBeganAt = spokenTurnBeganAt
+        turnToolNames = []
+        toolsBeforeContinuation = 0
         // Who started it, and a count of the person's own: a grant's carry-on
         // is superseded by anything newer they said (`GrantWatch`).
         turnStarter = starter
@@ -4700,7 +4947,7 @@ final class Conductor: ObservableObject {
         // `outgoing` overrides what the brain is sent while `text` stays what
         // the person sees: a finished helper's turn shows one line in the
         // chat and hands the brain the result with instructions.
-        let outgoing = outgoingOverride ?? (note + shaped)
+        let outgoing = outgoingOverride ?? (noteWithCard + shaped)
         // An offer's send request running now (not when it was queued): the
         // send gate asks for it however this conversation was granted.
         offerRequestRuns(outgoing)
@@ -4759,6 +5006,126 @@ final class Conductor: ObservableObject {
                              spoken: origin == .spoken && starter == .person
                                  && self.config.spokenTurnsOpenQuick)
         }
+    }
+
+    /// A meeting Memoe was killed in the middle of: finish it now
+    /// (`MeetingRecovery`). Half a minute after launch, so the speech model
+    /// is there and launch is not slowed; never while a meeting records;
+    /// at most two, newest first.
+    private func finishMeetingsThatWereCutOff() {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            guard let self, self.meetingIsIdle else { return }
+            let base = Paths.meetings
+            let found = await Task.detached { MeetingRecovery.unfinished(in: base) }.value
+            for folder in found.prefix(2) {
+                guard self.meetingIsIdle else { return }
+                Log.write("meeting: \(folder.lastPathComponent) was cut off before it finished — finishing it now")
+                let config = self.config
+                let asr = SpeechModels(router: self.voice.stt, locale: config.locale)
+                let brain: MeetingBrain? = config.meetingSummarise
+                    ? HermesMeetingBrain(config: config, purpose: .notes, meetingID: "recovered") : nil
+                let outcome = await MeetingRecovery.finish(
+                    folder: folder, asr: asr, diarizer: FluidDiarizer(), ownerVoice: MeetingOwnerVoiceprint(),
+                    brain: brain, summarise: config.meetingSummarise,
+                    deleteRecordings: config.meetingDeleteRecordings,
+                    youName: MeetingSession.ownerName(),
+                    voiceBook: config.meetingRememberVoices ? MeetingSession.voiceBookFile : nil)
+                if let outcome {
+                    if config.meetingRememberVoices { MeetingSession.rememberVoices(in: outcome.record) }
+                    Log.write("meeting: \(folder.lastPathComponent) finished late — \(outcome.message)")
+                } else {
+                    Log.write("meeting: \(folder.lastPathComponent) had nothing in its audio to finish; left as it was")
+                }
+            }
+        }
+    }
+
+    /// "Add a recording…": a file from somewhere else becomes a meeting
+    /// (`MeetingImport`). `done` is called on the main actor with nil, or
+    /// with a sentence saying why not.
+    @Published private(set) var meetingImporting: String?
+    func importRecording(_ file: URL, done: @escaping (String?) -> Void) {
+        guard meetingImporting == nil, meetingIsIdle else {
+            done("Moe is busy with another meeting. Try again when it has finished.")
+            return
+        }
+        meetingImporting = file.lastPathComponent
+        let config = config
+        let base = Paths.meetings
+        let asr = SpeechModels(router: voice.stt, locale: config.locale)
+        Task { @MainActor [weak self] in
+            defer { self?.meetingImporting = nil }
+            let folder: URL
+            do {
+                folder = try await Task.detached { try MeetingImport.prepare(file, base: base) }.value
+            } catch {
+                done((error as? MeetingImport.Failure)?.sentence ?? "Moe could not read that file.")
+                return
+            }
+            Log.write("meeting: recording added as \(folder.lastPathComponent)")
+            let brain: MeetingBrain? = config.meetingSummarise
+                ? HermesMeetingBrain(config: config, purpose: .notes, meetingID: "imported") : nil
+            let outcome = await MeetingRecovery.finish(
+                folder: folder, asr: asr, diarizer: FluidDiarizer(), ownerVoice: MeetingOwnerVoiceprint(),
+                brain: brain, summarise: config.meetingSummarise,
+                // The copy made here is Moe's own and goes like any other
+                // meeting's audio; the file that was added is not touched.
+                deleteRecordings: config.meetingDeleteRecordings,
+                youName: MeetingSession.ownerName(),
+                voiceBook: config.meetingRememberVoices ? MeetingSession.voiceBookFile : nil,
+                note: MeetingImport.note(file))
+            if let outcome {
+                if config.meetingRememberVoices { MeetingSession.rememberVoices(in: outcome.record) }
+                Log.write("meeting: \(folder.lastPathComponent) (added recording) — \(outcome.message)")
+                done(nil)
+            } else {
+                try? FileManager.default.removeItem(at: folder)
+                done("Moe heard no speech in that recording.")
+            }
+        }
+    }
+
+    /// "Ask Moe about these", on the Meetings list: the notes of the
+    /// meetings shown (all of them, or a search's), as one attachment.
+    func askAboutMeetings(_ records: [MeetingRecord], query: String) {
+        let (text, count) = MeetingAsk.digest(records)
+        guard count > 0 else { return }
+        let file = Config.homeDir.appendingPathComponent("cache", isDirectory: true)
+            .appendingPathComponent("your-meetings.md")
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard (try? Data(text.utf8).write(to: file, options: .atomic)) != nil else { return }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        newConversation()
+        chatDraftAttachments = [ChatAttachment(path: file.path, byteCount: text.utf8.count)]
+        chatDraft = MeetingAsk.openingForMany(count, matching: query)
+        Log.write("meeting: asking across \(count) meeting(s)")
+        // The section's own name, never a spelled string: "chat" matched no
+        // section ("Chat"), so both Ask Moe buttons filled a draft nobody
+        // was shown (2026-12-03). Through the app delegate, which brings the
+        // window up first, as every other screen that sends people to Chat.
+        (NSApp.delegate as? AppDelegate)?.showMainWindow(at: .chat)
+    }
+
+    /// "Ask Moe about this", on a meeting's page: a new conversation with
+    /// the meeting's notes and transcript attached and the first words
+    /// typed, shown on the Chat page (`MeetingAsk`). The conversation that
+    /// was open is filed, as ⌘N files it.
+    func askAboutMeeting(_ record: MeetingRecord) {
+        let files = MeetingAsk.files(record)
+        guard !files.isEmpty else { return }
+        newConversation()
+        chatDraftAttachments = files.map {
+            let size = (try? FileManager.default.attributesOfItem(atPath: $0.path)[.size] as? Int) ?? 0
+            return ChatAttachment(path: $0.path, byteCount: size ?? 0)
+        }
+        chatDraft = MeetingAsk.opening(record)
+        Log.write("meeting: asking about \(URL(fileURLWithPath: record.folder).lastPathComponent) — \(files.count) file(s) attached")
+        // The section's own name, never a spelled string: "chat" matched no
+        // section ("Chat"), so both Ask Moe buttons filled a draft nobody
+        // was shown (2026-12-03). Through the app delegate, which brings the
+        // window up first, as every other screen that sends people to Chat.
+        (NSApp.delegate as? AppDelegate)?.showMainWindow(at: .chat)
     }
 
     /// Start a fresh thread. The one on screen is filed, not destroyed —
@@ -4857,7 +5224,7 @@ final class Conductor: ObservableObject {
         }
         let words = record.logAs ?? record.text
         let go = { [self] in
-            Log.write("turn keeper: picking up a turn Moe was closed on: \(words.prefix(80))")
+            Log.write("turn keeper: picking up a turn Moe was closed on (\(words.count) characters)")
             openConversation(id: record.thread)
             turns.append(Turn(role: .system, text: "Picking up where Moe left off."))
             // The chat shows the person's words again; the brain gets exactly
@@ -5254,7 +5621,7 @@ final class Conductor: ObservableObject {
     private func storeTitle(_ title: String, for id: String) {
         do {
             try conversationStore.setTitle(title, for: id)
-            Log.write("titles: named \(id.prefix(8)) \"\(title)\"")
+            Log.write("titles: named \(id.prefix(8)) (\(title.count) characters)")
             NotificationCenter.default.post(name: .moeConversationsChanged, object: nil)
         } catch {
             Log.write("titles: could not save a name: \(error.localizedDescription)")
@@ -5434,6 +5801,9 @@ final class Conductor: ObservableObject {
         meeting = .starting
         meetingStatus = ""
         meetingTimeline = []
+        meetingShownLines = nil
+        meetingCleanBook = CleanBook()
+        meetingPreview = []
         meetingOutcome = nil
         meetingHealth = ""
         meetingTapFault = nil
@@ -5452,6 +5822,7 @@ final class Conductor: ObservableObject {
         meetingScanCursor = LiveCursor()
         meetingMentionCursor = 0
         meetingAway = CatchUp()
+        quietMeeting = QuietMeeting()
         meetingOwnerName = MeetingSession.ownerName()
         meetingCaptures = []
         meetingClip = false
@@ -5465,6 +5836,10 @@ final class Conductor: ObservableObject {
         capturePermissionWarned = false
         meetingOffer = nil
         meetingEndOffer = nil
+        meetingTellOthers = false
+        callWaiting = nil
+        let fromOffer = startedFromOffer
+        startedFromOffer = false
         offerTimer?.invalidate(); offerTimer = nil
         // Started by hand while a call is on: the detector must not offer
         // that same call a moment later. Whether the offer was taken or
@@ -5490,14 +5865,38 @@ final class Conductor: ObservableObject {
             // already owns.
             self.quietVoiceForMeeting()
             self.voice.attachExternalInput()
-            let asr = SpeechModels(router: self.voice.stt, locale: self.config.locale)
+            // Names the owner has given voices are likely to come up again;
+            // the invite's names join them once the calendar has been read.
+            let known = self.config.meetingRememberVoices ? MeetingSession.knownVoices : []
+            let terms = MeetingTerms(MeetingVocabulary.terms(attendees: [], eventTitle: nil, known: known))
+            let asr = SpeechModels(router: self.voice.stt, locale: self.config.locale, meetingTerms: terms)
             let session: MeetingSession
             do {
                 session = try MeetingSession(base: Paths.meetings, asr: asr, diarizer: FluidDiarizer())
+                session.rememberVoices = self.config.meetingRememberVoices
                 session.onTimeline = { [weak self] segments in
                     self?.meetingTimeline = segments
                     self?.noticeMentions(in: segments)
                     self?.noticeCaptureCues(in: segments)
+                }
+                session.onShown = { [weak self] segments in self?.meetingShownLines = segments }
+                // The readable copy, on the cheapest model the person's
+                // provider serves; a fresh session every few chunks.
+                let config = self.config
+                let meetingID = session.folder.lastPathComponent
+                session.cleaner = MeetingTranscriptCleaner(
+                    folder: session.folder,
+                    terms: { terms.current() },
+                    brainFor: { block in
+                        HermesMeetingBrain(config: config, purpose: .cleanup, meetingID: "\(meetingID)#\(block)")
+                    },
+                    onChange: { book in Task { @MainActor [weak self] in self?.meetingCleanBook = book } })
+                session.onPreview = { [weak self] segments in
+                    guard let self, self.meeting.isRecording, !self.meetingPaused else {
+                        self?.meetingPreview = []
+                        return
+                    }
+                    self.meetingPreview = segments
                 }
                 session.onHealth = { [weak self] line in self?.meetingHealth = line }
                 // Nothing could bring the call audio back. This is not one
@@ -5529,6 +5928,7 @@ final class Conductor: ObservableObject {
                 return
             }
             self.meetingSession = session
+            self.meetingMyNotes = ""
             session.callApp = self.meetingCallApp?.name
             let since = session.recorder.epoch
             self.meeting = .recording(since: since)
@@ -5540,6 +5940,12 @@ final class Conductor: ObservableObject {
                 self.config = Config.update { $0.meetingHintShown = true }
             }
             self.meetingClock = "00:00"
+            // From the offer there was no sheet, so what the sheet said
+            // about the other people is said here, once it is true.
+            self.meetingTellOthers = fromOffer
+            // With call-noticing off nothing is watching, and a recording
+            // still has to notice its own call ending.
+            self.startMeetingWatcher(forRecording: true)
             self.onWantsIsland?(true)
             self.startMeetingClock(since: since)
             self.watchMeetingTap(session)
@@ -5553,6 +5959,8 @@ final class Conductor: ObservableObject {
             let invite = await Task.detached(priority: .utility) { MeetingInvite.invite() }.value
             guard let invite, self.meetingSession === session else { return }
             session.attendees = invite.attendees
+            session.eventTitle = invite.title
+            terms.set(MeetingVocabulary.terms(attendees: invite.attendees, eventTitle: invite.title, known: known))
             let others = SpeakerNaming.nameable(attendees: invite.attendees,
                                                 youName: self.meetingOwnerName).count
             Log.write("meeting: calendar event \u{201C}\(invite.title)\u{201D}, "
@@ -5734,6 +6142,8 @@ final class Conductor: ObservableObject {
         // and `shutDown` did not, so quitting mid-meeting left a 1 s timer
         // ticking over a meeting that no longer existed.
         meetingClockTimer?.invalidate(); meetingClockTimer = nil
+        // Watching only for the recording's sake: over with the recording.
+        if config.meetingAutoDetect == .off { watcher?.stop(); watcher = nil }
         meetingTapCheck?.cancel(); meetingTapCheck = nil
         meetingScanTimer?.invalidate(); meetingScanTimer = nil
         meetingAwayTimer?.invalidate(); meetingAwayTimer = nil
@@ -5769,6 +6179,7 @@ final class Conductor: ObservableObject {
             Task { @MainActor in
                 guard let self, self.meeting.isRecording else { return }
                 self.meetingClock = Timeline.clock(Date().timeIntervalSince(since))
+                self.watchForAQuietMeeting()
                 self.captureTick()
                 self.pollMeetingCommand()
             }
@@ -5865,6 +6276,7 @@ final class Conductor: ObservableObject {
             // sat on the cyan working arc after "Notes ready".
             self.settleMode()
             self.offerCalendarNamesIfUseful(outcome.record)
+            self.offerTheCallThatWaited()
             if outcome.record.summarised, let url = outcome.summaryURL {
                 self.rememberMeeting(at: url, record: outcome.record)
             }
@@ -6063,12 +6475,46 @@ final class Conductor: ObservableObject {
             try? text.write(to: summaryURL, atomically: true, encoding: .utf8)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: summaryURL.path)
         }
+        // A voice the person has just named is one to know next time.
+        if name != nil, Config.load().meetingRememberVoices {
+            MeetingSession.rememberVoices(in: result.record)
+        }
         let url = folder.appendingPathComponent("meeting.json")
         if let data = try? result.record.json() {
             try? data.write(to: url)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         }
         Log.write("meeting: speaker \(speaker) is now \(name ?? "unnamed") in \(folder.lastPathComponent)")
+        return result.record
+    }
+
+    /// "This is me": one numbered voice of a meeting in a room becomes
+    /// `you` — the transcript, the notes and the record, the same three
+    /// files a rename writes and behind the same guard.
+    @discardableResult
+    nonisolated static func claimSpeaker(in record: MeetingRecord, speaker: Int) async -> MeetingRecord {
+        let folder = URL(fileURLWithPath: record.folder, isDirectory: true).standardizedFileURL
+        guard folder.deletingLastPathComponent().path == Paths.meetings.standardizedFileURL.path else {
+            Log.write("meeting: refused to claim a speaker in \(folder.path) — not a meeting folder")
+            return record
+        }
+        let transcriptURL = folder.appendingPathComponent(TranscriptFile.safeName(record.transcriptFile))
+        let transcript = (try? String(contentsOf: transcriptURL, encoding: .utf8)) ?? ""
+        let summaryURL = record.summaryFile.map { folder.appendingPathComponent(TranscriptFile.safeName($0)) }
+        let summary = summaryURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+        let result = SpeakerRename.claim(record: record, transcript: transcript, summary: summary, speaker: speaker)
+        func write(_ text: String, to url: URL) {
+            try? text.write(to: url, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+        if !transcript.isEmpty, result.transcript != transcript { write(result.transcript, to: transcriptURL) }
+        if let summaryURL, let text = result.summary, text != summary { write(text, to: summaryURL) }
+        let url = folder.appendingPathComponent("meeting.json")
+        if let data = try? result.record.json() {
+            try? data.write(to: url)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+        Log.write("meeting: speaker \(speaker) is the owner in \(folder.lastPathComponent)")
         return result.record
     }
 
@@ -6148,8 +6594,14 @@ final class Conductor: ObservableObject {
     func setInstantAck(_ on: Bool) { config = Config.update { $0.instantAck = on } }
     func setSpokenProgress(_ on: Bool) { config = Config.update { $0.spokenProgress = on } }
     func setReplyChime(_ on: Bool) { config = Config.update { $0.replyChime = on } }
+
+    /// Takes effect on the reply being spoken, within a buffer.
+    func setSpeakingSpeed(_ rate: Double) {
+        config = Config.update { $0.speakingSpeed = SpeakingSpeed.clamped(rate) }
+        voice.apply(config: config)
+    }
     func setTypedAnswersOpenChat(_ on: Bool) { config = Config.update { $0.typedAnswersOpenChat = on } }
-    func setNotchHoverOpens(_ on: Bool) { config = Config.update { $0.notchHoverOpens = on } }
+    func setNotchHover(_ h: NotchHover) { config = Config.update { $0.notchHover = h } }
 
     /// The notch reads this every turn. The chat channels read it from
     /// Hermes's `platform_hints`, which configure-hermes.py writes from
@@ -6172,6 +6624,7 @@ final class Conductor: ObservableObject {
         if meeting.isRecording { startMeetingScan(); startMeetingAwayWatch() }
     }
     func setMeetingDeleteRecordings(_ on: Bool) { config = Config.update { $0.meetingDeleteRecordings = on } }
+    func setMeetingRememberVoices(_ on: Bool) { config = Config.update { $0.meetingRememberVoices = on } }
     func setMeetingSendTelegram(_ on: Bool) { config = Config.update { $0.meetingSendTelegram = on } }
     /// `telegram:<own id>` if Hermes has a bot and an allowed user, else
     /// nil — the Settings switch is disabled and explains itself when so.
@@ -6188,8 +6641,11 @@ final class Conductor: ObservableObject {
     func setMeetingAutoDetect(_ mode: DetectMode) {
         config = Config.update { $0.meetingAutoDetect = mode }
         if mode == .off {
-            watcher?.stop(); watcher = nil
+            // Not while a meeting records: its call still has to be seen
+            // to end (`stopMeetingWatchers` lets go of it afterwards).
+            if !meeting.isRecording { watcher?.stop(); watcher = nil }
             meetingOffer = nil
+            callWaiting = nil
             offerTimer?.invalidate(); offerTimer = nil
         } else {
             startMeetingWatcher()
@@ -6207,8 +6663,17 @@ final class Conductor: ObservableObject {
     /// On unless the setting is off. The watcher is cheap (one property
     /// read per audio process every four seconds) and it is what makes
     /// "record it?" appear without anyone remembering to press anything.
-    private func startMeetingWatcher() {
-        guard config.meetingAutoDetect != .off else { return }
+    ///
+    /// `forRecording`: a meeting is being recorded, and that needs the
+    /// watcher whatever the setting says. "When the call ends" is its own
+    /// switch (Settings says so in as many words), but the thing that sees
+    /// a call end was only ever running while call-*noticing* was on — so
+    /// with noticing off, a recording started by hand ran on after everyone
+    /// had hung up, and the switch that promised otherwise was still on.
+    /// Off still means off for noticing: `callNoticed` offers nothing, and
+    /// the watcher stops again with the recording.
+    private func startMeetingWatcher(forRecording: Bool = false) {
+        guard config.meetingAutoDetect != .off || forRecording else { return }
         if watcher == nil {
             let w = MeetingWatcher()
             w.ignored = { [weak self] in Set(self?.config.meetingDetectIgnored ?? []) }
@@ -6229,13 +6694,24 @@ final class Conductor: ObservableObject {
         switch v.kind {
         case .started:
             // Already recording (started by hand): nothing to offer.
-            guard meetingIsIdle else { watcher?.acknowledge(); return }
+            guard meetingIsIdle else {
+                watcher?.acknowledge()
+                // The last meeting's notes are still being written: this
+                // is the next call, and it gets its offer when they are
+                // done (`offerTheCallThatWaited`). Back-to-back calls used
+                // to leave the second one unrecorded without a word.
+                if case .stopping = meeting, config.meetingAutoDetect != .off { callWaiting = v.app }
+                return
+            }
             guard meetingOffer == nil else { return }
             let mode = config.meetingAutoDetect
+            // Noticing is off; the watcher is only here for a recording.
+            guard mode != .off else { return }
             meetingOffer = MeetingOffer(app: v.app, countdown: mode == .auto ? 5 : nil)
             onWantsIsland?(true)
             if mode == .auto { startOfferCountdown() }
         case .ended:
+            if callWaiting == v.app { callWaiting = nil }
             if meetingOffer?.app == v.app {
                 // The call ended before anyone answered: withdraw the offer.
                 meetingOffer = nil
@@ -6286,8 +6762,43 @@ final class Conductor: ObservableObject {
         offerTimer = t
     }
 
-    /// Start — through `requestMeeting`, so the consent sheet still applies
-    /// when it is on. The offer is one click, never a recording by itself.
+    /// The call that began while the notes were being written, if it is
+    /// still on now that they are.
+    private func offerTheCallThatWaited() {
+        guard let app = callWaiting else { return }
+        callWaiting = nil
+        guard meetingIsIdle, meetingOffer == nil, watcher?.current == app else { return }
+        let mode = config.meetingAutoDetect
+        guard mode != .off else { return }
+        Log.write("meeting: \(app.name) \(app.noun) began while the notes were being written; offering it now")
+        meetingOffer = MeetingOffer(app: app, countdown: mode == .auto ? 5 : nil)
+        onWantsIsland?(true)
+        if mode == .auto { startOfferCountdown() }
+    }
+
+    func copyAnnouncementFromOffer() {
+        copyMeetingAnnouncement()
+        meetingTellOthers = false
+    }
+    func dismissTellOthers() { meetingTellOthers = false }
+
+    /// Start, from the island, and stay there.
+    ///
+    /// This went through `requestMeeting`, and so through the consent sheet
+    /// — which hangs from Memoe's main window, and raises it to do so. A
+    /// person on a call pressed **Record** under the notch and had a window
+    /// brought up over the call asking "Record this meeting?", the question
+    /// they had answered a second earlier; and "Start recording", the mode
+    /// that counts down and starts by itself, counted down and then stopped
+    /// at that same sheet until somebody came back to press Start.
+    ///
+    /// The offer *is* the question: it names the call, it is answered with
+    /// a button that says Record, and it is only ever shown for a call the
+    /// person is already on. So the answer starts the recording. What the
+    /// sheet added — that the other people should be told, and a line to
+    /// paste — follows on the island once it is recording
+    /// (`meetingTellOthers`). The sheet stays for every start that has no
+    /// such question in front of it: the menu, the shortcut, the page.
     func acceptMeetingOffer() {
         guard let offer = meetingOffer else { return }
         offerTimer?.invalidate(); offerTimer = nil
@@ -6296,7 +6807,9 @@ final class Conductor: ObservableObject {
         Log.write("meeting: offer accepted for \(offer.app.name)")
         if meeting.isRecording { return }
         if case .done = meeting { dismissMeetingOutcome() }
-        requestMeeting()
+        guard meetingIsIdle else { return }
+        startedFromOffer = true
+        startMeeting()
     }
 
     func dismissMeetingOffer() {
@@ -6321,7 +6834,34 @@ final class Conductor: ObservableObject {
         meetingEndOffer = nil
         stopMeeting()
     }
-    func dismissMeetingEndOffer() { meetingEndOffer = nil }
+    func dismissMeetingEndOffer() {
+        meetingEndOffer = nil
+        // "Keep going" is an answer to the quiet question too.
+        if let session = meetingSession { quietMeeting.keepGoing(at: session.elapsed) }
+    }
+
+    /// Once a second while recording: has anything been said lately?
+    /// (`QuietMeeting`). The same bar and the same two answers as a call
+    /// that ended, because it is the same question.
+    private func watchForAQuietMeeting() {
+        guard meeting.isRecording, let session = meetingSession else { return }
+        let last = meetingTimeline.map(\.end).max()
+        switch quietMeeting.observe(lastSpoken: last, at: session.elapsed, paused: meetingPaused,
+                                    mayStop: config.meetingAutoStopOnCallEnd) {
+        case .none:
+            return
+        case .ask:
+            guard meetingEndOffer == nil else { return }
+            Log.write("meeting: nothing said for \(Int(quietMeeting.askAfter / 60)) min at "
+                      + "\(Timeline.clock(session.elapsed)); asking whether to stop")
+            meetingEndOffer = QuietMeeting.askText(minutes: Int(quietMeeting.askAfter / 60))
+            onWantsIsland?(true)
+        case .stop:
+            Log.write("meeting: nothing said for \(Int(quietMeeting.stopAfter / 60)) min and nobody answered; "
+                      + "stopping and writing the notes")
+            stopMeeting()
+        }
+    }
 
     /// The meeting just ended with voices Moe could only number, and it has
     /// never been allowed to read who was invited. Ask now, once — this is
@@ -6897,11 +7437,29 @@ final class Conductor: ObservableObject {
         let line = ConfirmWait.announcement(kind: kind, editable: editable)
         lastNarrationAt = Date()
         lastSpokenStep = line
-        Log.write("narrate: \"\(line)\"")
+        Log.write("narrate: \"\(LoggedWords.show(line))\"")
         // `speak`, not `speakAside`: an aside is dropped while anything else
         // is being said, and this line must not be — it is likely to arrive
         // while "Getting that ready to send" is still playing.
         voice.speak(line)
+    }
+
+    /// The person has said something to Moe while a confirmation card is on
+    /// screen: the card steps aside, unanswered. Nothing is sent. What they
+    /// said reaches Moe as the next message, so "make it shorter" no longer
+    /// needs a Cancel first (the owner's note of 2026-10-05).
+    ///
+    /// The pid came on a notification any process can post, so the signal
+    /// only ever goes to a process that is the card.
+    private func setConfirmCardAside(_ why: String) {
+        guard let waiting = confirmWaiting, let pid = pid_t(waiting.pid), pid > 1 else { return }
+        let name = (ProcessList.path(forPID: pid) as NSString?)?.lastPathComponent ?? ""
+        guard ConfirmWait.isTheCard(processNamed: name) else {
+            Log.write("confirm: pid \(pid) is not the card (\(name.isEmpty ? "unreadable" : name)) — left alone")
+            return
+        }
+        Log.write("confirm: card set aside — \(why)")
+        kill(pid, SIGUSR1)
     }
 
     private func confirmSheetAnswered(pid: String) {
@@ -6944,7 +7502,7 @@ final class Conductor: ObservableObject {
         // Not `say`: an ack is not a step, and letting it set `lastSpokenStep`
         // would make the first real step look like a repeat and go unsaid.
         lastNarrationAt = Date()
-        Log.write("ack: \"\(line)\"")
+        Log.write("ack: \"\(LoggedWords.show(line))\"")
         // `speak`, not `speakAside`: the machine has to see this as speech.
         // An ack you can't interrupt would be the one bit of Moe that talks
         // over you, and the follow-up window's "Moe just spoke" clock has to
@@ -6977,7 +7535,7 @@ final class Conductor: ObservableObject {
     private func say(_ line: String) {
         lastNarrationAt = Date()
         lastSpokenStep = line.hasSuffix(".") ? String(line.dropLast()) : line
-        Log.write("narrate: \"\(line)\"")
+        Log.write("narrate: \"\(LoggedWords.show(line))\"")
         voice.speakAside(line)
     }
 
@@ -7122,7 +7680,8 @@ final class Conductor: ObservableObject {
         // Recorded only once a card is made: a failure that gets none (the
         // screen helper Hermes already restarted, `retry`) must not stop a
         // later one in the same turn (the restart failed) from getting its card.
-        guard let offer = FixOffer(fix) else { return }
+        guard let offer = FixOffer(fix, browser: BrowserFetch.shared.cardLine,
+                                   browserDownloading: BrowserFetch.shared.phase == .downloading) else { return }
         // Automation is read from a script's output, which a script can
         // forge: only macOS's own answer for the named app makes a card.
         if fix.code == .tccAutomation {
@@ -7136,6 +7695,18 @@ final class Conductor: ObservableObject {
         fixOffers.removeAll { $0.id == offer.id }
         fixOffers.append(offer)
         Log.write("fix card: \(fix.code.rawValue)" + (offer.settingsURL.map { " → \($0.absoluteString)" } ?? ""))
+    }
+
+    /// The browser's download failed (`BrowserFetch.onFailed`): its card,
+    /// with Install on it, outside any turn — the failure used to reach only
+    /// the log.
+    func offerBrowserFix() {
+        let fetch = BrowserFetch.shared
+        guard let offer = FixOffer(ToolFix(code: .browserMissing, retry: false), browser: fetch.cardLine,
+                                   browserDownloading: fetch.phase == .downloading) else { return }
+        fixOffers.removeAll { $0.id == offer.id }
+        fixOffers.append(offer)
+        Log.write("fix card: browser_missing (the download did not finish)")
     }
 
     /// The card's button: open the pane (or sign in, or Connections), and the
@@ -7248,6 +7819,25 @@ final class Conductor: ObservableObject {
 
     /// Kept equal to SIGNAL in moe-home/hermes-plugins/moe-screen/open_settings.py.
     static let openSettingsSignal = Notification.Name("com.moe.openSettings")
+
+    /// The tool a step really is. On a Claude brain Hermes reaches its own
+    /// tools through the bridge's `tool_call`, so the step arrives named
+    /// `tool_call` with the inner tool only in its label ("Moe Settings
+    /// Show", Hermes's `bridge_tool_labels` of `moe_settings_show`). The
+    /// settings and location gates look for their tool by name and so
+    /// refused every request on that brain (2026-12-03: "turn that setting
+    /// on" → "I can't switch that one on myself"; location since Nov 12).
+    /// Only the bridge is unwrapped, and only into a `moe_` name: the label
+    /// comes from Hermes's own progress stream, which nothing else on the
+    /// Mac can write.
+    nonisolated static func stepToolName(_ tool: String, detail: String) -> String {
+        guard tool == "tool_call" else { return tool }
+        var label = detail.trimmingCharacters(in: .whitespaces)
+        if let plus = label.range(of: #" \+\d+$"#, options: .regularExpression) { label.removeSubrange(plus) }
+        let inner = label.lowercased().replacingOccurrences(of: " ", with: "_")
+        guard inner.hasPrefix("moe_"), inner.allSatisfy({ $0.isLetter || $0 == "_" }) else { return tool }
+        return inner
+    }
 
     /// `moe_location` answers only while a turn the person started is in
     /// flight with that step running in it — the same test, and the same
@@ -7411,6 +8001,7 @@ extension Conductor {
         var meetingClock = "00:00"
         var meetingStatus = ""
         var meetingTimeline: [Segment] = []
+        var meetingPreview: [Segment] = []
         var meetingOutcome: MeetingSummary.Outcome?
         var meetingHealth = ""
         var meetingPaused = false
@@ -7418,6 +8009,8 @@ extension Conductor {
         var meetingLiveActions: [MeetingNotes.ActionItem] = []
         var meetingCatchUp: String?
         var meetingMention: String?
+        var meetingOffer: MeetingOffer?
+        var meetingTellOthers = false
         var meetingFlash = 0
         var meetingHint: String?
         var meetingDelivery = ""
@@ -7427,6 +8020,10 @@ extension Conductor {
         /// The working row's words and clock (`WorkingRow`).
         var workingStep: String?
         var workingSince: Date?
+        /// Nothing real back for this long (`noProgressFor`).
+        var noProgressFor: TimeInterval?
+        /// "Running now" (`handoffs`).
+        var handoffs: [Handoff] = []
         /// The microphone muted mid-conversation.
         var micMuted = false
         /// The answer whose voice is out, by its index in `turns`, and
@@ -7477,12 +8074,15 @@ extension Conductor {
         meetingClock = s.meetingClock
         meetingStatus = s.meetingStatus
         meetingTimeline = s.meetingTimeline
+        meetingPreview = s.meetingPreview
         meetingOutcome = s.meetingOutcome
         meetingHealth = s.meetingHealth
         meetingPaused = s.meetingPaused
         meetingWhisper = s.meetingWhisper
         meetingLiveActions = s.meetingLiveActions
         meetingCatchUp = s.meetingCatchUp
+        meetingOffer = s.meetingOffer
+        meetingTellOthers = s.meetingTellOthers
         meetingMention = s.meetingMention
         meetingFlash = s.meetingFlash
         meetingHint = s.meetingHint
@@ -7496,6 +8096,8 @@ extension Conductor {
         workingSilently = s.workingSilently
         workingStep = s.workingStep
         workingSince = s.workingSince
+        noProgressFor = s.noProgressFor
+        handoffs = s.handoffs
         micMuted = s.micMuted
         voicedTurnID = s.voicedTurn.flatMap { s.turns.indices.contains($0) ? s.turns[$0].id : nil }
         replyHeldByKey = s.replyPaused

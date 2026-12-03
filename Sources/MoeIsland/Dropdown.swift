@@ -92,6 +92,9 @@ public enum IslandTray {
         case pause
         case resume
         case readAloud
+        /// How fast Moe speaks: 1×, 1.2×, 1.5×, 1.7×, 2×; a click moves to
+        /// the next. Beside the play or pause button, whenever there is one.
+        case speed(Double)
         case copy
         /// The whole conversation in the Memoe window. A click on the island
         /// no longer opens it (2026-09-24), so it is here.
@@ -106,7 +109,7 @@ public enum IslandTray {
                                 transcriptOn: Bool = false,
                                 voiced: Bool, replyPaused: Bool,
                                 answerPlayable: Bool, answerShown: Bool,
-                                driving: Bool) -> [Control] {
+                                driving: Bool, speakingSpeed: Double = 1) -> [Control] {
         var c: [Control] = []
         if inConversation || muted { c.append(.mic(muted: muted)) }
         if offersWorkSilently { c.append(.updates(quiet: workingSilently)) }
@@ -114,8 +117,10 @@ public enum IslandTray {
         if voiced {
             c.append(.startOver)
             c.append(replyPaused ? .resume : .pause)
+            c.append(.speed(speakingSpeed))
         } else if answerPlayable, !working {
             c.append(.readAloud)
+            c.append(.speed(speakingSpeed))
         }
         if answerShown, !working { c.append(.copy) }
         if !working { c.append(.openChat) }
@@ -345,6 +350,15 @@ public enum IslandChat {
         /// What Moe is doing right now, as its newest row: "Thinking", then
         /// the step. It is added under the conversation, never in place of it.
         case working(label: String)
+        /// The working row once nothing real has come back for 90 s:
+        /// "No progress for 1:40", amber, with Stop and Try again under it
+        /// (`TurnProgress`). It takes the working row's place.
+        case stalled(label: String)
+        /// A job handed to a helper, pinned under the reply that handed it
+        /// off: "Research meeting bots — Running · 4m · web_search(…)",
+        /// then Done, Didn't finish or Lost (`HandoffBook`). `over` once it
+        /// has ended.
+        case handoff(id: String, label: String, status: String, detail: String, over: Bool)
         /// "Noted · Undo" lines under an answer.
         case noted(id: String, count: Int)
         /// What Moe did for an answer, folded to one line under it ("3 steps
@@ -359,11 +373,18 @@ public enum IslandChat {
         public var id: String {
             switch self {
             case .you(let id, _, _), .moe(let id, _), .system(let id, _), .noted(let id, _),
-                 .steps(let id, _, _), .actions(let id, _): return id
-            case .working: return "working"
+                 .steps(let id, _, _), .actions(let id, _), .handoff(let id, _, _, _, _): return id
+            case .working, .stalled: return "working"
             case .queued: return "queued"
             }
         }
+    }
+
+    /// The quiet line under your words while the accurate model is still
+    /// loading (`HearingNote` in MoeVoice): a dim system row, so it is drawn
+    /// and measured like any other note and is never spoken. Nil when empty.
+    public static func hearingNoteRow(_ note: String) -> Row? {
+        note.isEmpty ? nil : .system(id: "hearing-note", text: note)
     }
 
     /// Past this many characters your message shows its start and a More.
@@ -424,6 +445,10 @@ public enum IslandChat {
             return Double(max(wraps(text, width, systemSize), 1)) * systemLine
         case .working:
             return moeLine
+        case .stalled:
+            return moeLine + stepsGap + actionsLine
+        case .handoff:
+            return stepsLine
         case .queued(let text):
             let lines = max(wraps(text, Dropdown.youTextWidth - 8, Dropdown.Metric.youSize), 1)
             return Double(lines) * Dropdown.Metric.youLineHeight + Dropdown.Metric.youPadV * 2 + more

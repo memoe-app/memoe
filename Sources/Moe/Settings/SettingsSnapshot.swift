@@ -42,9 +42,29 @@ enum SettingsSnapshot {
         // it starts no run loop, opens no window and activates nothing.
         _ = NSApplication.shared
 
+        // Activity's own-record rows: a job handed off and a turn that
+        // went quiet, so the pane shows them (`HandoffBook`, `TurnStalls`).
+        #if DEBUG
+        do {
+            let enc = JSONEncoder()
+            enc.dateEncodingStrategy = .iso8601
+            var book = HandoffBook()
+            book.items = ChatPoses.handedOff().handoffs
+            var lost = Handoff(id: "call_3", delegationID: "deleg_3", label: "Check every flight to Lisbon in March",
+                               thread: "", session: "s", replyTurn: "", startedAt: Date().addingTimeInterval(-9 * 3600),
+                               state: .lost)
+            lost.endedAt = Date().addingTimeInterval(-3 * 3600)
+            book.items.append(lost)
+            try? enc.encode(book).write(to: Conductor.handoffsURL)
+            TurnStalls.record(.init(at: Date().addingTimeInterval(-5400), quietSeconds: 304, stepOpen: false,
+                                    provider: "openai-codex", partial: false))
+        }
+        #endif
+
         var config = Config()
         config.hermesKey = "settings-snapshot"
         config.dictationContactsNames = false
+        config.contactsNamesForSpeech = false
         config.wakeWordEnabled = false
         let conductor = Conductor(config: config)
 
@@ -159,15 +179,27 @@ enum SettingsSnapshot {
                   ChatCopyBar(selecting: .constant(true)) {}
                   Spacer(minLength: 0)
               }.background(Theme.raised))
+        // Settings › Permissions › "Moe's screen helper", below the fold of
+        // the whole page: one grant missing, then no helper at all.
+        shoot("settings-04-permissions-helper", size: CGSize(width: main.width - 172, height: 520),
+              VStack(alignment: .leading, spacing: 30) {
+                  HelperPermissions(reading: .states(["driver-accessibility": .granted,
+                                                      "driver-screen-recording": .denied]),
+                                    asking: false, open: .constant(nil), ask: {})
+                  HelperPermissions(reading: .notInstalled, asking: false, open: .constant(nil), ask: {})
+                  Spacer(minLength: 0)
+              }.padding(28).background(Theme.raised))
         // The Fix card in Chat (docs/FIXABLE-FAILURES.md slice 3): ticket
         // #8's Chrome data, CuaDriver's own row, and one with nothing to press.
-        shoot("main-chat-fix-cards", size: CGSize(width: main.width - 172, height: 220),
+        shoot("main-chat-fix-cards", size: CGSize(width: main.width - 172, height: 290),
               VStack(spacing: 0) {
                   ForEach([ToolFix(code: .tccAppData, owner: .app, pane: "Privacy_AllFiles", subject: "Google Chrome"),
                            ToolFix(code: .tccDriverAccessibility, owner: .driver, pane: "Privacy_Accessibility",
                                    subject: "CuaDriver", restart: "driver"),
                            ToolFix(code: .profileLocked, subject: "Google Chrome")]
-                            .compactMap { FixOffer($0) }) { offer in
+                            .compactMap { FixOffer($0) }
+                          // The browser's download failed: Install, in this session.
+                          + [FixOffer(ToolFix(code: .browserMissing), browser: BrowserFetch.failedWords)].compactMap { $0 }) { offer in
                       ChatFixBanner(offer: offer, perform: {}, dismiss: {})
                   }
                   Spacer(minLength: 0)
@@ -279,6 +311,36 @@ enum SettingsSnapshot {
             shoot("main-meeting-no-notes-\(name)", size: CGSize(width: main.width - 172, height: 400),
                   MeetingsPane(conductor: conductor, posed: .init(record: noNotes, notes: state)))
         }
+        // And one that went well: the page as it reads after a meeting.
+        // Invented, like every other pose here.
+        var withNotes = MeetingRecord(startedAt: Date(timeIntervalSince1970: 1_762_900_000), durationSeconds: 2520,
+                                      folder: scratch + "/meetings/2026-11-11-1706", speakers: [1, 2],
+                                      summarised: true)
+        withNotes.summaryFile = "summary.md"
+        withNotes.speakerNames = [SpeakerName(speaker: 1, name: "Dana Roth", candidates: ["Dana Roth"],
+                                              confidence: .likely, source: .transcript),
+                                  SpeakerName(speaker: 2)]
+        withNotes.notes = MeetingNotes(
+            title: "Pricing review for the spring plan",
+            summary: "You and Dana went through the spring pricing. The basic tier stays at $40 until the March review, and the annual plan gets a second look after two customers pushed back.",
+            decisions: ["Keep the basic tier at $40 until the March review."],
+            actionItems: [.init(who: "you", what: "Send Dana the new price sheet", when: "Friday"),
+                          .init(who: "Dana Roth", what: "Pull the churn numbers for annual customers", when: ""),
+                          .init(who: "them (speaker 2)", what: "Check the invoice rounding bug", when: "")],
+            todos: ["Find out why the annual discount shows twice on the invoice."],
+            openQuestions: ["Does the March review include the enterprise tier?"],
+            topics: [.init(heading: "Where pricing stands",
+                           points: ["The basic tier has been $40 since September and renewals are flat.",
+                                    "Two annual customers asked to move to monthly, both naming the upfront cost."]),
+                     .init(heading: "The annual plan",
+                           points: ["Dana thinks the discount is too small to matter at 10%.",
+                                    "You want the churn numbers before changing anything."])])
+        withNotes.notes?.actionItems[0].said = 1514
+        withNotes.notes?.actionItems[0].quote = "Fine, I'll redo the sheet with the new break and get it to you by Friday."
+        withNotes.notes?.actionItems[1].said = 1873
+        withNotes.notes?.actionItems[1].quote = "I can pull churn for the annual people, that's easy."
+        shoot("main-meeting-with-notes", size: CGSize(width: main.width - 172, height: 1500),
+              MeetingsPane(conductor: conductor, posed: .init(record: withNotes, notes: .idle)))
         shoot("main-memory", size: main, MemoryPane(conductor: conductor, demo: .init(tab: .you)))
         // The same page with something in it. The scratch home is empty, so
         // the render above is the empty state; these write a small, invented
@@ -293,10 +355,9 @@ enum SettingsSnapshot {
         if only.isEmpty || "main-memory-filled".contains(only) || only.hasPrefix("main-memory-") {
             let home = URL(fileURLWithPath: scratch, isDirectory: true)
             if let from = ProcessInfo.processInfo.environment["MOE_SNAPSHOT_MEMORY_FROM"], !from.isEmpty {
-                let hermes = ProcessInfo.processInfo.environment["MOE_SNAPSHOT_HERMES_FROM"]
-                    ?? NSHomeDirectory() + "/.hermes"
+                let hermes = HermesHome.resolve(env: ProcessInfo.processInfo.environment["MOE_SNAPSHOT_HERMES_FROM"])
                 MemoryFixture.copy(home: home, from: URL(fileURLWithPath: from, isDirectory: true),
-                                   hermes: URL(fileURLWithPath: hermes, isDirectory: true))
+                                   hermes: hermes)
             } else {
                 MemoryFixture.write(home: home)
             }
@@ -379,6 +440,7 @@ enum SettingsSnapshot {
             ("wrong-profile", chromeReport(host: true, on: true, connected: false),
              ChromeLaneFacts(host: goodHost, seen: nil, profiles: elsewhere, chromeRunning: true)),
             ("connected", chromeReport(host: true, on: true, connected: true), nil),
+            ("connected-profiles", ChromeLaneReport.parse(#"{"host_installed": true, "enabled": true, "connected": true, "warnings": [], "error": null, "source": "demo", "active_profile": "chrome:Profile 1", "preferred_profile": null, "profiles": [{"key": "chrome:Profile 1", "browser": "chrome", "browser_name": "Google Chrome", "profile": "Work"}, {"key": "chrome:Default", "browser": "chrome", "browser_name": "Google Chrome", "profile": "Personal"}, {"key": "brave", "browser": "brave", "browser_name": "Brave"}]}"#)!, nil),
             ("connected-file-access", chromeReport(host: true, on: true, connected: true, fileAccess: true), nil),
             ("off", chromeReport(host: true, on: false, connected: false), nil),
             ("update", chromeReport(host: true, on: true, connected: true, stale: true), nil)]
@@ -448,6 +510,18 @@ enum SettingsSnapshot {
             shoot(name, settingsMin, AnyView(window))
             report(window.content, in: CGSize(width: settingsMin.width - 172, height: settingsMin.height))
         }
+        // The Telegram bot's pairing step: waiting, and two minutes of quiet.
+        let telegram = Connection(id: "platform/telegram", kind: .platform, name: "telegram", label: "Telegram",
+                                  blurb: "", authKind: .oneClick, state: .notConnected, detail: "", envKeys: [],
+                                  allowedUsersKey: "", prompts: [:], docs: "", connectName: "platform/telegram",
+                                  setupScript: "")
+        for (step, quiet) in [("telegram-pairing", false), ("telegram-pairing-quiet", true)] {
+            guard only.isEmpty || "posed-sheet-\(step)".contains(only) else { continue }
+            let flow = ConnectFlow()
+            flow.pose(telegram, phase: .pairing, pairingQuiet: quiet)
+            shoot("posed-sheet-\(step)", CGSize(width: 460, height: 300),
+                  AnyView(ConnectSheet(flow: flow).background(Theme.raised)))
+        }
         // The sheet, in the steps this change is about: an "Add another" that
         // failed (the words are the script's — here a certificate failure),
         // one account going, gone, and a removal that failed.
@@ -456,6 +530,8 @@ enum SettingsSnapshot {
         let label = gmail.accountLabel(account)
         let steps: [(String, ConnectFlow.Phase, Bool)] = [
             ("add-failed", .failed("Couldn't reach the sign-in service: the secure connection could not be checked (SSL: CERTIFICATE_VERIFY_FAILED)."), false),
+            ("google-setting-up", .working(ConnectFlow.AccountStep.settingUp.label), false),
+            ("google-failed", .failed(ConnectFlow.AccountStep.settingUp.failed), false),
             ("remove-working", .working("Removing \(label)…"), true),
             ("remove-done", .done("\(label) is removed. The others stay connected."), true),
             ("remove-failed", .failed("couldn't remove your gmail account at Composio just now (no answer) — nothing was disconnected; try again"), true),

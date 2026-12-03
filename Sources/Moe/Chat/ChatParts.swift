@@ -1,4 +1,5 @@
 import AppKit
+import MoeBrain
 import MoeChat
 import MoeDesign
 import MoeIsland
@@ -12,28 +13,101 @@ struct ChatWorkingLine: View {
     let label: String
     let since: Date?
     let stop: () -> Void
+    /// "No progress for 1:40" once nothing real has come back for 90 s
+    /// (`Conductor.noProgressFor`): the line turns amber and offers Try
+    /// again beside Stop. Nil while the turn is getting somewhere.
+    var quiet: String? = nil
+    var tryAgain: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: Theme.Space.small) {
-            Circle().fill(Theme.accent).frame(width: 7, height: 7)
+            Circle().fill(quiet == nil ? Theme.accent : Theme.warn).frame(width: 7, height: 7)
                 .modifier(Breathing())
                 .accessibilityHidden(true)
-            Text(label)
+            Text(quiet ?? label)
                 .font(Theme.Typo.ui(13))
-                .foregroundStyle(Theme.ink2)
+                .foregroundStyle(quiet == nil ? Theme.ink2 : Theme.warn)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            if let since {
+            if let since, quiet == nil {
                 WorkingClock(since: since, ink: Theme.ink3, size: 12)
             }
             PaneButton(title: "Stop", symbol: "stop.fill", action: stop)
                 .help("Stop: Moe drops this job (esc)")
+            if quiet != nil, let tryAgain {
+                PaneButton(title: "Try again", symbol: "arrow.clockwise", action: tryAgain)
+                    .help("Drop this attempt and ask the same thing again")
+            }
         }
         .padding(.leading, 24 + Theme.Space.base)
         .frame(maxWidth: Theme.measure + 24 + Theme.Space.base, alignment: .leading)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Moe is working: \(label)")
+        .accessibilityLabel(quiet.map { "Moe is working, \($0)" } ?? "Moe is working: \(label)")
         .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
+/// A job handed to a helper, pinned under the reply that handed it off: what
+/// it is, how long it has run and its current step (or when it last showed a
+/// sign of life), then how it ended. Shown, never spoken. The clock ticks on
+/// its own, so a quiet helper still reads as time passing.
+struct ChatHandoffRow: View {
+    let handoff: Handoff
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 15)) { tl in
+            let p = Conductor.handoffParts(handoff, now: tl.date)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: Theme.Space.small) {
+                    Image(systemName: symbol)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(tint)
+                        .frame(width: 14)
+                        .accessibilityHidden(true)
+                    // The label gives way; the status ("Running · 4m") never.
+                    Text(p.label)
+                        .font(Theme.Typo.ui(12.5))
+                        .foregroundStyle(handoff.state.isOver ? Theme.ink3 : Theme.ink2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text("— " + p.status)
+                        .font(Theme.Typo.ui(12.5).weight(.medium))
+                        .foregroundStyle(handoff.state == .failed || handoff.state == .lost ? Theme.warn
+                                         : handoff.state.isOver ? Theme.ink3 : Theme.ink2)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                // What it is doing now, or when it last showed signs of life.
+                if !p.detail.isEmpty {
+                    Text(p.detail)
+                        .font(Theme.Typo.ui(11.5))
+                        .foregroundStyle(Theme.ink3)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.leading, 14 + Theme.Space.small)
+                }
+            }
+        }
+        .padding(.leading, 24 + Theme.Space.base)
+        .frame(maxWidth: Theme.measure + 24 + Theme.Space.base, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Handed off: " + Conductor.handoffLine(handoff))
+    }
+
+    private var symbol: String {
+        switch handoff.state {
+        case .starting, .running: return "arrow.triangle.branch"
+        case .done: return "checkmark.circle"
+        case .failed, .lost: return "exclamationmark.circle"
+        }
+    }
+
+    private var tint: Color {
+        switch handoff.state {
+        case .starting, .running: return Theme.accent
+        case .done: return Theme.ink3
+        case .failed, .lost: return Theme.warn
+        }
     }
 }
 

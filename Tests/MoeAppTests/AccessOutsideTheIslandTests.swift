@@ -109,7 +109,7 @@ struct AccessOutsideTheIslandTests {
             ("Sources/Moe/Inbox/IslandInbox.swift", ["accessibilityLabel(\"Dismiss\")", "\"Inbox\"", "children: .combine"]),
             ("Sources/Moe/Inbox/NoticeCard.swift", ["accessibilityLabel(\"Close\")", "accessibilityLabel(\"Ask Moe about this\")"]),
             ("Sources/Moe/Inbox/InboxPane.swift", ["accessibilityActions", "Button(\"Archive\")", ".onMoveCommand"]),
-            ("Sources/Moe/Meeting/MeetingsPane.swift", ["\"Back to all meetings\"", "\"Delete this meeting\""]),
+            ("Sources/Moe/Meeting/MeetingsPane.swift", ["\"Back to all meetings\"", "\"More for this meeting\"", "\"Delete this meeting…\""]),
             ("Sources/Moe/Memory/MemoryRows.swift", ["accessibilityLabel(\"Forget this\")"]),
             ("Sources/Moe/UI/PaneHeader.swift", ["accessibilityLabel(\"Clear search\")"]),
             ("Sources/Moe/Settings/VoicePane.swift", ["accessibilityLabel(\"Hear this voice\")"]),

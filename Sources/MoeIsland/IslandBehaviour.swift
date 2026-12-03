@@ -31,6 +31,42 @@ public enum UnmutePress: Equatable, Sendable {
     case open
 }
 
+/// What pointing at the folded notch does: Voice › More › "When you point at
+/// the notch". A click opens it whichever is chosen.
+public enum NotchHover: String, Codable, CaseIterable, Sendable {
+    /// An arrow slides out beside it (the owner, 2026-11-29: the panel
+    /// dropping whenever the pointer reached the notch was annoying).
+    case arrow
+    /// The panel opens, or the popped-out chat comes forward.
+    case open
+    case nothing
+
+    public var label: String {
+        switch self {
+        case .arrow: return "Show an arrow"
+        case .open: return "Open the panel"
+        case .nothing: return "Do nothing"
+        }
+    }
+
+    /// What config.json means. Every save wrote the old switch, so a saved
+    /// `true` is not a choice and only `false` is. A value this build does
+    /// not know is the default, whatever the old switch says.
+    public static func saved(_ value: String?, present: Bool, oldHoverOpens: Bool?) -> NotchHover {
+        if present { return value.flatMap(NotchHover.init(rawValue:)) ?? .arrow }
+        return oldHoverOpens == false ? .nothing : .arrow
+    }
+}
+
+/// What the pointer arriving at the notch does.
+public enum HoverArrival: Equatable, Sendable {
+    case peek
+    /// After `IslandBehaviour.arrowDelay`.
+    case arrow
+    /// The chat is in its own window, which comes forward.
+    case chatForward
+}
+
 /// Why something wants the island on screen.
 public enum IslandVisibility: Equatable, Sendable {
     /// "Be visible" — a wake word, a nudge, a bookmark, a dozen other
@@ -51,17 +87,25 @@ public enum IslandBehaviour {
 
     // MARK: - §2 Hover must not move the target
 
-    /// Where the cursor arriving should take the island, or nil to leave it
-    /// exactly where it is.
+    /// How long the pointer rests on the notch before the arrow comes out,
+    /// so passing over it on the way somewhere else shows nothing.
+    public static let arrowDelay: TimeInterval = 0.125
+
+    /// What the cursor arriving does, or nil to leave the island exactly as
+    /// it is. `hover` is the person's choice.
     ///
-    /// **§2.** Collapsed during a meeting, hover promotes the island to
-    /// `.peek` — swapping a 152 pt tab for a 372 pt panel. That was removed
-    /// once, on the reasoning that aiming at the tab and pressing lands the
-    /// press on a view that is no longer there. It cost more than it saved:
-    /// while a meeting records at rest the tab draws *nothing* (see
-    /// `IslandView.recordingAtRest`), so with hover gone the only way to the
-    /// transcript was a click on an invisible strip under the cutout. A
-    /// gesture nobody can see is not a gesture. Hover is the way in again.
+    /// **§2.** Set to open, and collapsed during a meeting, hover promotes
+    /// the island to `.peek` — swapping a 152 pt tab for a 372 pt panel. That
+    /// was removed once, on the reasoning that aiming at the tab and pressing
+    /// lands the press on a view that is no longer there, and came back
+    /// because a recording at rest drew *nothing*: the only way to the
+    /// transcript was a click on an invisible strip under the cutout. It
+    /// draws now. "Recording" is beside the cutout on all three shapes
+    /// (`IslandEars.Left.recording`), and the arrow comes out on the other
+    /// side, so with the arrow chosen a meeting opens with a click.
+    ///
+    /// Dictation is the exception to the arrow: its strip is only ever seen
+    /// by hovering, so hovering still shows it.
     ///
     /// The press that §2 worried about is already handled: during a meeting
     /// `click` returns `.ignore` for an open panel, so a press that lands
@@ -83,9 +127,17 @@ public enum IslandBehaviour {
     /// fixed for driving only; reported again 2026-09-19 for the rest of a
     /// job ("when he's thinking and you hover over it, there's not"). A panel
     /// the docs say to hover for has to open on hover, whatever Moe is doing.
-    public static func hoverEntered(current: IslandPresentation,
-                                    meetingOn: Bool) -> IslandPresentation? {
-        current == .collapsed ? .peek : nil
+    public static func hoverEntered(current: IslandPresentation, hover: NotchHover,
+                                    chatIsOut: Bool = false, dictating: Bool = false) -> HoverArrival? {
+        switch hover {
+        case .nothing: return nil
+        case .open:
+            if chatIsOut { return .chatForward }
+            return current == .collapsed ? .peek : nil
+        case .arrow:
+            guard current == .collapsed else { return nil }
+            return dictating ? .peek : .arrow
+        }
     }
 
     // MARK: - §1/§3 The click
@@ -122,6 +174,19 @@ public enum IslandBehaviour {
         case .peek: return meetingOn ? .ignore : .open
         case .expanded: return .ignore
         }
+    }
+
+    // MARK: - Text being selected
+
+    /// What a hover panel the cursor has left does next.
+    public enum HoverLeft: Equatable, Sendable { case stay, wait, fold }
+
+    /// A drag that selects text runs past the panel's edge, and the words
+    /// stay selected until they are copied. Neither is leaving, so the panel
+    /// waits for both, then folds as it always did.
+    public static func hoverLeft(cursorOverIsland: Bool, textInUse: Bool) -> HoverLeft {
+        if cursorOverIsland { return .stay }
+        return textInUse ? .wait : .fold
     }
 
     /// What a press on the panel's Unmute control does.

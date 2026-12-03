@@ -54,11 +54,10 @@ fi
 echo "  hermes:  seed is the pinned Hermes (${pin:0:10})"
 # The half a shipper cannot see from here. This gate is about the seed a FRESH
 # download gets, and it always passes at ship time because the seed was just
-# re-staged. Existing Macs are moved by scripts/refresh-hermes-seed.sh, which
-# refuses any range that changes uv.lock / pyproject.toml / .python-version —
-# so a bump of that kind ships to new users and reaches nobody who already has
-# Moe, loudly on their Mac and silently here. install-hermes.sh's HERMES_COMMIT
-# comment carries the one command that answers it.
-echo "           (existing installs move by source refresh only — a pin whose range"
-echo "            touches uv.lock/pyproject.toml/.python-version reaches new Macs only)"
+# re-staged. Existing Macs: scripts/refresh-hermes-seed.sh moves a range that
+# changes source only, and refuses one that changes uv.lock / pyproject.toml /
+# .python-version. For that kind scripts/reseed-hermes.sh lays this whole seed
+# over theirs, offline, when the new pin is in its HERMES_PIN_ORDER.
+echo "           (an installed Mac takes a source-only move by refresh, and this whole"
+echo "            seed when uv.lock/pyproject.toml/.python-version moved: reseed-hermes.sh)"
 exit 0

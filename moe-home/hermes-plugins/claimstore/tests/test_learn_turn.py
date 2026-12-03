@@ -246,6 +246,69 @@ def test_noted_carries_the_answer_it_followed(provider, screen, monkeypatch):
     assert row["reply"]["tail"].endswith("Anything else?")
 
 
+def _noted_rows(screen):
+    return [json.loads(line) for line in (screen / "memory" / "noted.jsonl").read_text().splitlines()]
+
+
+@pytest.mark.parametrize("platform,words_kept", [("slack", False), (" Slack ", False),
+                                                 ("telegram", True), ("api_server", True), ("", True)])
+def test_a_slack_fact_is_learned_and_its_words_are_not_written(
+        provider, screen, monkeypatch, platform, words_kept):
+    """§5b: Moe keeps what it learned in Slack, never what was said. The line
+    used to carry the opening of the message and both ends of the reply."""
+    import claimstore
+    from claimstore import learn_turn
+    monkeypatch.setattr(learn_turn, "turn_origin", lambda: "person")
+    monkeypatch.setattr(claimstore.ClaimStoreProvider, "_turn_call", staticmethod(
+        lambda: answering([{"target": "user", "text": "The person's partner is Dana.",
+                            "quote": "my partner Dana", "note": "Dana is your partner"}])))
+    provider._platform = platform
+    said = "ASKMARK-NOTED " + SAID_DANA
+    provider.sync_turn(turn(said), "REPLYMARK-HEAD I'll wait for Dana, then. REPLYMARK-TAIL")
+    [row] = _noted_rows(screen)
+    assert "The person's partner is Dana." in provider.store.live("user"), "the fact is still learned"
+    assert row["note"] == "Dana is your partner" and row["claim"] and row["target"] == "user"
+    kept = [p for p in screen.rglob("*") if p.is_file()
+            and (b"ASKMARK" in p.read_bytes() or b"REPLYMARK" in p.read_bytes())]
+    if words_kept:
+        assert row["said"].startswith("ASKMARK-NOTED") and row["reply"]["tail"].endswith("REPLYMARK-TAIL")
+    else:
+        assert "said" not in row and kept == []
+        # Never empty: the app hangs a fact that names no answer under the
+        # last one on screen (NotedLog.attach). NotedLogTests holds the rest.
+        assert row["reply"] == {"head": "<no-answer-words-kept>", "tail": "<no-answer-words-kept>"}
+
+
+def test_a_slack_fact_is_in_the_weekly_digest_and_can_be_forgotten(provider, screen, monkeypatch):
+    """It is under no answer, so these are where the person finds it and
+    takes it back: the digest's line, and the Memory page's Forget."""
+    import importlib.util
+    from pathlib import Path
+
+    import claimstore
+    from claimstore import cli
+    path = Path(__file__).resolve().parents[3] / "hermes-jobs" / "moe-weekly-digest.py"
+    spec = importlib.util.spec_from_file_location("digest_for_noted", path)
+    digest = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(digest)
+    monkeypatch.setattr(digest, "moe_home", lambda: str(screen))
+    monkeypatch.setattr(claimstore.ClaimStoreProvider, "_turn_call", staticmethod(
+        lambda: answering([{"target": "user", "text": "The person's partner is Dana.",
+                            "quote": "my partner Dana", "note": "Dana is your partner"}])))
+    provider._platform = "slack"
+    provider.sync_turn(turn(SAID_DANA), "REPLYMARK I'll wait for Dana, then.")
+
+    def shown():
+        live = {c.id for t in ("user", "memory") for c in provider.store.resolve(t).live}
+        return digest.from_conversations(0, live)
+    [row] = shown()
+    assert (row["text"], row["undo"]) == ("The person's partner is Dana.", "memory")
+    assert "no-answer" not in json.dumps(row), "the stand-in for the answer is never shown or spoken"
+    assert cli.delete(provider.store, row["id"], ("user", "memory"))["id"] == row["id"]
+    assert "The person's partner is Dana." not in provider.store.live("user")
+    assert shown() == []
+
+
 def test_two_writers_at_once_lose_no_line(lt, screen):
     import threading
     start = threading.Barrier(8)

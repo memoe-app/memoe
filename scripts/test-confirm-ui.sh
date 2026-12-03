@@ -265,9 +265,15 @@ sed -n "/<<'AS'/,/^AS\$/p" "$CONFIRM" | grep -q 'buttons {"Cancel", yesButton}' 
 
 # The dialog binary itself, through --describe: what it parsed, printed, with
 # nothing shown and nothing approved.
-UI="$REPO/.build/release/MoeConfirm"
-[ -x "$UI" ] || UI="$REPO/dist/Memoe.app/Contents/MacOS/moe-confirm"
-[ -x "$UI" ] || UI="$REPO/.build/debug/MoeConfirm"
+# The NEWEST of the three, not the first that exists: on 2026-12-03 the gate
+# read a dist/ from Nov 15 ahead of a debug build from that afternoon, and
+# failed the card's new labels against a binary that predated them.
+UI=""
+for cand in "$REPO/.build/release/MoeConfirm" "$REPO/dist/Memoe.app/Contents/MacOS/moe-confirm" \
+            "$REPO/.build/debug/MoeConfirm"; do
+  [ -x "$cand" ] || continue
+  if [ -z "$UI" ] || [ "$cand" -nt "$UI" ]; then UI="$cand"; fi
+done
 if [ ! -x "$UI" ]; then
   echo "  --   not built (swift build -c release --product MoeConfirm) — skipping"
 else
@@ -299,8 +305,12 @@ else
     && ok "  …and a new account's buttons are Create account / Not now" || fail "account buttons wrong" "$OUT"
   printf '%s\n' "$OUT" | grep -qx "kind	send" && printf '%s\n' "$OUT" | grep -qx "editable	false" \
     && ok "  …still a plain send: no Always allow, nothing to edit" || fail "account card kind wrong" "$OUT"
+  # Since the card hangs from the notch (253e18a38) its way out says what
+  # not doing it means: "Don't send" on a send, "Don't" on an act.
   OUT="$(printf 'channel=browser pay\0to=shop.example.com\0body=b\0kind=session\0' | "$UI" --describe)"
-  printf '%s\n' "$OUT" | grep -qx "cancel	Cancel" && ok "  …every other card keeps Cancel" || fail "cancel label wrong" "$OUT"
+  printf '%s\n' "$OUT" | grep -qx "cancel	Don’t" && ok "  …an act's way out says Don't" || fail "cancel label wrong" "$OUT"
+  OUT="$(printf 'channel=email\0to=dana@example.com\0body=b\0' | "$UI" --describe)"
+  printf '%s\n' "$OUT" | grep -qx "cancel	Don’t send" && ok "  …and a send's says Don't send" || fail "send cancel label wrong" "$OUT"
   OUT="$(printf 'channel=x\0to=y\0body=z\0headline=Delete\xe2\x80\xaemoc.x\0' | "$UI" --describe)"
   printf '%s\n' "$OUT" | grep -qx "steered	true" && ok "  …a steering character in a headline is named, not obeyed" || fail "steered headline not caught" "$OUT"
 
@@ -583,7 +593,8 @@ export MOE_ASK_DEADLINE=8
 # a send.
 ASK_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
 away() { # [extra env assignments...] -- args to confirm.sh
-  env -u MOE_CONFIRM_UI_FOR_TESTS MOE_NOT_A_MAC_FOR_TESTS=1 MOE_ASK_KEY="$ASK_KEY" "$@"
+  # The key on a fresh pipe (fd 9), as awaygate hands it: never in the environment.
+  env -u MOE_CONFIRM_UI_FOR_TESTS -u MOE_ASK_KEY MOE_NOT_A_MAC_FOR_TESTS=1 MOE_ASK_KEY_FD=9 "$@" 9< <(printf '%s' "$ASK_KEY")
 }
 # What the plugin writes for a yes: awaygate.sign_approval over the question
 # that is on disk, under ASK_KEY.

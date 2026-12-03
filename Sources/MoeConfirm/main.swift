@@ -48,6 +48,11 @@ let CONFIRM_SESSION: Int32 = 6
 /// deadline (`ConfirmLifecycle`). Not a send, not a Cancel, and not "could
 /// not ask" — confirm.sh must not answer a 7 by drawing its other dialog.
 let CONFIRM_WITHDRAWN: Int32 = ConfirmLifecycle.exitWithdrawn
+/// Set aside: the person said something to Moe instead of answering the card
+/// (SIGUSR1, from the app). Nothing is sent, no note is left — they are right
+/// there, talking — and what they said is Moe's next message. A caller that
+/// predates this reads 8 as "not 0", which is not a send.
+let CONFIRM_SET_ASIDE: Int32 = 8
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 let describing = arguments.contains("--describe")
@@ -71,6 +76,20 @@ for sig in [SIGTERM, SIGHUP, SIGINT] {
     signal(sig, SIG_IGN)
     let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
     source.setEventHandler { withdraw(sig == SIGHUP ? .requesterGone : .terminated) }
+    source.resume()
+    signalSources.append(source)
+}
+// The person spoke or typed to Moe while this card was up (the owner,
+// 2026-10-05: "if, while it's popped up, you tell Moe to change something, he
+// somehow can't do it. You have to cancel it first."). The app says so with
+// SIGUSR1, and the card steps out of the way without an answer.
+signal(SIGUSR1, SIG_IGN)
+do {
+    let source = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
+    source.setEventHandler {
+        FileHandle.standardError.write(Data("moe-confirm: set aside — the person spoke to Moe instead; nothing was sent\n".utf8))
+        exit(CONFIRM_SET_ASIDE)
+    }
     source.resume()
     signalSources.append(source)
 }
@@ -417,17 +436,12 @@ window.isOpaque = false
 window.backgroundColor = .clear
 window.hasShadow = true
 window.isMovableByWindowBackground = true
-// Above ordinary windows when it ARRIVES, so it is not lost behind whatever
-// the person was doing — but only until they look away from it. The first
-// time it stops being the key window it drops to the normal level, where
-// the chat and everything else can come in front of it again (the owner,
-// 2026-09-25: floating over every window on every desktop, it "blocked the
-// chat"). It stays on every Space, so it is always one click away.
-window.level = .floating
-NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification,
-                                       object: window, queue: .main) { _ in
-    window.level = .normal
-}
+// Above the island, always: it hangs from the notch, where the island's own
+// panel is, and under that panel it could not be seen or pressed. It used to
+// drop to the normal level once the person looked away, because it sat in the
+// middle of the screen over the chat; at the notch it covers what the island
+// covers, and it can be dragged by its header.
+window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 9)
 // On every Space, full-screen apps included. A confirmation waiting on a
 // desktop you have left is a send that looks hung. `.moveToActiveSpace` only
 // moved it when it was activated, so switching desktops left it behind on the
@@ -447,46 +461,33 @@ window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 let fitting = hosting.fittingSize
 let ceiling = (NSScreen.main?.visibleFrame.height ?? 800) - 40
 window.setContentSize(CGSize(width: fitting.width, height: min(fitting.height, ceiling)))
-window.center()
-// Out of the way of Memoe's own windows when there is room (ConfirmPlacement).
-// Window bounds and owner names need no Screen Recording permission.
-if let screen = NSScreen.main {
-    let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
-    let listed = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                            kCGNullWindowID) as? [[String: Any]] ?? []
-    let avoid: [CGRect] = listed.compactMap { info in
-        guard let owner = info[kCGWindowOwnerName as String] as? String,
-              ConfirmPlacement.appNames.contains(owner),
-              (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
-              let bounds = info[kCGWindowBounds as String] as? [String: Any],
-              let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }
-        let cocoa = ConfirmPlacement.cocoaRect(fromWindowServer: rect, primaryHeight: primaryHeight)
-        // A full-width strip (the island's own panel) is not a window to
-        // step around; nothing would ever fit beside it.
-        guard cocoa.width < screen.frame.width * 0.9, cocoa.height > 40 else { return nil }
-        return cocoa
-    }
-    window.setFrameOrigin(ConfirmPlacement.origin(card: window.frame.size,
-                                                  visible: screen.visibleFrame, avoid: avoid))
-}
+// Hanging from the notch, top centre, every time (ConfirmPlacement).
+//
 // Never exactly on top of another confirmation. Two of these landed on
 // identical pixels: a person answered the one they could see, it vanished,
 // and an indistinguishable second dialog was revealed under the pointer —
 // with its guard long expired, so the next click answered a message nobody
-// had read. Offset by however many are already up.
-// Counting the other confirmations at launch is not enough: two started in
-// the same instant each read the list before the other had registered, and
-// both landed on identical pixels. The process id is the one number that is
-// unique per dialog, so it decides the offset — same effect, no race.
-// Always, not "if another one is up". Two dialogs started in the same instant
-// each counted the other before it had registered, found none, and both
-// skipped the offset onto identical pixels — the race the offset was written
-// to remove. An offset on a lone dialog costs nothing, so there is nothing to
-// gate on: the process id decides the slot, and two processes cannot share
-// one.
-let slot = CGFloat(Int(ProcessInfo.processInfo.processIdentifier) % 7)
-window.setFrameOrigin(NSPoint(x: window.frame.origin.x + slot * 26,
-                              y: window.frame.origin.y - slot * 26))
+// had read. Counting the other cards at launch raced (two started in the same
+// instant each found none), and the process id, which replaced the count,
+// moved a lone card off the notch six times in seven. A slot is now a lock:
+// `flock` gives each to one process, and the kernel takes it back when that
+// process ends, however it ends.
+let cardSlot: Int = {
+    let dir = NSTemporaryDirectory()
+    for slot in 0..<ConfirmPlacement.slots {
+        let fd = open(dir + "moe-confirm-slot-\(slot)", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { continue }
+        if flock(fd, LOCK_EX | LOCK_NB) == 0 { return slot }   // held until exit
+        close(fd)
+    }
+    return 1 + Int(ProcessInfo.processInfo.processIdentifier) % (ConfirmPlacement.slots - 1)
+}()
+if let screen = NSScreen.main {
+    window.setFrameOrigin(ConfirmPlacement.origin(card: window.frame.size, screen: screen.frame,
+                                                  visible: screen.visibleFrame,
+                                                  topInset: screen.safeAreaInsets.top,
+                                                  slot: cardSlot))
+}
 
 resizeCard = {
     let wanted = hosting.fittingSize

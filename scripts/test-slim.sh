@@ -257,7 +257,9 @@ else
   bad "ComponentManifest.swift does not match $SRC — $(python3 scripts/make-component-manifest.py --models "$SRC" --check 2>&1 | head -1)"
 fi
 n=$(grep -c 'ComponentFile("' Sources/MoeComponents/ComponentManifest.swift)
-real=$(for m in $ON_DEMAND; do find "$SRC/$m" -type f ! -name .DS_Store; done | wc -l | tr -d ' ')
+# The files make-component-manifest.py does not pin (its LOCAL_ONLY): FluidAudio's
+# revision stamp and its provenance record, which no load reads.
+real=$(for m in $ON_DEMAND; do find "$SRC/$m" -type f ! -name .DS_Store ! -name .fluidaudio-revision ! -name provenance.json; done | wc -l | tr -d ' ')
 [ "$n" = "$real" ] && [ "$n" -gt 0 ] && ok "$n files pinned, $real staged" || bad "$n files pinned but $real staged"
 grep -Eq '"[0-9a-f]{40}"\),$' Sources/MoeComponents/ComponentManifest.swift \
   && ! grep -q '"main"' Sources/MoeComponents/ComponentManifest.swift \

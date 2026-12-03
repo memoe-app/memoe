@@ -17,6 +17,14 @@ public enum MeetingAudioJanitor {
     public static let deletedNote =
         "The recording was kept for 30 days because the transcript looked incomplete, then removed."
 
+    /// Delete a meeting's audio. True only when none of it is left on disk.
+    static func removeAudio(in folder: URL) -> Bool {
+        let fm = FileManager.default
+        let urls = wavs.map { folder.appendingPathComponent($0) }
+        for url in urls { try? fm.removeItem(at: url) }
+        return urls.allSatisfy { !fm.fileExists(atPath: $0.path) }
+    }
+
     /// Folder names whose kept audio was removed.
     @discardableResult
     public static func sweep(meetings: URL, now: Date = Date()) -> [String] {
@@ -34,7 +42,8 @@ public enum MeetingAudioJanitor {
             let present = wavs.map { folder.appendingPathComponent($0) }
                 .filter { fm.fileExists(atPath: $0.path) }
             guard !present.isEmpty else { continue }
-            for url in present { try? fm.removeItem(at: url) }
+            // Still there: the record keeps saying so, and it is tried again.
+            guard removeAudio(in: folder) else { continue }
             record.recordingsKeptReason = nil
             record.recordingsDeleted = true
             record.recordingsDeletedNote = deletedNote

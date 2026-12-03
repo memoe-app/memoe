@@ -42,6 +42,14 @@ if [[ -z "${MOE_HOME:-}" ]]; then
     export MOE_HOME
     MOE_TEST_HOME_MADE=1
 fi
+# Hermes's too, always: its jobs, its .env and its memories are the owner's.
+# `HermesHome` refuses the real one inside the test process; this is for the
+# tools the tests start, which know nothing of that.
+# A folder of its own, not one under MOE_HOME, which a caller may have set to
+# a home with a real .hermes in it.
+HERMES_HOME="$(mktemp -d -t moe-test-hermes)"
+export HERMES_HOME
+MOE_TEST_HERMES_MADE="$HERMES_HOME"
 
 # MoeCloudTests needs a real PostgreSQL — row-level security is the thing
 # under test and no other database has it (docs/ONE-AGENT.md §3.3, §15).
@@ -93,6 +101,8 @@ RUN_LOG="$(mktemp -t moe-test-run)"
 # leave a PostgreSQL running after every green run. Caught while writing it.
 cleanup_run_log() {
     rm -f "$RUN_LOG"
+    # What this run made, never whatever HERMES_HOME says by now.
+    rm -rf "$MOE_TEST_HERMES_MADE"
     if [[ "${MOE_TEST_HOME_MADE:-0}" == "1" && "$MOE_HOME" == "${TMPDIR:-/tmp}"* ]]; then
         rm -rf "$MOE_HOME"
     fi

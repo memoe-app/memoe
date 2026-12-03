@@ -29,6 +29,7 @@ struct FixOffer: Identifiable, Equatable {
     static let openSettings = "Open Settings"
     static let dismiss = "Dismiss"
     static let setUpChrome = "Set up Chrome"
+    static let install = "Install"
     /// Never "Memoe": CuaDriver's switch is its own row, and naming the
     /// wrong app is how a person turns on the wrong one.
     static let driverName = "CuaDriver (the screen helper)"
@@ -43,12 +44,15 @@ struct FixOffer: Identifiable, Equatable {
     /// Moe handles itself (another Space), and a stopped screen helper that
     /// Hermes already reset (`retry`), where there is nothing to do but ask
     /// again.
-    init?(_ fix: ToolFix, app: String = BuildInfo.hostAppName) {
+    /// - Parameter browser: the browser card's line, from where its
+    ///   download is (`BrowserFetch.cardLine`); nil reads the general one.
+    init?(_ fix: ToolFix, app: String = BuildInfo.hostAppName, browser: String? = nil,
+          browserDownloading: Bool = false) {
         let remedy = PermissionGuide.forCode(fix.code, pane: fix.pane)
         if case .noCard = remedy { return nil }
         if fix.code == .driverNotRunning, fix.retry { return nil }
         self.fix = fix
-        self.why = Self.why(fix, app: app)
+        self.why = fix.code == .browserMissing ? (browser ?? BrowserFetch.missingWords) : Self.why(fix, app: app)
         switch remedy {
         case .grant(let guide):
             actionTitle = Self.openSettings
@@ -64,6 +68,10 @@ struct FixOffer: Identifiable, Equatable {
             settingsURL = nil
         case .openChromeExtension:
             actionTitle = Self.setUpChrome
+            settingsURL = nil
+        case .installBrowser:
+            // Nothing to press while it is already coming down.
+            actionTitle = browserDownloading ? nil : Self.install
             settingsURL = nil
         case .explain, .noCard:
             actionTitle = nil
@@ -113,9 +121,15 @@ struct FixOffer: Identifiable, Equatable {
         case .claudeLoginExpired:
             return "Moe's sign-in to Claude has run out. Sign in again and Moe can carry on."
         case .claudeUsageCap:
-            return "You've used up your Claude plan for now, so Moe can't think until it resets."
+            // Whoever's plan it is, and when it lifts when the tool said.
+            let reset = fix.extras["resets_at"].flatMap(Double.init)
+            let words = fix.extras["detail"] ?? fix.extras["message"] ?? ""
+            if let when = UsageLimit.when(UsageLimit.lifts(in: words, resetsAt: reset)) {
+                return "You've reached your plan's usage limit, so Moe can't think until it lifts \(when)."
+            }
+            return "You've reached your plan's usage limit, so Moe can't think until it lifts."
         case .browserMissing:
-            return "The browser Moe uses isn't set up on this Mac yet."
+            return BrowserFetch.missingWords
         case .profileLocked:
             return "\(subject ?? "Your browser") has its profile in use. Quit it, then ask Moe again."
         case .browserExtensionMissing:
@@ -158,6 +172,8 @@ struct FixActions {
             // when it is already open behind the island.
             ChromeExtensionModel.shared.focusRequested = true
             (NSApplication.shared.delegate as? AppDelegate)?.showMainWindow(at: .connections)
+        case .installBrowser:
+            BrowserFetch.shared.install(home: HermesUpgrade.hermesHome)
         case .explain, .noCard:
             break
         }

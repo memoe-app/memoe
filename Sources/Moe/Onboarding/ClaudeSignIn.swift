@@ -164,6 +164,9 @@ final class ClaudeSignInFlow: ObservableObject {
 
     enum Phase: Equatable {
         case idle
+        /// Claude Code is not on this Mac, so it is being downloaded before
+        /// the sign-in can start. The line is what the sheet shows.
+        case installing(String)
         /// Waiting for the browser step to complete.
         case approving
         /// The CLI wants the code the browser page shows. `rejected` after
@@ -233,13 +236,54 @@ final class ClaudeSignInFlow: ObservableObject {
         cancelled = false
         generation += 1
         let gen = generation
-        phase = .approving
+        // Every way into this sheet (onboarding, Settings > Brain, the Away
+        // brain) needs the sign-in tool, so it is fetched here rather than by
+        // whichever caller remembered to. Onboarding used to be the only one,
+        // and a person signing in from Settings was told "Claude Code isn't
+        // installed" with nothing to press.
+        let needsTool = toolMissing()
+        phase = needsTool ? .installing(Self.installStart) : .approving
         lastURL = nil
         let open = openURL
         let where_ = destination
         let weakSelf = WeakBox(self)
+        let install = installTool
+        let signIn = runSignIn
         Task.detached(priority: .userInitiated) {
-            let result = ClaudeSignIn.run(event: { event in
+            if needsTool {
+                let ok = install { line in
+                    Task { @MainActor in
+                        guard let self = weakSelf.value, gen == self.generation,
+                              !self.cancelled, case .installing = self.phase else { return }
+                        self.phase = .installing(ClaudeSignInFlow.installLine(line))
+                    }
+                }
+                let stop: Bool = await MainActor.run {
+                    guard let self = weakSelf.value, gen == self.generation else { return true }
+                    if self.cancelled { self.running = false; self.phase = .idle; return true }
+                    if !ok || self.toolMissing() {
+                        Log.write("sign-in: Claude Code did not install (ok=\(ok))")
+                        self.running = false
+                        self.lastFailure = ClaudeSignInFlow.installFailed
+                        self.lastFailureMinted = false
+                        self.phase = .failed(ClaudeSignInFlow.installFailed, minted: false)
+                        return true
+                    }
+                    self.phase = .approving
+                    return false
+                }
+                if stop { return }
+            }
+            // Cancelled or reset before the tool was started: there is no
+            // child yet for `ClaudeSignIn.cancel()` to stop, so starting it
+            // now would open a sign-in page nobody is waiting for.
+            let wanted: Bool = await MainActor.run {
+                guard let self = weakSelf.value, gen == self.generation else { return false }
+                if self.cancelled { self.running = false; self.phase = .idle; return false }
+                return true
+            }
+            guard wanted else { return }
+            let result = signIn({ event in
                 Task { @MainActor in
                     guard let self = weakSelf.value else { return }
                     switch event {
@@ -254,7 +298,7 @@ final class ClaudeSignInFlow: ObservableObject {
                         self.phase = .finishing
                     }
                 }
-            }, destination: where_)
+            }, where_)
             await MainActor.run {
                 guard let self = weakSelf.value else { return }
                 // A run that has been reset out from under us reports nothing:
@@ -273,6 +317,52 @@ final class ClaudeSignInFlow: ObservableObject {
                     self.phase = .failed(f.message, minted: f.minted)
                 }
             }
+        }
+    }
+
+    /// The sign-in itself. Tests substitute a fake: an environment variable
+    /// is no substitute, because this runs on another thread and a test that
+    /// unset it on the way out let the real tool start (2026-11-29).
+    var runSignIn: @Sendable (@escaping (ClaudeSignIn.Event) -> Void, ClaudeSignIn.Destination) -> Result<Void, ClaudeSignIn.Failure> = {
+        ClaudeSignIn.run(event: $0, destination: $1)
+    }
+
+    /// Whether the sign-in tool is missing. Tests substitute an answer.
+    var toolMissing: () -> Bool = { ClaudeSignIn.needsInstall() }
+
+    /// How the sign-in tool is fetched. Tests substitute a fake.
+    var installTool: @Sendable (@escaping @Sendable (String) -> Void) -> Bool = { progress in
+        Bootstrap.installClaudeCLI(progress: progress)
+    }
+
+    static let installStart = "Getting Claude Code, which Moe signs in with. It is about 200 MB."
+    static let installFailed = "Moe couldn't download Claude Code, which it needs to sign in to your Claude account. Check your internet connection and try again."
+
+    /// The installer's line, in words for the sheet.
+    nonisolated static func installLine(_ line: String) -> String {
+        var t = line.trimmingCharacters(in: .whitespaces)
+        for mark in ["✓", "›", "✗"] where t.hasPrefix(mark) {
+            t = String(t.dropFirst(mark.count)).trimmingCharacters(in: .whitespaces)
+        }
+        if t.hasPrefix("fetching the installer") { return "Getting Claude Code ready to download…" }
+        if t.hasPrefix("downloading Claude Code") { return "Downloading Claude Code (about 200 MB, a minute or two)…" }
+        if t.hasPrefix("Claude Code") { return t }
+        return installStart
+    }
+
+    /// The approval page's link belongs on the sheet.
+    var showsLink: Bool {
+        switch phase {
+        case .approving, .code: return true
+        default: return false
+        }
+    }
+
+    /// A spinner belongs on the sheet.
+    var isWorking: Bool {
+        switch phase {
+        case .installing, .approving, .finishing: return true
+        default: return false
         }
     }
 
@@ -398,13 +488,25 @@ enum ClaudeSignIn {
         return allowedHosts.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
+    /// A test run may only ever start a fake sign-in tool: the real one opens
+    /// an approval page in the browser of whoever is at this Mac.
+    static func refusesRealTool(process: String, fake: String?) -> Bool {
+        fake == nil && TestHooks.isTestRun(process)
+    }
+
+    /// True when the sign-in has to fetch Claude Code first.
+    static func needsInstall() -> Bool {
+        if TestHooks.env("MOE_CLAUDE_BIN") != nil { return false }
+        return claudePath() == nil
+    }
+
     /// Debug-only override; release searches PATH and the usual places.
     static func claudePath() -> String? {
         if let env = TestHooks.env("MOE_CLAUDE_BIN") { return env }
         // The process's own PATH first, then where the installers put it.
         let home = NSHomeDirectory()
         var dirs = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
-        dirs += ["\(home)/.claude/local", "\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+        dirs += ["\(home)/.claude/local", "\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "\(home)/.bun/bin"]
         for d in dirs {
             let p = d + "/claude"
             if FileManager.default.isExecutableFile(atPath: p) { return p }
@@ -421,6 +523,14 @@ enum ClaudeSignIn {
     static func stripANSI(_ s: String) -> String {
         var out = s.replacingOccurrences(of: "\u{1B}\\][^\u{07}]*\u{07}", with: "", options: .regularExpression)
         out = out.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*m", with: "", options: .regularExpression)
+        // A move along the same line is a space, not a line break. Claude
+        // Code 2.1.x draws the gap between words as a jump to a column
+        // (`Paste\e[8Gcode\e[13Ghere`, measured 2026-11-27 on 2.1.332), and
+        // read as line breaks that became "Paste\ncode\nhere": the prompt
+        // was never recognised, the code box never appeared, and the sheet
+        // sat on its spinner while the browser showed a code with nowhere
+        // to put it.
+        out = out.replacingOccurrences(of: "\u{1B}\\[[0-9]*[CG]", with: " ", options: .regularExpression)
         out = out.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[A-Za-ln-z]", with: "\n", options: .regularExpression)
         return out.replacingOccurrences(of: "\r", with: "")
     }
@@ -505,8 +615,20 @@ enum ClaudeSignIn {
 
     /// The CLI is sitting on its "Paste code here" prompt.
     static func wantsCode(_ tail: String) -> Bool {
-        tail.range(of: "paste code here", options: .caseInsensitive) != nil
-            || tail.range(of: "paste the code", options: .caseInsensitive) != nil
+        let t = squeezed(tail)
+        return t.range(of: "paste code here", options: .caseInsensitive) != nil
+            || t.range(of: "paste the code", options: .caseInsensitive) != nil
+    }
+
+    /// Every run of whitespace as one space, so a phrase drawn across
+    /// cursor moves or wrapped lines still reads as the phrase.
+    static func squeezed(_ s: String) -> String {
+        s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+    }
+
+    /// The CLI said the code it was given was wrong.
+    static func saysInvalidCode(_ text: String) -> Bool {
+        squeezed(text).range(of: "invalid code", options: .caseInsensitive) != nil
     }
 
     /// The last non-empty line asks for a keypress.
@@ -545,6 +667,11 @@ enum ClaudeSignIn {
     /// to `.thisMac` only — `.elsewhere` never configures anything here.
     static func run(event: @escaping (Event) -> Void, configure: Bool = true,
                     destination: Destination = .thisMac) -> Result<Void, Failure> {
+        if refusesRealTool(process: ProcessInfo.processInfo.processName,
+                           fake: TestHooks.env("MOE_CLAUDE_BIN")) {
+            Log.write("sign-in: refused to start the real sign-in tool from a test run")
+            return .failure(.init(message: "Test runs can't start a real sign-in."))
+        }
         guard let claude = claudePath() else {
             return .failure(.init(message: "Claude Code isn't installed on this Mac yet."))
         }
@@ -625,7 +752,7 @@ enum ClaudeSignIn {
                     state.markNeedsCode()
                     Log.write("sign-in: the sign-in tool asks for the code from the page")
                     event(.codeNeeded)
-                } else if state.codeSent, state.textSinceCode.range(of: "invalid code", options: .caseInsensitive) != nil {
+                } else if state.codeSent, saysInvalidCode(state.textSinceCode) {
                     state.markCodeRejected()
                     Log.write("sign-in: code rejected")
                     event(.codeRejected)
@@ -889,11 +1016,14 @@ struct ClaudeSignInSheet: View {
                     )
                     .onSubmit { submit() }
             }
-            if flow.phase == .approving, let url = flow.lastURL {
+            // Also beside the code box: the CLI asks for the code before the
+            // page has been approved, and a browser that never opened leaves
+            // this link as the only way to reach the page.
+            if flow.showsLink, let url = flow.lastURL {
                 SignInLinkBlock(url: url, open: { flow.openURL(url) })
             }
             HStack(spacing: Theme.Space.cosy) {
-                if flow.phase == .approving || flow.phase == .finishing {
+                if flow.isWorking {
                     ProgressView().controlSize(.small)
                 }
                 Spacer()
@@ -930,6 +1060,7 @@ struct ClaudeSignInSheet: View {
     private var title: String {
         switch flow.phase {
         case .idle, .approving: return "Sign in with your Claude account"
+        case .installing:       return "Getting ready to sign in"
         case .code:             return "Paste the code"
         case .finishing:        return "Almost there"
         case .done:             return "Done"
@@ -941,6 +1072,8 @@ struct ClaudeSignInSheet: View {
     private var subtitle: String {
         switch flow.phase {
         case .idle:        return "Moe will open a page in your browser."
+        case .installing(let line):
+            return line + " Then Moe opens the sign-in page in your browser."
         case .approving:   return "Approve in your browser, then come back here."
         case .code(let rejected):
             return rejected
@@ -956,7 +1089,7 @@ struct ClaudeSignInSheet: View {
     @ViewBuilder
     private var buttons: some View {
         switch flow.phase {
-        case .idle, .approving, .finishing:
+        case .idle, .installing, .approving, .finishing:
             quiet("Cancel") { close(signedIn: false) }.keyboardShortcut(.cancelAction)
         case .code:
             quiet("Cancel") { close(signedIn: false) }.keyboardShortcut(.cancelAction)

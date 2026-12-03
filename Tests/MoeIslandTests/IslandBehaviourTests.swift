@@ -7,26 +7,59 @@ struct IslandBehaviourTests {
 
     // MARK: - §2 Hover must not move the target
 
-    /// Hover is how the meeting panel opens, because during a meeting there
-    /// is nothing else to aim at: at rest the tab draws no pixels at all
-    /// (`IslandView.recordingAtRest`), so requiring a click meant clicking an
-    /// invisible strip under the cutout. This was briefly the other way
-    /// round — see §2 in `IslandBehaviour` for why it came back.
-    @Test func hoverOpensTheMeetingPanel() {
-        #expect(IslandBehaviour.hoverEntered(current: .collapsed, meetingOn: true) == .peek)
+    /// Set to open, hovering the folded island opens it. A meeting is no
+    /// different in any choice: "Recording" is drawn beside the cutout now.
+    @Test func eachChoiceDoesItsOwnThing() {
+        #expect(IslandBehaviour.hoverEntered(current: .collapsed, hover: .open) == .peek)
+        #expect(IslandBehaviour.hoverEntered(current: .collapsed, hover: .arrow) == .arrow)
+        #expect(IslandBehaviour.hoverEntered(current: .collapsed, hover: .nothing) == nil)
     }
 
-    /// Outside a meeting hover-to-peek is the whole way in, and stays.
-    @Test func hoverStillPeeksOutsideAMeeting() {
-        #expect(IslandBehaviour.hoverEntered(current: .collapsed, meetingOn: false) == .peek)
+    /// The chat in its own window: only "Open the panel" brings it forward.
+    @Test func onlyOpenBringsTheChatWindowForward() {
+        func f(_ h: NotchHover) -> HoverArrival? {
+            IslandBehaviour.hoverEntered(current: .collapsed, hover: h, chatIsOut: true)
+        }
+        #expect(f(.open) == .chatForward)
+        #expect(f(.arrow) == .arrow)
+        #expect(f(.nothing) == nil)
+    }
+
+    /// Dictation's strip is only ever seen by hovering.
+    @Test func hoveringStillShowsTheDictationStrip() {
+        #expect(IslandBehaviour.hoverEntered(current: .collapsed, hover: .arrow, dictating: true) == .peek)
+        #expect(IslandBehaviour.hoverEntered(current: .collapsed, hover: .open, dictating: true) == .peek)
+        #expect(IslandBehaviour.hoverEntered(current: .collapsed, hover: .nothing, dictating: true) == nil)
+    }
+
+    /// A click opens whatever hovering does: the click rule has no choice in it.
+    @Test func aClickOpensWhateverTheChoice() {
+        #expect(IslandBehaviour.click(current: .collapsed, meetingOn: false) == .open)
+        #expect(IslandBehaviour.click(current: .collapsed, meetingOn: true) == .open)
+    }
+
+    @Test func anOldSwitchIsReadAsMeant() {
+        func read(_ new: String?, _ present: Bool, _ old: Bool?) -> NotchHover {
+            NotchHover.saved(new, present: present, oldHoverOpens: old)
+        }
+        #expect(read(nil, false, true) == .arrow)
+        #expect(read(nil, false, nil) == .arrow)
+        #expect(read(nil, false, false) == .nothing)
+        for h in NotchHover.allCases {
+            #expect(read(h.rawValue, true, true) == h)
+            #expect(read(h.rawValue, true, false) == h)
+        }
+        #expect(read("sideways", true, false) == .arrow)
+        #expect(read(nil, true, false) == .arrow) // not a string at all
     }
 
     /// Hover never shrinks an open panel out from under someone reading it,
     /// and never wakes a hidden one.
     @Test func hoverOnlyEverActsFromCollapsed() {
         for state in [IslandPresentation.hidden, .peek, .expanded] {
-            #expect(IslandBehaviour.hoverEntered(current: state, meetingOn: false) == nil)
-            #expect(IslandBehaviour.hoverEntered(current: state, meetingOn: true) == nil)
+            for h in NotchHover.allCases {
+                #expect(IslandBehaviour.hoverEntered(current: state, hover: h) == nil)
+            }
         }
     }
 
@@ -217,17 +250,16 @@ struct IslandBehaviourTests {
 @Suite struct IslandHoverWhileWorkingTests {
 
     @Test func hoverOpensThePeekWhateverMoeIsDoing() {
-        // The only inputs left are the presentation and the meeting flag;
-        // acting, driving and browsing cannot be passed, let alone refused.
-        #expect(IslandBehaviour.hoverEntered(current: .collapsed, meetingOn: false) == .peek)
-        #expect(IslandBehaviour.hoverEntered(current: .collapsed, meetingOn: true) == .peek)
+        // Acting, driving, browsing and meetings cannot be passed, let
+        // alone refused.
+        #expect(IslandBehaviour.hoverEntered(current: .collapsed, hover: .open) == .peek)
     }
 
     @Test func thePanelOnlyOpensFromCollapsed() {
         // Must not re-open something already open, or re-promote a meeting
         // tab mid-press.
         for state in [IslandPresentation.peek, .expanded, .hidden] {
-            #expect(IslandBehaviour.hoverEntered(current: state, meetingOn: false) == nil,
+            #expect(IslandBehaviour.hoverEntered(current: state, hover: .open) == nil,
                     "\(state)")
         }
     }
@@ -281,5 +313,15 @@ struct IslandBehaviourTests {
         // or it is decoration.
         #expect(separation(hue(0x3FC8B4), hue(0x73D9B3)) < 30,
                 "the old driving colour was 14° from speaking")
+    }
+}
+
+/// Selecting text in a hover panel (2026-11-29).
+@Suite struct IslandTextInUseTests {
+    @Test func aPanelTheCursorLeftWaitsForTheTextThenFolds() {
+        #expect(IslandBehaviour.hoverLeft(cursorOverIsland: true, textInUse: false) == .stay)
+        #expect(IslandBehaviour.hoverLeft(cursorOverIsland: true, textInUse: true) == .stay)
+        #expect(IslandBehaviour.hoverLeft(cursorOverIsland: false, textInUse: true) == .wait)
+        #expect(IslandBehaviour.hoverLeft(cursorOverIsland: false, textInUse: false) == .fold)
     }
 }

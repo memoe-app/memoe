@@ -96,7 +96,10 @@ enum ChromeExtension {
         }
         static let pageFallback = "If the Extensions page didn't open, type chrome://extensions into Chrome's address bar."
         static let offNote = "Off: Moe won't use your Chrome. The extension stays in Chrome until you remove it there — Chrome › Extensions › Memoe › Remove."
-        static let noChrome = "Install Google Chrome first — Moe works in your Chrome through an extension, and this Mac has no Chrome to add it to."
+        static let noChrome = "Install Google Chrome first (or Brave, Edge or Chromium) — Moe works in your browser through an extension, and this Mac has no Chrome-family browser to add it to."
+        static let profilesLabel = "Connected in"
+        static let pickLabel = "Moe works in"
+        static let pickNewest = "The one you opened last"
         static let update = "A newer Memoe extension came with this version of Memoe. Click Update, then Reload on Memoe in Chrome's Extensions page."
     }
 }
@@ -116,6 +119,31 @@ struct ChromeLaneReport: Decodable, Equatable, Sendable {
     }
     let warnings: [Warning]
     let error: String?
+    /// One per connected browser profile (a Hermes from before 2026-11-25
+    /// sends none, and a connected one then counts as one).
+    struct Profile: Decodable, Equatable, Sendable, Identifiable {
+        let key: String
+        var browser: String? = nil
+        var browserName: String? = nil
+        var profile: String? = nil
+        var version: String? = nil
+        var id: String { key }
+
+        /// "Work", "Google Chrome", "Brave · Personal".
+        var label: String {
+            let browser = browserName ?? self.browser ?? "Chrome"
+            guard let profile, !profile.isEmpty else { return browser }
+            return self.browser == "chrome" || self.browser == nil ? profile : "\(browser) · \(profile)"
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case key, browser, browserName = "browser_name", profile, version
+        }
+    }
+    var profiles: [Profile] = []
+    /// The profile Moe drives now, and the one picked here (nil: newest).
+    var activeProfile: String? = nil
+    var preferredProfile: String? = nil
     /// The pinned Hermes's `extensions/chrome`, which the staged copy must match.
     let source: String?
     /// What the connected extension said in its hello: which build it is.
@@ -123,6 +151,21 @@ struct ChromeLaneReport: Decodable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case hostInstalled = "host_installed", enabled, connected, warnings, error, source, `extension`
+        case profiles, activeProfile = "active_profile", preferredProfile = "preferred_profile"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        hostInstalled = try c.decode(Bool.self, forKey: .hostInstalled)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        connected = try c.decode(Bool.self, forKey: .connected)
+        warnings = try c.decode([Warning].self, forKey: .warnings)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+        `extension` = try c.decodeIfPresent(Extension.self, forKey: .extension)
+        profiles = (try? c.decodeIfPresent([Profile].self, forKey: .profiles)) ?? []
+        activeProfile = try? c.decodeIfPresent(String.self, forKey: .activeProfile)
+        preferredProfile = try? c.decodeIfPresent(String.self, forKey: .preferredProfile)
     }
 
     static func parse(_ stdout: String) -> ChromeLaneReport? {
@@ -201,19 +244,24 @@ final class ChromeExtensionModel: ObservableObject {
         var configure: @Sendable ([String]) -> Result<String, BrainSetup.Failure>
         /// Is the staged folder on disk.
         var stagedExists: () -> Bool
-        /// Is Google Chrome installed (Launch Services knows `com.google.Chrome`).
+        /// Is any Chromium-family browser installed (`ChromiumBrowser.all`):
+        /// Google Chrome, Chrome Beta or Canary, Chromium, Brave or Edge.
         var chromeInstalled: () -> Bool
         /// Does the staged folder hold the same files as this Hermes's
         /// `extensions/chrome` (its path, from the status line)?
         var stagedMatches: (String) -> Bool
-        /// Open a URL in Google Chrome; false when there is no Chrome.
+        /// Open a URL in Google Chrome, else the first other Chromium-family
+        /// browser installed; false when there is none.
         var openInChrome: (URL) -> Bool
         var revealInFinder: (URL) -> Void
         /// Add the store and dev origins to Chrome's host manifest when it
         /// lacks one (`ChromeHostManifest.heal`).
-        var healHost: @Sendable () -> ChromeHostManifest.Heal = { ChromeHostManifest.heal() }
+        var healHost: @Sendable () -> ChromeHostManifest.Heal = { ChromeHostManifest.healAll() }
         /// `ChromeLaneFacts.live()`.
         var facts: @Sendable () -> ChromeLaneFacts = { ChromeLaneFacts.live() }
+        /// The lane went on, off, connected or not: rewrite the model's list
+        /// of what is connected (`ConnectionsModel.refreshBrainContext`).
+        var laneChanged: () -> Void = { ConnectionsModel.refreshBrainContext() }
     }
     var seams: Seams
     private let demo: Bool
@@ -277,7 +325,22 @@ final class ChromeExtensionModel: ObservableObject {
     var word: String {
         if needsUpdate { return "Update available" }
         if fileAccessWarning != nil { return "Connected · one thing to check" }
+        if state == .connected, profiles.count > 1 { return "Connected · \(profiles.count) profiles" }
         return state.word
+    }
+
+    /// The connected browser profiles, when the Hermes says (each starts its own host).
+    var profiles: [ChromeLaneReport.Profile] { state == .connected ? (report?.profiles ?? []) : [] }
+
+    /// Which profile Moe works in when several are connected: `key`, or ""
+    /// for the one opened most recently. Written to Hermes's config.
+    func setPreferredProfile(_ key: String) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        let run = seams.configure
+        if case .failure(let f) = await ScriptRunner.offMain({ run(["--set-chrome-profile", key]) }) { note = f.message }
+        await refresh()
     }
 
     var fileAccessWarning: String? {
@@ -299,13 +362,25 @@ final class ChromeExtensionModel: ObservableObject {
         let result = await ScriptRunner.offMain { run(["--chrome-extension-status"]) }
         switch result {
         case .success(let out):
-            if let r = ChromeLaneReport.parse(out) { report = r }
+            if let r = ChromeLaneReport.parse(out) {
+                report = r
+                // The model's list of what is connected names this lane
+                // (hermes-connections.py), from the switch and "connected"
+                // alone: rewrite it the moment either changes, not on
+                // sync.sh's next ten-minute tick.
+                let lane = r.enabled ? (r.connected ? "connected" : "on") : "off"
+                if lane != lastBriefLane {
+                    lastBriefLane = lane
+                    seams.laneChanged()
+                }
+            }
         case .failure(let f):
             note = f.message
         }
     }
 
     private var poll: Task<Void, Never>?
+    private var lastBriefLane: String?
 
     /// Every 3 s while the Chrome row is on screen: the person is in Chrome
     /// clicking Load unpacked, and the row should turn green when they do.
@@ -394,15 +469,14 @@ extension ChromeExtensionModel.Seams {
         stagedExists: {
             FileManager.default.fileExists(atPath: ChromeExtension.stagedFolder.appendingPathComponent("manifest.json").path)
         },
-        chromeInstalled: {
-            NSWorkspace.shared.urlForApplication(withBundleIdentifier: ChromeExtension.chromeBundleID) != nil
-        },
+        chromeInstalled: { !ChromiumBrowser.installedNow.isEmpty },
         stagedMatches: { source in
             ChromeExtension.treeDigest(URL(fileURLWithPath: source, isDirectory: true))
                 == ChromeExtension.treeDigest(ChromeExtension.stagedFolder)
         },
         openInChrome: { url in
-            guard let chrome = NSWorkspace.shared.urlForApplication(withBundleIdentifier: ChromeExtension.chromeBundleID)
+            guard let chrome = ChromiumBrowser.installedNow.lazy
+                .compactMap({ NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0.bundleID) }).first
             else { return false }
             let cfg = NSWorkspace.OpenConfiguration()
             cfg.activates = true

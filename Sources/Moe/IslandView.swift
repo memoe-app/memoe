@@ -32,6 +32,10 @@ struct IslandView: View {
     /// beside the capsule (`MicIndicatorWatch`). Memoe's own microphone is
     /// counted without being told (`indicatorLive`).
     var micOpenSomewhere = false
+    /// The pointer is on the folded island and the arrow is out
+    /// (`NotchIsland.arrowOut`). Drawn only: the folded island's clicks are
+    /// the hosting view's, so a click on the arrow is a click on the notch.
+    var showsArrow = false
     let contentSize: CGSize
     /// The half-typed question. Held outside the view so the clock that
     /// folds a self-opened panel can see it — docs/PANEL-FINDINGS.md §7.
@@ -84,6 +88,7 @@ struct IslandView: View {
     /// back — the panel you opened to read the room reopened on your own
     /// conversation for the rest of the call.
     @State private var chosenPage: MeetingPage?
+    @State private var copiedTranscript = false
     private var meetingPage: MeetingPage {
         get { chosenPage ?? (conductor.meeting.isRecording ? .transcript : .chat) }
         nonmutating set { chosenPage = newValue }
@@ -112,9 +117,16 @@ struct IslandView: View {
     /// The two ears either side of the folded notch (`IslandEars`): Moe's
     /// presence, your voice, and anything it has to tell you. Internal so the
     /// tests can read them off a real view.
+    /// A handed-off job as an island row (`Conductor.handoffParts`).
+    static func handoffRow(_ h: Handoff, now: Date = Date()) -> IslandChat.Row {
+        let p = Conductor.handoffParts(h, now: now)
+        return .handoff(id: "handoff:" + h.id, label: p.label, status: p.status, detail: p.detail,
+                        over: h.state.isOver)
+    }
+
     var ears: (left: IslandEars.Left?, right: IslandEars.Right?) {
         IslandEars.of(Self.earInputs(conductor, open: isOpen, waiting: attentionWaiting,
-                                     capsule: capsule != nil))
+                                     capsule: capsule != nil, arrow: showsArrow))
     }
 
     /// Whether macOS may be drawing its microphone pill round the capsule
@@ -138,8 +150,9 @@ struct IslandView: View {
     /// What the ears are decided from. Static so `NotchIsland` sizes the
     /// click target from exactly what this view draws.
     static func earInputs(_ c: Conductor, open: Bool, waiting: Bool,
-                          capsule: Bool = false) -> IslandEars.Inputs {
+                          capsule: Bool = false, arrow: Bool = false) -> IslandEars.Inputs {
         var i = IslandEars.Inputs()
+        i.arrow = arrow
         i.capsule = capsule
         if capsule, c.dictation == .off, busy(c) {
             i.workingWord = c.workingStep?.isEmpty == false ? "Working" : "Thinking"
@@ -162,6 +175,7 @@ struct IslandView: View {
         if c.meeting == .off, !dictationOn, let n = c.noticePeek { i.noticeLine = NoticeTab.earLine(n) }
         i.waiting = waiting
         if let app = c.drivingApp { i.driving = "Using \(app)" } else if c.browsing { i.driving = "Browsing" }
+        i.jobs = c.handoffSummary()
         return i
     }
 
@@ -185,8 +199,18 @@ struct IslandView: View {
     }
 
     /// How far each ear reaches past the notch's edge.
-    static func earReach(_ e: (left: IslandEars.Left?, right: IslandEars.Right?)) -> (left: CGFloat, right: CGFloat) {
-        (IslandEars.reach(e.left, measure: earMeasure), IslandEars.reach(e.right, measure: earMeasure))
+    static func earReach(_ e: (left: IslandEars.Left?, right: IslandEars.Right?),
+                         arrow: Bool = false, rightLimit: CGFloat) -> (left: CGFloat, right: CGFloat) {
+        (IslandEars.reach(e.left, measure: earMeasure),
+         IslandEars.rightReach(e.right, arrow: arrow, limit: rightLimit, measure: earMeasure))
+    }
+
+    /// The most the right side may reach past the cutout: a capsule's cap,
+    /// or the window's edge. `notchWidth` is what is drawn (`drawnNotch`).
+    static func rightLimit(capsule: NotchGeometry.CapsuleCutout?, indicatorLive: Bool,
+                           notchWidth: CGFloat) -> CGFloat {
+        capsule.map { CapsuleIsland.rightLimit($0, indicatorLive: indicatorLive) }
+            ?? IslandEars.windowReach - notchWidth / 2
     }
 
     /// Something just arrived (`Conductor.noticePeek`). Never during a
@@ -201,7 +225,9 @@ struct IslandView: View {
     /// How far each side reaches past the cutout. A capsule's growth is
     /// capped (`CapsuleIsland.maximumLeftReach`); a notch's ears are not.
     private var reach: (left: CGFloat, right: CGFloat) {
-        let r = Self.earReach(ears)
+        let r = Self.earReach(ears, arrow: showsArrow,
+                              rightLimit: Self.rightLimit(capsule: capsule, indicatorLive: indicatorLive,
+                                                          notchWidth: drawnNotch.width))
         guard let capsule else { return r }
         return CapsuleIsland.reach(capsule, left: r.left, right: r.right, indicatorLive: indicatorLive)
     }
@@ -209,7 +235,7 @@ struct IslandView: View {
     /// How far the folded island runs each side of the cutout's centre.
     /// On a capsule that is `CapsuleIsland.folded`, which steps round the
     /// system's microphone pill.
-    private var foldedExtent: (left: CGFloat, right: CGFloat) {
+    var foldedExtent: (left: CGFloat, right: CGFloat) {
         let r = reach
         guard let capsule else { return (drawnNotch.width / 2 + r.left, drawnNotch.width / 2 + r.right) }
         let f = CapsuleIsland.folded(capsule, leftReach: r.left, rightReach: r.right,
@@ -237,7 +263,7 @@ struct IslandView: View {
 
     /// Folded, the notch and the ears that are out — not the blank menu bar
     /// on the side without one. Open, the whole frame.
-    private var hitShape: IslandHitShape {
+    var hitShape: IslandHitShape {
         let base = NotchGeometry.targetWidth(for: notchSize)
         // A capsule's open card floats: the strip above it is the menu
         // bar's, except the column over the camera (`NotchIsland.hoverLift`).
@@ -321,20 +347,25 @@ struct IslandView: View {
     /// notice slides out from behind the notch and back in again.
     private var earsView: some View {
         let e = ears
-        let r = Self.earReach(e)
+        let r = reach
         let n = drawnNotch
+        let cut = r.right + 0.5 < IslandEars.reach(e.right, arrow: showsArrow, measure: Self.earMeasure)
         return ZStack(alignment: .top) {
             ear(trailing: false, reach: r.left, height: n.height, notchWidth: n.width) {
                 if let l = e.left { leftEar(l) }
             }
-            ear(trailing: true, reach: r.right, height: n.height, notchWidth: n.width) {
+            ear(trailing: true, reach: r.right, cut: cut, height: n.height, notchWidth: n.width) {
                 if let rt = e.right { rightEar(rt) }
+                if showsArrow { arrowButton }
             }
         }
         .allowsHitTesting(false)
     }
 
-    private func ear<C: View>(trailing: Bool, reach: CGFloat, height: CGFloat, notchWidth: CGFloat,
+    /// `cut`: the contents are longer than `reach` allows, so their text
+    /// shortens instead of running off the end.
+    private func ear<C: View>(trailing: Bool, reach: CGFloat, cut: Bool = false,
+                              height: CGFloat, notchWidth: CGFloat,
                               @ViewBuilder _ content: () -> C) -> some View {
         let width = reach > 0 ? IslandEars.overlap + reach : 0
         let inner = notchWidth / 2 - IslandEars.overlap
@@ -346,7 +377,9 @@ struct IslandView: View {
             .fill(Color.black)
             .overlay(alignment: trailing ? .leading : .trailing) {
                 HStack(spacing: IslandEars.gap) { content() }
-                    .fixedSize()
+                    .fixedSize(horizontal: !cut, vertical: true)
+                    .frame(width: cut ? max(reach - IslandEars.innerPad - IslandEars.outerPad, 0) : nil,
+                           alignment: .trailing)
                     .padding(trailing ? .leading : .trailing, IslandEars.overlap + IslandEars.innerPad)
                     .padding(trailing ? .trailing : .leading, IslandEars.outerPad)
                     .transition(.opacity)
@@ -383,11 +416,15 @@ struct IslandView: View {
                 }
             }
             .overlay(alignment: .trailing) {
-                if let rt = e.right, r.right > 0 {
-                    HStack(spacing: IslandEars.gap) { rightEar(rt) }
+                if e.right != nil || showsArrow, r.right > 0 {
+                    HStack(spacing: IslandEars.gap) {
+                        if let rt = e.right { rightEar(rt) }
+                        if showsArrow { arrowButton }
+                    }
                         .padding(.leading, IslandEars.innerPad)
                         .padding(.trailing, IslandEars.outerPad)
-                        .frame(width: r.right, height: frame.height, alignment: .leading)
+                        .frame(width: r.right, height: frame.height,
+                               alignment: showsArrow || rightIsStop ? .trailing : .leading)
                         .clipped()
                         .transition(.opacity)
                 }
@@ -441,11 +478,30 @@ struct IslandView: View {
         case .driving(let words)?: parts.append(words)
         case .meeting(let line)?: parts.append(line)
         case .working(let word, _)?: parts.append(word)
+        case .jobs(let line)?: parts.append(line)
         // A capsule at rest draws no dot for it; VoiceOver still says it.
         case .presence?, nil: if capsule != nil, attentionWaiting, e.left == nil { parts.append("Something is waiting for you") }
         }
         if parts.isEmpty, isWorking { parts.append("Working") }
         return parts.isEmpty ? "Idle" : parts.joined(separator: ", ")
+    }
+
+    /// Stop is laid out from the outer end with the arrow or without. A cut
+    /// name does not fill its room, so switching ends moved Stop by 3.5 pt.
+    private var rightIsStop: Bool {
+        if case .driving? = ears.right { return true } else { return false }
+    }
+
+    /// Fixed in size, so a long line beside it ends in "…" and it stays whole.
+    private var arrowButton: some View {
+        Image(systemName: "chevron.down")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(.white.opacity(0.93))
+            .frame(width: IslandEars.arrowSize, height: IslandEars.arrowSize)
+            .background(Circle().fill(Color.white.opacity(0.14)))
+            .fixedSize()
+            .transition(.opacity)
+            .accessibilityHidden(true)
     }
 
     private func earText(_ s: String) -> some View {
@@ -528,11 +584,17 @@ struct IslandView: View {
                 .padding(.horizontal, IslandEars.stopPad)
                 .padding(.vertical, 2)
                 .background(Capsule().fill(Color.white.opacity(0.16)))
+                .fixedSize()
         case .meeting(let line):
             earText(line)
         case .working(let word, let ring):
             if ring { workingRing }
             earText(word)
+        case .jobs(let line):
+            // White, like every mark on the folded island (2026-10-15).
+            Circle().fill(Color.white.opacity(0.8))
+                .frame(width: IslandEars.dotSize, height: IslandEars.dotSize)
+            earText(line)
         }
     }
 
@@ -894,7 +956,7 @@ struct IslandView: View {
             voiced: c.voicedTurnID != nil, replyPaused: c.replyHeldByKey,
             answerPlayable: answer.map { $0.role == .moe && c.canPlayReply($0) } ?? false,
             answerShown: answer?.role == .moe,
-            driving: driving)
+            driving: driving, speakingSpeed: c.config.speakingSpeed)
     }
 
     /// The compact card (2026-11-12, a floating capsule only): Moe is
@@ -1118,7 +1180,9 @@ struct IslandView: View {
     static func chatRows(_ c: Conductor, statusOnce: Bool = false,
                          openSteps: Set<String> = []) -> [IslandChat.Row] {
         var rows: [IslandChat.Row] = []
-        for turn in c.turns.suffix(40) {
+        let shown = c.turns.suffix(40)
+        let pinnedUnder = Set(shown.map { $0.id.uuidString })
+        for turn in shown {
             let id = turn.id.uuidString
             switch turn.role {
             case .you:
@@ -1131,18 +1195,33 @@ struct IslandView: View {
                                        lines: openSteps.contains(sid) ? stepLines(turn) : []))
                 }
                 if !turn.noted.isEmpty { rows.append(.noted(id: id + ":noted", count: turn.noted.count)) }
+                // The jobs this reply handed off, live, right under it.
+                for h in c.handoffs where h.replyTurn == id {
+                    rows.append(Self.handoffRow(h))
+                }
             case .system:
                 if !turn.text.isEmpty { rows.append(.system(id: id, text: turn.text)) }
             }
             let actions = c.actions(for: turn)
             if !actions.isEmpty { rows.append(.actions(id: id + ":actions", labels: actions.map(\.label))) }
         }
+        // Still running, but handed off from a reply not on this card (another
+        // conversation, or further back): listed at the foot, so opening the
+        // island from its "1 job running" marker always shows what is running.
+        for h in c.runningHandoffs where !pinnedUnder.contains(h.replyTurn) {
+            rows.append(Self.handoffRow(h))
+        }
         if !c.partial.isEmpty { rows.append(.you(id: "partial", text: c.partial, live: true)) }
+        if let note = IslandChat.hearingNoteRow(c.hearingNote) { rows.append(note) }
         // The step while Moe works, unless its answer is already streaming
         // into the last row, which says the same thing better.
         let answering = c.turns.last.map { $0.role == .moe && $0.isStreaming && !$0.text.isEmpty } ?? false
         if let queued = c.queuedTyped { rows.append(.queued(text: queued)) }
-        if busy(c), !answering {
+        if busy(c), let quiet = c.noProgressLabel {
+            // Nothing real for 90 s: said, in amber, even under an answer
+            // that had started streaming — gone quiet is gone quiet.
+            rows.append(.stalled(label: quiet))
+        } else if busy(c), !answering {
             let step = c.workingStep.flatMap { $0.isEmpty ? nil : WorkingRow.label(step: $0) }
             // Before the first step, the word. The owner, 2026-09-25: a bare
             // "…" read as nothing, not as Moe thinking.
@@ -1180,6 +1259,7 @@ struct IslandView: View {
                                  updateShowing: Bool, width: Double, notch: CGSize) -> Dropdown.Contents {
         let banners = NotchIsland.bannerContents(c, accessibility: accessibility, updateShowing: updateShowing,
                                                  width: width, notch: notch)
+        let bannerRows = ConversationPanel.banners(banners, width: width, wraps: IslandTextMeasure.wraps)
         return Dropdown.Contents(
             chat: chatRows(c, statusOnce: banners.chromeInBand && NotchGeometry.isCapsule(notch),
                            openSteps: draft.openSteps),
@@ -1191,8 +1271,22 @@ struct IslandView: View {
             fieldText: Double(ComposerEditor.height(draft.text, size: 13, lineHeight: 17, maxLines: 4,
                                                     width: Dropdown.Metric.width - 36 - 102,
                                                     wraps: IslandTextMeasure.wraps)),
-            banners: ConversationPanel.banners(banners, width: width, wraps: IslandTextMeasure.wraps),
+            banners: bannerRows + replyRow(c, inBand: banners.chromeInBand, afterBanners: bannerRows > 0),
             statusInBand: banners.chromeInBand)
+    }
+
+    /// The "Replying to this" bar, or the "Back to …" chip, as the panel's
+    /// height must count them. It counted neither, so with a reply open the
+    /// panel came out a bar short: the header was pushed up under the notch
+    /// and the field cut off at the bottom (the owner, 2026-12-03, with two
+    /// screenshots). Drawn heights: the bar is the Cancel button plus 5 pt
+    /// above and below, the chip an 11 pt line plus 4 pt.
+    static func replyRow(_ c: Conductor, inBand: Bool, afterBanners: Bool) -> Double {
+        let row: Double
+        if c.replyingTo != nil { row = 34 }
+        else if c.showsNoticeReturn, c.noticeReturn != nil { row = 24 }
+        else { return 0 }
+        return row + (inBand ? 0 : ConversationPanel.Metric.chromeDrop) + (afterBanners ? Dropdown.Metric.gap : 0)
     }
 
     /// The conversation's frame: its rows, or less when the cards and the
@@ -1213,6 +1307,12 @@ struct IslandView: View {
 
     /// Messages whose More was pressed, by row id.
     @State private var expandedRows: Set<String> = []
+    /// The meeting panel is following its newest line (false once the
+    /// person has scrolled back to read).
+    @State private var meetingFollows = true
+
+    /// Whether the chat keeps itself on the newest words (`ChatFollow`).
+    @State private var follow = ChatFollow()
 
     private var chatView: some View { chatView(fill: false) }
 
@@ -1279,17 +1379,28 @@ struct IslandView: View {
                     ], startPoint: .top, endPoint: .bottom)
                 }
             }
-            .onAppear { scrollToNewest(proxy) }
+            // The person scrolled: stop following until the next message
+            // (the owner, 2026-11-15: scrolling mid-answer "gets stuck" —
+            // every new word and every step snapped the view back).
+            .onScrollPhaseChange { _, phase in follow.scrolled(byHand: phase == .interacting || phase == .tracking) }
+            .onAppear { follow.reset(); scrollToNewest(proxy) }
             .onChange(of: conductor.turns.count) { _, _ in
+                follow.reset()
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("chatEnd", anchor: .bottom) }
             }
             // An answer as it grows: its start pinned to the top once it is
             // taller than the frame, so it reads down rather than each new
             // word pulling the reader to the bottom. A short one cannot
             // scroll that far, so it still ends up pinned to the newest.
-            .onChange(of: conductor.turns.last?.text) { _, _ in scrollToNewest(proxy) }
-            .onChange(of: conductor.partial) { _, _ in proxy.scrollTo("chatEnd", anchor: .bottom) }
-            .onChange(of: conductor.workingStep) { _, _ in proxy.scrollTo("chatEnd", anchor: .bottom) }
+            .onChange(of: conductor.turns.last?.text) { _, _ in
+                if follow.following { scrollToNewest(proxy) }
+            }
+            .onChange(of: conductor.partial) { _, _ in
+                if follow.following { proxy.scrollTo("chatEnd", anchor: .bottom) }
+            }
+            .onChange(of: conductor.workingStep) { _, _ in
+                if follow.following { proxy.scrollTo("chatEnd", anchor: .bottom) }
+            }
         }
     }
 
@@ -1367,8 +1478,63 @@ struct IslandView: View {
             Text(text)
                 .font(.system(size: IslandChat.systemSize))
                 .foregroundStyle(.white.opacity(0.42))
+                .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+        case .handoff(_, let label, let status, let detail, let over):
+            HStack(spacing: 7) {
+                Image(systemName: over ? "checkmark.circle" : "arrow.triangle.branch")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white.opacity(over ? 0.35 : 0.6))
+                    .accessibilityHidden(true)
+                // The status ("Running · 4m") never gives way; the label
+                // takes up to half the row, and the step what is left.
+                Text(label)
+                    .font(.system(size: IslandChat.systemSize))
+                    .foregroundStyle(.white.opacity(over ? 0.38 : 0.62))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 200, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                Text("— " + status)
+                    .font(.system(size: IslandChat.systemSize, weight: .medium))
+                    .foregroundStyle(.white.opacity(over ? 0.45 : 0.75))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .layoutPriority(2)
+                if !detail.isEmpty {
+                    Text("· " + detail)
+                        .font(.system(size: IslandChat.systemSize))
+                        .foregroundStyle(.white.opacity(0.45))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .frame(height: IslandChat.stepsLine)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        case .stalled(let label):
+            VStack(alignment: .leading, spacing: IslandChat.stepsGap) {
+                HStack(spacing: 8) {
+                    Circle().fill(Theme.Island.amber).frame(width: 5, height: 5)
+                        .modifier(Breathing())
+                    Text(label)
+                        .font(.system(size: IslandChat.moeSize))
+                        .foregroundStyle(Theme.Island.amber)
+                        .lineLimit(1)
+                }
+                .frame(height: IslandChat.moeLine)
+                HStack(spacing: 6) {
+                    islandSmallButton("Stop", symbol: "stop.fill") { conductor.stopEverything() }
+                    islandSmallButton("Try again", symbol: "arrow.clockwise") {
+                        conductor.tryAgainAfterNoProgress()
+                    }
+                }
+                .frame(height: IslandChat.actionsLine)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Moe is working, \(label)")
         case .working(let label):
             HStack(spacing: 8) {
                 Circle().fill(toneColour(status.tone)).frame(width: 5, height: 5)
@@ -1386,6 +1552,25 @@ struct IslandView: View {
                 }
             }
         }
+    }
+
+    /// A small capsule button on the notch card, drawn like `ReplyActionRow`'s
+    /// secondary ones: Stop and Try again under "No progress for 1:40".
+    private func islandSmallButton(_ title: String, symbol: String,
+                                   action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 8.5, weight: .bold))
+                Text(title).font(.system(size: 11.5, weight: .semibold))
+            }
+            .foregroundStyle(.white.opacity(0.85))
+            .padding(.horizontal, 10)
+            .frame(height: 24)
+            .background(Capsule().fill(.white.opacity(0.1)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 
     /// What Moe did, folded under its answer: "3 steps · 48 s ›". A click
@@ -1420,6 +1605,7 @@ struct IslandView: View {
                             .font(.system(size: 11.5))
                             .foregroundStyle(.white.opacity(0.5))
                             .lineLimit(1)
+                            .textSelection(.enabled)
                             .frame(height: IslandChat.stepLine)
                     }
                     if let line = WorkingRow.thinkingLine(turn.thinking) {
@@ -1428,6 +1614,7 @@ struct IslandView: View {
                             .foregroundStyle(.white.opacity(0.42))
                             .lineLimit(1)
                             .truncationMode(.tail)
+                            .textSelection(.enabled)
                             .frame(height: IslandChat.stepLine)
                             .help("Moe's thinking — the whole of it is in the Memoe window")
                     }
@@ -1614,6 +1801,19 @@ struct IslandView: View {
             }
             .help("Read this aloud")
             .accessibilityLabel("Read this aloud")
+        case .speed(let rate):
+            Button { conductor.setSpeakingSpeed(SpeakingSpeed.next(after: rate)) } label: {
+                Text(SpeakingSpeed.label(rate))
+                    .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                    .foregroundStyle(Theme.Island.ink)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(Color.white.opacity(rate == 1 ? 0.08 : 0.16)))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Speaking speed \(SpeakingSpeed.label(rate)). Click for the next: 1×, 1.2×, 1.5×, 1.7×, 2×")
+            .accessibilityLabel("Speaking speed")
+            .accessibilityValue(SpeakingSpeed.label(rate))
         case .openChat:
             TrayButton(icon: "macwindow", style: .plain) { handOff() }
                 .help("Open the whole conversation in the Memoe window (⌘J)")
@@ -1803,8 +2003,11 @@ struct IslandView: View {
     /// `NotchIsland`, which has to know how many lines it wraps to.
     static func callOfferSentence(_ conductor: Conductor) -> String? {
         guard let offer = conductor.meetingOffer else { return nil }
-        let mode = conductor.config.meetingAutoDetect
-        return MeetingOfferText.title(offer.app) + " — "
+        // From the offer itself, which is what the buttons under it are
+        // chosen from: a countdown reads as one whatever the setting has
+        // been changed to since it began.
+        let mode: DetectMode = offer.countdown != nil ? .auto : .ask
+        return MeetingOfferText.title(offer.app) + ". "
             + MeetingOfferText.body(offer.app, mode: mode, countdown: offer.countdown)
     }
 
@@ -1893,7 +2096,9 @@ struct IslandView: View {
     /// The ⋯ and the meeting's icons, as the conversation's tray: what
     /// changes the recording stays out even with the ⋯ shut.
     private var meetingTrayRow: some View {
-        let controls = meetingTray
+        // Stop is not in here any more: it has its own named button beside
+        // the ⋯ (`meetingStopPill`).
+        let controls = meetingTray.filter { $0 != .stop }
         let shown = trayOpen ? controls : MeetingTray.outside(controls)
         return HStack(spacing: 6) {
             Spacer(minLength: 0)
@@ -1901,10 +2106,151 @@ struct IslandView: View {
             TrayButton(icon: "ellipsis", style: trayOpen ? .lit : .quiet) {
                 withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.8)) { trayOpenByHand.toggle() }
             }
-            .help(trayOpen ? "Hide the controls" : "Mark, off the record, screenshot, stop")
+            .help(trayOpen ? "Hide the controls" : "Mark, off the record, screenshot")
             .accessibilityLabel(trayOpen ? "Hide the meeting controls" : "Show the meeting controls")
         }
         .frame(height: Dropdown.Metric.controls)
+    }
+
+    // MARK: The meeting panel's three pages
+
+    /// The conversation, a block per turn of speech: who, when, and what
+    /// they said, across the panel's whole width (`LiveTranscript.blocks`).
+    @ViewBuilder private var meetingTranscriptPage: some View {
+        let blocks = LiveTranscript.blocks(conductor.meetingShown, preview: conductor.meetingPreview)
+        if blocks.isEmpty {
+            emptyNote(conductor.meetingHealth.isEmpty
+                      ? "Listening. What is said shows up here as it is said."
+                      : conductor.meetingHealth)
+        }
+        ForEach(blocks) { block in
+            let tint = block.speaker.isYou ? Self.youTint : Self.themTint
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(LiveTranscript.who(block.speaker))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(tint.opacity(block.provisional ? 0.6 : 1))
+                    Text(Timeline.clock(block.start))
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.28))
+                }
+                Text(block.text)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.white.opacity(block.provisional ? 0.45 : 0.88))
+                    .lineSpacing(2)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    /// What people have agreed to do, by person, as the meeting's own page
+    /// lists it afterwards (`MeetingPage.groups`).
+    @ViewBuilder private var meetingTodoPage: some View {
+        if conductor.meetingLiveActions.isEmpty {
+            emptyNote("Nothing agreed yet. When someone says they'll do something, it shows up here.")
+        }
+        ForEach(MoeMeeting.MeetingPage.groups(conductor.meetingLiveActions), id: \.who) { group in
+            VStack(alignment: .leading, spacing: 5) {
+                Text(group.who)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(group.who == "You" ? Self.youTint : Self.amber)
+                ForEach(group.items, id: \.index) { entry in
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
+                            .frame(width: 9, height: 9)
+                            .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+                            .accessibilityHidden(true)
+                        Text(entry.text)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .lineSpacing(2)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    /// Asking Moe, as a chat: your question on the right in a bubble, the
+    /// answer on the left, the way the island's own conversation reads.
+    /// It was the transcript's row with "YOU" and "MOE" in the gutter,
+    /// which made a question look like something said in the meeting.
+    @ViewBuilder private var meetingChatPage: some View {
+        if conductor.turns.isEmpty && conductor.partial.isEmpty {
+            emptyNote("Ask Moe anything about the call. Nobody on it can hear, and Moe has the transcript so far.")
+        }
+        ForEach(conductor.turns.suffix(30)) { turn in
+            Group {
+                switch turn.role {
+                case .you:
+                    youBubble(turn.text, live: false)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                case .moe:
+                    if turn.text.isEmpty {
+                        Text("Thinking…")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.4))
+                    } else {
+                        ReplyView(turn.text, style: .island(openWindow: nil))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                default:
+                    Text(turn.text)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.42))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .id(turn.id)
+        }
+        if !conductor.partial.isEmpty {
+            youBubble(conductor.partial, live: true)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+    }
+
+    /// **Stop**, in a word, always in view.
+    ///
+    /// It was a red square inside the ⋯, which is to say it was nowhere:
+    /// the owner, recording his first test meeting, "I don't see a clean
+    /// way to end it. I don't even see anywhere to do that." The one thing
+    /// everybody needs from a recording is the way out of it.
+    private var meetingStopPill: some View {
+        Button { conductor.stopMeeting() } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "stop.fill").font(.system(size: 8, weight: .bold)).accessibilityHidden(true)
+                Text("Stop").font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 11)
+            .frame(height: 24)
+            .background(Capsule().fill(Self.recordRed.opacity(0.9)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help("Stop recording and write the notes")
+        .accessibilityLabel("Stop the meeting and write the notes")
+    }
+
+    /// A page with nothing on it yet: one quiet sentence across the page,
+    /// centred. It was a transcript row with an empty speaker gutter, so it
+    /// started a third of the way in and read as a line that had lost its
+    /// beginning.
+    private func emptyNote(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12))
+            .foregroundStyle(.white.opacity(0.42))
+            .multilineTextAlignment(.center)
+            .lineSpacing(2)
+            .frame(maxWidth: 300)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 26)
     }
 
     @ViewBuilder
@@ -1939,6 +2285,11 @@ struct IslandView: View {
         VStack(alignment: .leading, spacing: 8) {
             if !chromeInBand { meetingStatusWord.frame(height: Dropdown.Metric.statusRow) }
             callOfferBar
+            if conductor.meetingTellOthers {
+                offerBar(MeetingOfferText.tellOthers, icon: "person.2.wave.2.fill", tint: Self.amber,
+                         actions: [(MeetingOfferText.copyLine, { conductor.copyAnnouncementFromOffer() }),
+                                   ("Done", { conductor.dismissTellOthers() })])
+            }
             if let hint = conductor.meetingHint {
                 noticeBar(hint, icon: "lightbulb.fill", tint: Self.amber) { conductor.dismissMeetingHint() }
             }
@@ -1991,113 +2342,76 @@ struct IslandView: View {
 
             ScrollViewReader { proxy in
                 IslandScrollBox {
-                    LazyVStack(alignment: .leading, spacing: 9) {
+                    LazyVStack(alignment: .leading, spacing: 12) {
                         switch meetingPage {
-                        case .transcript:
-                            if conductor.meetingTimeline.isEmpty {
-                                ledgerRow(gutter: "", tint: .clear) {
-                                    Text(conductor.meetingHealth.isEmpty
-                                         ? "Listening to the room — the transcript appears in ~30 s."
-                                         : conductor.meetingHealth)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(.white.opacity(0.40))
-                                }
-                            }
-                            // The whole call, not a tail: this page exists to
-                            // scroll back through it.
-                            ForEach(Array(conductor.meetingTimeline.enumerated()), id: \.offset) { _, seg in
-                                ledgerRow(gutter: Self.speakerLabel(seg.speaker),
-                                          tint: seg.speaker.isYou ? Self.youTint : Self.themTint) {
-                                    Text(seg.text)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(seg.speaker.isYou
-                                                         ? Self.youTint.opacity(0.85)
-                                                         : .white.opacity(0.88))
-                                        .lineSpacing(1.5)
-                                        .textSelection(.enabled)
-                                }
-                            }
-
-                        case .todo:
-                            // What Moe has heard people agree to do, as it
-                            // hears it. Who, what, by when — the same three
-                            // things the notes will list when the call ends.
-                            if conductor.meetingLiveActions.isEmpty {
-                                ledgerRow(gutter: "", tint: .clear) {
-                                    Text("Nothing agreed yet. When someone says they'll do something, it shows up here.")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(.white.opacity(0.40))
-                                }
-                            }
-                            ForEach(Array(conductor.meetingLiveActions.enumerated()), id: \.offset) { _, item in
-                                ledgerRow(gutter: item.who.isEmpty ? "SOMEONE" : item.who.uppercased(),
-                                          tint: Self.amber) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.what)
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(.white.opacity(0.9))
-                                            .lineSpacing(1.5)
-                                            .textSelection(.enabled)
-                                        if !item.when.isEmpty {
-                                            Text("by \(item.when)")
-                                                .font(.system(size: 10.5, weight: .medium))
-                                                .foregroundStyle(Self.amber.opacity(0.85))
-                                        }
-                                    }
-                                }
-                            }
-
-                        case .chat:
-                            if conductor.turns.isEmpty && conductor.partial.isEmpty {
-                                ledgerRow(gutter: "", tint: .clear) {
-                                    Text("Ask Moe anything about the call. The room can't hear it, and Moe has the transcript so far.")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(.white.opacity(0.40))
-                                }
-                            }
-                            // Moe keeps the serif it has everywhere else, so a
-                            // reply is never mistaken for something the room said.
-                            ForEach(conductor.turns.suffix(20)) { turn in
-                                ledgerRow(turn, aside: true).id(turn.id)
-                            }
-                            if !conductor.partial.isEmpty {
-                                ledgerRow(gutter: "YOU", tint: .white.opacity(0.30), aside: true) {
-                                    Text(conductor.partial)
-                                        .font(.system(size: 12).italic())
-                                        .foregroundStyle(.white.opacity(0.45))
-                                }
-                            }
+                        case .transcript: meetingTranscriptPage
+                        case .todo: meetingTodoPage
+                        case .chat: meetingChatPage
                         }
                         Color.clear.frame(height: 1).id("mend")
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 2)
                 }
-                .scrollIndicators(.never)
-                // A scroll view cuts its top row in half at the boundary,
-                // which on a black panel reads as two lines colliding rather
-                // than one line continuing above. Fading the first few points
-                // says "there is more up there" instead.
-                .mask(
-                    LinearGradient(stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.055),
-                        .init(color: .black, location: 1),
-                    ], startPoint: .top, endPoint: .bottom)
-                )
+                .scrollIndicators(.automatic)
+                // How far the end is from view, and so whether to keep
+                // following it (`LiveTranscript.follows`).
+                .onScrollGeometryChange(for: Double.self) { g in
+                    Double(g.contentSize.height - g.contentOffset.y - g.containerSize.height)
+                } action: { _, distance in
+                    let now = LiveTranscript.follows(distanceFromEnd: distance, was: meetingFollows)
+                    if now != meetingFollows { meetingFollows = now }
+                }
                 .onAppear { proxy.scrollTo("mend", anchor: .bottom) }
-                .onChange(of: conductor.meetingTimeline.count) { _, _ in
+                .onChange(of: meetingPage) { _, _ in
+                    meetingFollows = true
+                    proxy.scrollTo("mend", anchor: .bottom)
+                }
+                .onChange(of: conductor.meetingShown.count) { _, _ in
+                    guard meetingFollows else { return }
                     withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo("mend", anchor: .bottom) }
                 }
+                // The words arriving, twice a second: unanimated.
+                .onChange(of: conductor.meetingPreview.last?.text) { _, _ in
+                    if meetingFollows { proxy.scrollTo("mend", anchor: .bottom) }
+                }
                 .onChange(of: conductor.turns.count) { _, _ in
+                    // Your own question always comes into view.
+                    if meetingPage == .chat { meetingFollows = true }
+                    guard meetingFollows else { return }
                     withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo("mend", anchor: .bottom) }
                 }
                 // A reply streams into a turn that already exists, so the
                 // count never moves while the answer grows.
                 .onChange(of: conductor.turns.last?.text) { _, _ in
-                    proxy.scrollTo("mend", anchor: .bottom)
+                    if meetingFollows { proxy.scrollTo("mend", anchor: .bottom) }
                 }
                 .onChange(of: conductor.partial) { _, _ in
-                    proxy.scrollTo("mend", anchor: .bottom)
+                    if meetingFollows { proxy.scrollTo("mend", anchor: .bottom) }
+                }
+                // Scrolled back: the way down again, and a sign that the
+                // meeting has gone on.
+                .overlay(alignment: .bottom) {
+                    if !meetingFollows {
+                        Button {
+                            meetingFollows = true
+                            withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo("mend", anchor: .bottom) }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.down").font(.system(size: 8, weight: .bold))
+                                    .accessibilityHidden(true)
+                                Text("Latest").font(.system(size: 10.5, weight: .semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10).frame(height: 22)
+                            .background(Capsule().fill(Color(white: 0.24)))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.bottom, 4)
+                        .accessibilityLabel("Back to the latest")
+                        .transition(.opacity)
+                    }
                 }
             }
             .frame(maxHeight: .infinity)
@@ -2106,13 +2420,28 @@ struct IslandView: View {
             // a call with other people is how you notice Moe cannot hear them.
             HStack(spacing: 8) {
                 if meetingPage == .transcript, !conductor.meetingTimeline.isEmpty {
-                    Text(TranscriptFooter.line(conductor.meetingTimeline))
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.32))
+                    Text(TranscriptFooter.line(conductor.meetingShown))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.38))
                         .lineLimit(1)
                         .help("How many lines, and how many voices Moe has told apart")
+                    // The whole transcript in one go: each block selects on
+                    // its own, and a selection cannot run across them
+                    // (the owner, 2026-12-03).
+                    TrayButton(icon: copiedTranscript ? "checkmark" : "doc.on.doc", style: .quiet) {
+                        let text = LiveTranscript.blocks(conductor.meetingShown, preview: [])
+                            .map { "[\(Timeline.clock($0.start))] \(LiveTranscript.who($0.speaker)): \($0.text)" }
+                            .joined(separator: "\n")
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
+                        copiedTranscript = true
+                        Task { try? await Task.sleep(nanoseconds: 1_500_000_000); copiedTranscript = false }
+                    }
+                    .help("Copy the whole transcript so far")
+                    .accessibilityLabel("Copy the whole transcript so far")
                 }
                 if !meetingTray.isEmpty { meetingTrayRow }
+                if conductor.meeting.isRecording { meetingStopPill }
             }
             askField(placeholder: "Ask Moe about the call, quietly", attach: false)
         }
@@ -2189,6 +2518,12 @@ struct IslandView: View {
             .uppercased()
     }
 
+    /// Whether a question typed on `page` moves the panel to Ask Moe
+    /// regardless of the setting: from the live transcript it must.
+    nonisolated static func sendShowsChat(page: MeetingPage, recording: Bool) -> Bool {
+        recording && page == .transcript
+    }
+
     private func sendAsked() {
         let t = asked.trimmingCharacters(in: .whitespacesAndNewlines)
         let files = draft.attachments
@@ -2199,7 +2534,12 @@ struct IslandView: View {
         // question was typed from. Switchable, because a question asked while
         // reading the notes is often *about* the notes, and taking the page
         // away to answer it is taking away what was being asked about.
-        if conductor.config.typedAnswersOpenChat { meetingPage = .chat }
+        // Always from the live transcript: nothing of the answer shows there,
+        // so staying put looked like the question went nowhere (the owner,
+        // 2026-12-03).
+        if conductor.config.typedAnswersOpenChat || Self.sendShowsChat(page: meetingPage, recording: conductor.meeting.isRecording) {
+            meetingPage = .chat
+        }
         conductor.submit(t, origin: .typed, starter: .person, attachments: files)
     }
 
@@ -2244,6 +2584,7 @@ struct IslandView: View {
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineSpacing(1)
+                    .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 330, alignment: .leading)
             }
@@ -2288,8 +2629,7 @@ struct IslandView: View {
                             sectionLabel("ACTION ITEMS · TICK TO ADD A REMINDER")
                             VStack(alignment: .leading, spacing: 2) {
                                 ForEach(Array(notes.actionItems.enumerated()), id: \.offset) { i, item in
-                                    let label = Text((item.who.isEmpty ? "" : "\(item.who): ") + item.what
-                                                     + (item.when.isEmpty ? "" : " — by \(item.when)"))
+                                    let label = Text(item.label)
                                         .font(.system(size: 11))
                                         .foregroundStyle(.white.opacity(0.85))
                                     if snapshotting {

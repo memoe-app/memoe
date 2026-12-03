@@ -164,6 +164,61 @@ class ChatsTest(unittest.TestCase):
         self.assertEqual(self.m.chats("", now=NOW, db=self.db, persons_text=lambda t: t)[1], "8")
         self.assertEqual(self.m.chats("junk", now=NOW, db=self.db, persons_text=lambda t: t), ([], "8"))
 
+    def _linked(self, created=True):
+        """Conversations linked as Hermes links them, each with one commitment."""
+        con = sqlite3.connect(self.db)
+        con.execute("ALTER TABLE sessions ADD COLUMN parent_session_id TEXT")
+        if created:
+            con.execute("ALTER TABLE sessions ADD COLUMN created_source TEXT")
+        rows = [("slack1", "slack", None, "slack"), ("slack2", "Slack", "slack1", None),
+                ("branch", "api_server", "slack2", None), ("deeper", "telegram", "branch", None),
+                ("helper", "subagent", "slack1", None),
+                ("moved", "telegram", None, "slack"),
+                ("tg", "telegram", None, "telegram"), ("tg2", "telegram", "tg", None),
+                ("orphan", "telegram", "gone", None), ("loop1", "telegram", "loop2", None),
+                ("loop2", "telegram", "loop1", None)]
+        for sid, source, parent, began in rows:
+            if created:
+                con.execute("INSERT INTO sessions (id, source, parent_session_id, created_source) VALUES (?,?,?,?)",
+                            (sid, source, parent, began))
+            else:
+                con.execute("INSERT INTO sessions (id, source, parent_session_id) VALUES (?,?,?)",
+                            (sid, source, parent))
+            con.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?,?,?,?)",
+                        (sid, "user", "I'll send it by tomorrow " + sid, NOW))
+        con.commit()
+        con.close()
+        return [r[0] for r in rows]
+
+    def test_nothing_said_in_slack_or_in_a_chat_that_came_from_it(self):
+        n = len(self._linked())
+        items, cursor = self.m.chats("8", now=NOW, db=self.db, persons_text=lambda t: t)
+        self.assertEqual([i["text"].split()[-1] for i in items], ["tg", "tg2", "orphan", "loop1", "loop2"],
+                         "every other chat is read as before; an origin nothing records is not guessed")
+        self.assertEqual(cursor, str(8 + n), "past every skipped turn")
+        self.assertEqual(self.m.chats(cursor, now=NOW, db=self.db, persons_text=lambda t: t), ([], cursor))
+
+    def test_a_store_without_the_newer_columns_is_still_read(self):
+        n = len(self._linked(created=False))
+        items, cursor = self.m.chats("8", now=NOW, db=self.db, persons_text=lambda t: t)
+        self.assertEqual([i["text"].split()[-1] for i in items],
+                         ["moved", "tg", "tg2", "orphan", "loop1", "loop2"])
+        self.assertEqual(cursor, str(8 + n))
+
+    def test_a_page_of_only_slack_turns_moves_the_cursor_past_itself(self):
+        self._linked()
+        con = sqlite3.connect(self.db)
+        con.executemany("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?,?,?,?)",
+                        [("slack1", "user", "I'll send it by tomorrow", NOW)] * (self.m.LIMIT * 5 + 3))
+        con.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?,?,?,?)",
+                    ("tg", "user", "I'll send the last one by tomorrow", NOW))
+        con.commit()
+        con.close()
+        first, cursor = self.m.chats("19", now=NOW, db=self.db, persons_text=lambda t: t)
+        self.assertEqual((first, cursor), ([], str(19 + self.m.LIMIT * 5)))
+        rest, _ = self.m.chats(cursor, now=NOW, db=self.db, persons_text=lambda t: t)
+        self.assertEqual([i["text"] for i in rest], ["I'll send the last one by tomorrow"])
+
     def test_an_unfamiliar_layout_fails_closed(self):
         con = sqlite3.connect(self.db)
         con.execute("ALTER TABLE messages RENAME COLUMN role TO speaker")

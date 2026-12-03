@@ -215,20 +215,6 @@ final class GrantWatch {
     /// `cua-driver permissions status --json`, this key true. CuaDriver's
     /// own identity answers, which is the only one that counts for its rows.
     nonisolated static func driverGrant(_ key: String) -> Bool {
-        let cmd = NSHomeDirectory() + "/.local/bin/cua-driver"
-        guard FileManager.default.isExecutableFile(atPath: cmd) else { return false }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: cmd)
-        p.arguments = ["permissions", "status", "--json"]
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { return false }
-        let deadline = Date().addingTimeInterval(5)
-        while p.isRunning, Date() < deadline { usleep(50_000) }
-        if p.isRunning { p.terminate(); return false }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        return json?[key] as? Bool == true
+        DriverPermissions.status()?[key] as? Bool == true
     }
 }

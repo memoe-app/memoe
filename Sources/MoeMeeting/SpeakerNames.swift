@@ -249,6 +249,12 @@ public enum SpeakerNameConfidence: String, Codable, Sendable {
 public enum SpeakerNameSource: String, Codable, Sendable {
     case calendar
     case user
+    /// Said in the meeting itself: the voice introduced itself, or was
+    /// addressed by name and answered (`TranscriptNaming`).
+    case transcript
+    /// Recognised by its sound, from a meeting where it was named
+    /// (`VoiceBook`). Never learned back from.
+    case voice
 }
 
 /// One diarized voice and what is known about whose it is.
@@ -365,6 +371,21 @@ public struct SpeakerNameBook: Equatable, Codable, Sendable {
         return nil
     }
 
+    /// A voice recognised from an earlier meeting. Only into an empty
+    /// place: a name the invite or a person gave is not replaced.
+    public mutating func recognise(_ name: String, as speaker: Int) {
+        guard let value = Self.clean(name), self.name(for: speaker) == nil,
+              self.speaker(named: value) == nil else { return }
+        var entry = entry(for: speaker) ?? SpeakerName(speaker: speaker)
+        entry.name = value
+        entry.confidence = .likely
+        entry.source = .voice
+        if !entry.candidates.contains(value) { entry.candidates.append(value) }
+        names.removeAll { $0.speaker == speaker }
+        names.append(entry)
+        names.sort { $0.speaker < $1.speaker }
+    }
+
     /// The user's own correction: final, whatever the calendar thought.
     /// `nil` puts the voice back to "speaker N" (the "not sure" case).
     public mutating func assign(_ name: String?, to speaker: Int) {
@@ -457,6 +478,165 @@ public enum SpeakerNaming {
     }
 }
 
+// MARK: - Names said in the meeting
+
+/// Names the notes pass read out of the transcript itself.
+///
+/// The invite can only name a voice when one person was invited and one
+/// voice was heard, and most calls are not that: across the owner's twelve
+/// saved meetings (2026-12-02) not one voice has a name, every one of them
+/// still "speaker N", while the transcripts say who is who in so many words
+/// — people introduce themselves, and are spoken to by name and answer. The
+/// model writing the notes has read all of it, so it is asked, in the same
+/// request, which voices the transcript itself identifies.
+///
+/// **A wrong name is still worse than "speaker 2"**, and a model asked for
+/// names will offer some. So what it says is a proposal, and this is the
+/// gate it passes through:
+///
+///   * it must quote the line that shows it, and that line must really be
+///     in the transcript — a name with no line behind it is a guess and is
+///     dropped;
+///   * the name must be said somewhere in the meeting;
+///   * it never replaces a name a person confirmed or the invite settled;
+///   * it is never the owner's own name, and two voices are never given the
+///     same one — if the model says both are Dan, neither is.
+///
+/// What survives is `likely`, from `transcript`, and one menu away from
+/// being corrected, exactly like the invite's one-to-one.
+public enum TranscriptNaming {
+
+    public struct Proposal: Equatable, Sendable {
+        public var speaker: Int
+        public var name: String
+        public var evidence: String
+        public init(speaker: Int, name: String, evidence: String) {
+            self.speaker = speaker; self.name = name; self.evidence = evidence
+        }
+    }
+
+    /// `"speakers": [{"speaker": 2, "name": "Dan", "evidence": "…"}]` out of
+    /// the notes reply. `speaker` may be the number or the label it was
+    /// written under ("them (speaker 2)", "speaker 2").
+    public static func parse(_ reply: String) -> [Proposal] {
+        guard let obj = MeetingNotes.jsonObject(in: reply),
+              let list = (obj["speakers"] as? [Any]) ?? (obj["speaker_names"] as? [Any]) else { return [] }
+        return list.compactMap { item in
+            guard let d = item as? [String: Any] else { return nil }
+            let n: Int?
+            if let i = d["speaker"] as? Int { n = i }
+            else if let t = d["speaker"] as? String {
+                n = Int(t.filter(\.isNumber))
+            } else { n = nil }
+            let name = ((d["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let evidence = ((d["evidence"] as? String) ?? (d["quote"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let n, n > 0, !name.isEmpty else { return nil }
+            return Proposal(speaker: n, name: name, evidence: evidence)
+        }
+    }
+
+    /// The first word of a name, folded: what people are actually called
+    /// in a meeting, and what the recogniser heard.
+    static func given(_ name: String) -> String {
+        MeetingAttendee.fold(name).split(separator: " ").first.map(String.init) ?? ""
+    }
+
+    /// Whether the quoted line is really in the transcript. The model
+    /// quotes loosely — its own punctuation, a clipped end — so this
+    /// compares words, and asks for a run of them rather than the lot.
+    static func isQuoted(_ evidence: String, in transcriptWords: String) -> Bool {
+        // The `[mm:ss] who:` the model often copies with the line.
+        var body = evidence
+        if let range = SpeakerRename.whoRange(in: evidence),
+           let colon = evidence[range.upperBound...].range(of: ": ") {
+            body = String(evidence[colon.upperBound...])
+        }
+        let words = Timeline.normalisedWords(body)
+        guard words.count >= 3 else { return false }
+        let run = Swift.min(words.count, 6)
+        for start in 0...(words.count - run) {
+            let phrase = " " + words[start..<(start + run)].joined(separator: " ") + " "
+            if transcriptWords.contains(phrase) { return true }
+        }
+        return false
+    }
+
+    /// `book` with every proposal that passes the gate applied.
+    ///
+    /// `transcript` is the text the model was given. `attendees` are the
+    /// invite's names (`SpeakerNaming.nameable`): when the name the model
+    /// heard is plainly one of them — the same first name, and only one
+    /// invitee has it — the invite's spelling is used, because "Marianne",
+    /// "Marion" and "Maryann" are one person and the calendar knows which.
+    public static func apply(_ proposals: [Proposal], to book: SpeakerNameBook, clusters: [Int],
+                             transcript: String, attendees: [String] = [],
+                             youName: String? = nil) -> SpeakerNameBook {
+        guard !proposals.isEmpty else { return book }
+        let said = " " + Timeline.normalisedWords(transcript).joined(separator: " ") + " "
+        let you = youName.map(MeetingAttendee.fold) ?? ""
+        var accepted: [Int: String] = [:]
+        var refused = Set<Int>()
+        for p in proposals {
+            guard clusters.contains(p.speaker), !refused.contains(p.speaker) else { continue }
+            // One voice, two names: the model is not sure, so neither.
+            if let earlier = accepted[p.speaker], MeetingAttendee.fold(earlier) != MeetingAttendee.fold(p.name) {
+                accepted[p.speaker] = nil
+                refused.insert(p.speaker)
+                continue
+            }
+            guard book.name(for: p.speaker) == nil, var name = SpeakerNameBook.clean(p.name) else { continue }
+            let first = given(name)
+            guard first.count >= 2, MeetingAttendee.fold(name) != you, first != given(you) || you.isEmpty else { continue }
+            guard said.contains(" " + first + " "), isQuoted(p.evidence, in: said) else { continue }
+            let same = attendees.filter { given($0) == first }
+            if same.count == 1 { name = same[0] }
+            accepted[p.speaker] = name
+        }
+        // Two voices, one name: one of them is wrong and nothing says which.
+        var holders: [String: [Int]] = [:]
+        for (speaker, name) in accepted { holders[MeetingAttendee.fold(name), default: []].append(speaker) }
+        let taken = Set(book.names.compactMap { $0.name.map(MeetingAttendee.fold) })
+        var out = book
+        for (speaker, name) in accepted.sorted(by: { $0.key < $1.key }) {
+            let key = MeetingAttendee.fold(name)
+            guard holders[key]?.count == 1, !taken.contains(key) else { continue }
+            var entry = out.entry(for: speaker) ?? SpeakerName(speaker: speaker)
+            entry.name = name
+            entry.confidence = .likely
+            entry.source = .transcript
+            if !entry.candidates.contains(name) { entry.candidates.insert(name, at: 0) }
+            out.names.removeAll { $0.speaker == speaker }
+            out.names.append(entry)
+        }
+        out.names.sort { $0.speaker < $1.speaker }
+        return out
+    }
+
+    /// The notes with every newly named voice's number replaced by its
+    /// name: the model wrote them reading "them (speaker 2)".
+    public static func named(_ notes: MeetingNotes, from old: SpeakerNameBook, to new: SpeakerNameBook) -> MeetingNotes {
+        var notes = notes
+        for entry in new.names {
+            guard let name = new.name(for: entry.speaker), old.name(for: entry.speaker) == nil else { continue }
+            let n = entry.speaker
+            func r(_ t: String) -> String { SpeakerRename.replacing(t, speaker: n, with: name) }
+            notes.title = r(notes.title)
+            notes.summary = r(notes.summary)
+            notes.decisions = notes.decisions.map(r)
+            notes.todos = notes.todos.map(r)
+            notes.openQuestions = notes.openQuestions.map(r)
+            notes.topics = notes.topics.map { MeetingNotes.Topic(heading: r($0.heading), points: $0.points.map(r)) }
+            notes.actionItems = notes.actionItems.map { item in
+                var item = item
+                item.who = r(item.who); item.what = r(item.what); item.when = r(item.when)
+                return item
+            }
+        }
+        return notes
+    }
+}
+
 // MARK: - Renaming, after the fact
 
 public enum SpeakerRename {
@@ -508,6 +688,11 @@ public enum SpeakerRename {
             notes.summary = replacing(notes.summary, speaker: n, with: name)
             notes.decisions = notes.decisions.map { replacing($0, speaker: n, with: name) }
             notes.openQuestions = notes.openQuestions.map { replacing($0, speaker: n, with: name) }
+            notes.todos = notes.todos.map { replacing($0, speaker: n, with: name) }
+            notes.topics = notes.topics.map {
+                MeetingNotes.Topic(heading: replacing($0.heading, speaker: n, with: name),
+                                   points: $0.points.map { replacing($0, speaker: n, with: name) })
+            }
             notes.actionItems = notes.actionItems.map { item in
                 var item = item
                 // The owner field is a label, so the old *name* counts here
@@ -524,6 +709,81 @@ public enum SpeakerRename {
             record.notes = notes
         }
         return (record, rewritten, summary.map { replacing($0, speaker: n, with: name) })
+    }
+
+    // MARK: "This is me"
+
+    /// One numbered voice turned into `you`: the answer to "which one is
+    /// you?" after a meeting in a room where the owner's voice could not be
+    /// picked out (`MeetingRecord.ownerVoiceUnknown`).
+    ///
+    /// The transcript changes the same way a rename changes it — only the
+    /// `who` of a line it can read, never a line lost. In the notes an
+    /// owner field becomes `you`, and "speaker 2" in a sentence becomes
+    /// "you", with a capital where it opens one. That is a label swapped,
+    /// not grammar repaired ("Speaker 2 is going to" → "You is going to"),
+    /// which is why the page offers to write the notes again straight
+    /// after.
+    public static func claim(record: MeetingRecord, transcript: String, summary: String?, speaker n: Int)
+        -> (record: MeetingRecord, transcript: String, summary: String?) {
+        var record = record
+        let book = SpeakerNameBook(names: record.speakerNames)
+        let lines = transcript.components(separatedBy: "\n").map { line -> String in
+            guard let range = whoRange(in: line),
+                  speaker(String(line[range]), names: book) == .them(n) else { return line }
+            return line.replacingCharacters(in: range, with: "you")
+        }.joined(separator: "\n")
+
+        let labels = [book.name(for: n)].compactMap { $0 } + oldLabels(speaker: n)
+        func mine(_ text: String) -> String {
+            var out = text
+            for label in labels { out = replacingWholeWords(out, label, with: "you") }
+            return capitalisingYou(out)
+        }
+        if var notes = record.notes {
+            notes.title = mine(notes.title)
+            notes.summary = mine(notes.summary)
+            notes.decisions = notes.decisions.map(mine)
+            notes.todos = notes.todos.map(mine)
+            notes.openQuestions = notes.openQuestions.map(mine)
+            notes.topics = notes.topics.map { MeetingNotes.Topic(heading: mine($0.heading), points: $0.points.map(mine)) }
+            notes.actionItems = notes.actionItems.map { item in
+                var item = item
+                let who = mine(item.who)
+                item.who = who.lowercased() == "you" ? "you" : who
+                item.what = mine(item.what)
+                return item
+            }
+            record.notes = notes
+        }
+        record.speakers.removeAll { $0 == n }
+        record.speakerNames.removeAll { $0.speaker == n }
+        record.ownerVoiceUnknown = false
+        return (record, lines, summary.map(mine))
+    }
+
+    /// "you" → "You" where it opens the text or follows the end of a
+    /// sentence, a list dash or a bold marker.
+    static func capitalisingYou(_ text: String) -> String {
+        var out = ""
+        var opens = true
+        var i = text.startIndex
+        while i < text.endIndex {
+            let c = text[i]
+            if opens, text[i...].hasPrefix("you"),
+               text.index(i, offsetBy: 3, limitedBy: text.endIndex).map({ $0 == text.endIndex || !(text[$0].isLetter || text[$0].isNumber) }) == true {
+                out += "You"
+                i = text.index(i, offsetBy: 3)
+                opens = false
+                continue
+            }
+            out.append(c)
+            if ".!?\n".contains(c) { opens = true }
+            else if c == "*" || c == "-" || c == "\u{2014}" || c.isWhitespace { /* keeps whatever it was */ }
+            else { opens = false }
+            i = text.index(after: i)
+        }
+        return out
     }
 
     // MARK: The transcript

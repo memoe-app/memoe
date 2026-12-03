@@ -131,7 +131,36 @@ HERMES_BRANCH="${HERMES_BRANCH:-claude-code-runtime}"
 # connector (one generic `relay` hello, raw secret, no GATEWAY_RELAY_ID) is
 # admitted again. v0.23.1 refused every one permission_denied, so the Mac
 # dropped Telegram DMs with no reply. Code only: no lock moves.
-HERMES_COMMIT="${HERMES_COMMIT-eaba0dfe9c72c57d3dcaba5c371445cf269d11d8}"
+# 74846087a3 (on top of 21afc93307, branch moe-chrome-lane): the Chrome lane
+# tells the truth. browser_exec's `where` is always in the schema (a lane
+# connected mid-session was invisible to that session); an own browser that
+# cannot start falls back to the connected extension on the person's own
+# turn; one bridge-<pid>.json per profile's host instead of one shared file;
+# install-host --all and status cover Chrome Beta/Canary, Chromium, Brave and
+# Edge and name the connected profiles; extension 0.2.3 sends a profileId.
+# Code only: no lock moves.
+# a730cfd4e2 (on top of 74846087a3, the Chrome lane's commit on memoe/0.3.26):
+# a server's pinned tools never wait behind tool_search, on either runtime --
+# mcp_servers.<name>.always_load or a tool's own alwaysLoad mark, within a
+# per-server token ceiling; Composio's named tools are pinned for the services
+# the person has connected. Code only: no lock moves.
+# d05f0eed03 (on top of a730cfd4e2): a tool hook's payload carries the turn's
+# presence verdict (extra.turn_presence), so on Hermes's own loop confirm-send.sh
+# knows a scheduled job without the claude-code tool bridge. Code only.
+# 769e0c1793 (on top of d05f0eed03, on memoe/0.3.26): upstream v0.23.5
+# (a428f5344f), and: closing a streamed chat completion that has no
+# Idempotency-Key stops its saved turn, and the background processes that turn
+# started; Stop reaches each running tool, a call it reaches first never
+# starts, and a claude-code tool server that ignores it is ended with its
+# commands and browser scripts; /retry and owed replies never send again what
+# Moe's Slack cleanup replaced; the turn log and the Chrome lane's log keep no
+# words; prompt_caching.warming turns off calls made only for the cache; one
+# background job can be stopped by its id; X-Hermes-No-Memory without a turn
+# origin. Extension 0.2.4. uv.lock and pyproject.toml move, so an installed
+# Mac takes the whole Hermes from the app (reseed-hermes.sh).
+# Moving it? Append the new sha to HERMES_PIN_ORDER in scripts/reseed-hermes.sh
+# too, or an update that changes a lock file needs the network again.
+HERMES_COMMIT="${HERMES_COMMIT-769e0c1793fa902a691eec2eac07f621a03f4445}"
 # The same set the seed is built with (stage-hermes-seed.sh SEED_EXTRAS). Since
 # the 3.14 line Hermes no longer installs an extra on first use here — lazy
 # installs are off — so what is not synced now is a feature that is refused.
@@ -172,7 +201,18 @@ if [ -n "$HERMES_COMMIT" ]; then
   # Network-dependent, so it warns rather than refuses when it cannot ask:
   # a laptop on a plane must still be able to install. What it will not do
   # is stay quiet when it CAN ask and the answer is no.
-  if command -v git >/dev/null 2>&1; then
+  #
+  # And not asked at all when the question is already answered: a seed moving
+  # to the Hermes this Memoe carries has the commit's bytes on this Mac. A
+  # fork that half-answers must not stop that move, and on a Mac with no
+  # developer tools `git` is a shim that opens a dialog. If the move turns out
+  # to need the fork, refresh-hermes-seed.sh fetches the pin itself.
+  pin_in_hand=0
+  if [ -n "${MOE_HERMES_SEED_BUNDLE:-}" ] && [ -f "$AGENT_DIR/.moe-seed-commit" ] && [ ! -e "$AGENT_DIR/.git" ] && \
+     [ "$(tr -d '[:space:]' < "$MOE_HERMES_SEED_BUNDLE/hermes-agent/.moe-seed-commit" 2>/dev/null)" = "$HERMES_COMMIT" ]; then
+    pin_in_hand=1
+  fi
+  if [ "$pin_in_hand" = 0 ] && command -v git >/dev/null 2>&1; then
     if remote_refs="$(git ls-remote "$HERMES_FORK" 2>/dev/null)"; then
       # A `case` and not `printf … | grep -q`. Under `set -o pipefail`,
       # grep -q exits the moment it matches, printf takes SIGPIPE, and the
@@ -547,15 +587,17 @@ elif [ -e "$AGENT_DIR" ]; then
      [ "$(tr -d '[:space:]' < "$BUNDLE_SEED/hermes-agent/.moe-seed-commit" 2>/dev/null)" = "$HERMES_COMMIT" ]; then
     bundle_at_pin=1
   fi
-  # A seed on another Python (lib/python3.11 under a 3.14 bundle) or without
-  # the tool store cannot be refreshed into this one at all, so do not ask the
-  # network first: lay the bundle, which needs none.
-  installed_py="$(basename "$(ls -d "$AGENT_DIR"/.venv/lib/python3.* 2>/dev/null | head -1)" 2>/dev/null)"
-  bundle_py="$(basename "$(ls -d "$BUNDLE_SEED"/hermes-agent/.venv/lib/python3.* 2>/dev/null | head -1)" 2>/dev/null)"
+  # Ask the bundle first: a seed on another Python, one with no tool store, or
+  # one whose lock files differ from the pin's cannot be refreshed into this
+  # one, and laying the bundle needs no network. The refresh cannot be asked
+  # first: it fetches both commits before it looks at the lock files, so
+  # offline (or with no working git) it fails with 1 and never reaches its 3.
+  # `--needed` says no whenever it cannot tell; then the refresh decides.
   refresh_rc=0
-  if [ "$bundle_at_pin" = 1 ] && { [ "$installed_py" != "$bundle_py" ] || [ ! -d "$HERMES_HOME/tools" ]; }; then
+  if [ "$bundle_at_pin" = 1 ] && \
+     lay_why="$("$RESEED" "$BUNDLE_SEED" --home "$HERMES_HOME" --to "$HERMES_COMMIT" --needed 2>>"$LOG")"; then
     refresh_rc=3
-    say "the installed seed is ${installed_py:-unknown}, this Memoe carries ${bundle_py:-unknown} — laying the bundled seed"
+    say "${lay_why#✓ } — laying the bundled seed"
   else
     "$REFRESH" "$AGENT_DIR" --to "$HERMES_COMMIT" --installer "$0" || refresh_rc=$?
   fi

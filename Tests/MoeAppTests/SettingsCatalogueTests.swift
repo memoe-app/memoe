@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import MoeIsland
 @testable import Moe
 
 /// Moe knows its own settings (docs/SETTINGS-ASSISTANT.md): one catalogue,
@@ -55,11 +56,24 @@ struct SettingsCatalogueTests {
         }
         let moe = SettingsCatalogue.all.filter { $0.who == .moe }.map(\.id).sorted()
         #expect(moe == ["calendarHeadsUpMinutes", "closeOffer", "followUpSeconds", "hotKeyModifiers",
-                        "instantAck", "meetingAutoStopOnCallEnd", "notchHoverOpens", "nudges",
+                        "instantAck", "meetingAutoStopOnCallEnd", "notchHover", "nudges",
                         "panelOnReply", "quietHours", "replyChime", "replyLength",
                         "replyReadingSeconds", "situationOffers", "speakReplies", "speakSpokenReplies",
-                        "speakTypedReplies", "spokenProgress", "talkKey", "tenMinuteCheck", "typedAnswersOpenChat",
+                        "speakTypedReplies", "speakingSpeed", "spokenProgress", "talkKey", "tenMinuteCheck", "typedAnswersOpenChat",
                         "typedRepliesReadAsText"])
+    }
+
+    /// The old switch's id changes nothing and says what replaced it, in
+    /// the app and in moe-screen, which looks before it asks the app.
+    @Test func aReplacedIdNamesItsSuccessor() async throws {
+        for (old, new) in SettingsCatalogue.replaced {
+            #expect(SettingsCatalogue.entry(old) == nil)
+            #expect(SettingsCatalogue.entry(new) != nil)
+        }
+        let plugin = try String(contentsOf: Self.root.appendingPathComponent("moe-home/hermes-plugins/moe-screen/settings.py"),
+                                encoding: .utf8)
+        let table = SettingsCatalogue.replaced.map { "\"\($0)\": \"\($1)\"" }.joined(separator: ", ")
+        #expect(plugin.contains("REPLACED = {\(table)}"))
     }
 
     /// The send gate lets a settings change through without asking only
@@ -127,6 +141,10 @@ struct SettingsCatalogueTests {
             #expect(e.read(c) == other, "\(e.id) reads \(e.read(c)) after writing \(other)")
             _ = e.write(c, was)
         }
+        // The ten-minute check is this Mac's own launchd job. Recorded here
+        // means `set` returned before it wrote the plist or ran launchctl.
+        #expect(Launchd.setInTests.withLock { $0.contains("\(Launchd.jobsLabel) on") },
+                "a test run changed this Mac's real background job")
     }
 
     @Test func thePublishedFileCarriesEverySettingAndItsValue() throws {
@@ -192,6 +210,22 @@ struct SettingsCatalogueTests {
         #expect(out["was"] as? String == "on" && out["now"] as? String == "off")
         #expect(c.config.replyChime == false)
         #expect(Config.load().replyChime == false)
+    }
+
+    @Test func theOldHoverSwitchChangesNothingAndSaysSo() async throws {
+        let (b, c) = try bridge(running: true)
+        c.setNotchHover(.arrow)
+        for action in ["change", "show"] {
+            let out = await b.answer(request(action, "notchHoverOpens", "off"))
+            #expect(out["status"] as? String == "refused")
+            #expect((out["say"] as? String)?.contains("When you point at the notch") == true)
+            #expect((out["say"] as? String)?.contains("notchHover)") == true)
+        }
+        #expect(c.config.notchHover == .arrow)
+        let out = await b.answer(request("change", "notchHover", "open"))
+        #expect(out["status"] as? String == "ok")
+        #expect(Config.load().notchHover == .open)
+        c.setNotchHover(.arrow)
     }
 
     @Test func noStepNoChange() async throws {

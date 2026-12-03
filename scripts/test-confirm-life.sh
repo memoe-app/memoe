@@ -208,6 +208,18 @@ else
   else fail "SIGHUP → still up"; fi
   last_note | grep -q 'to “Hal” was withdrawn because the task that asked for it stopped' \
     && ok "  …because the task that asked stopped" || fail "  …HUP note" "$(last_note)"
+
+  # 5c. SIGUSR1 is the person talking to Moe instead of answering (the app
+  #     sends it): the card steps aside. Not a send, not a cancel, not a
+  #     withdrawal — and no note, because they are right there.
+  before=$(notes)
+  request "Una" | card --withdraw-test >/dev/null 2>"$S/err5c" & CARD5C=$!; PIDS+=("$CARD5C")
+  sleep 1; kill -USR1 "$CARD5C"
+  if gone_within "$CARD5C" 5; then wait "$CARD5C"; st=$?
+    [ "$st" -eq 8 ] && ok "SIGUSR1 → set aside (exit 8), never 0" || fail "SIGUSR1 → exit $st, wanted 8"
+  else fail "SIGUSR1 → still up"; kill -9 "$CARD5C" 2>/dev/null; fi
+  [ "$(notes)" -eq "$before" ] && ok "  …and no note in the inbox" || fail "  …a set-aside card left a note" "$(last_note)"
+  grep -q "set aside" "$S/err5c" && ok "  …saying so on stderr" || fail "  …stderr: $(cat "$S/err5c")"
 fi
 
 echo "confirm.sh takes its card with it"
@@ -357,6 +369,16 @@ UI_STATUS=7 "$HOME_DIR/tools/confirm.sh" "WhatsApp" "Dad" "hi" >/dev/null 2>"$S/
 [ "$st" -eq 7 ] && ok "card withdrew → confirm.sh exits 7" || fail "card withdrew → confirm.sh exit $st"
 [ ! -s "$OSA_LOG" ] && ok "  …and no AppleScript dialog was opened for nobody" || fail "  …the fallback dialog ran"
 grep -q "expired" "$S/err9" && ok "  …saying it expired" || fail "  …stderr: $(cat "$S/err9")"
+
+# 9b. Set aside is an 8, never the other dialog, and says what to do next in
+#     the one line the hook hands the model ("not sent — …").
+: >"$OSA_LOG"
+UI_STATUS=8 "$HOME_DIR/tools/confirm.sh" "WhatsApp" "Dad" "hi" >"$S/out9b" 2>"$S/err9b"; st=$?
+[ "$st" -eq 8 ] && ok "card set aside → confirm.sh exits 8" || fail "card set aside → confirm.sh exit $st"
+[ ! -s "$OSA_LOG" ] && ok "  …and no AppleScript dialog asked again" || fail "  …the fallback dialog ran"
+grep -q '^not sent — the person did not answer this card: they said something to Moe instead' "$S/err9b" \
+  && ok "  …and the model is told nothing was sent and to wait for their message" || fail "  …stderr: $(cat "$S/err9b")"
+! grep -q "approved" "$S/out9b" && ok "  …never \"approved\"" || fail "  …stdout said approved"
 
 echo "confirm.sh + the real card, SIGKILLed"
 if [ -n "$BIN" ]; then   # BARE_CHECK

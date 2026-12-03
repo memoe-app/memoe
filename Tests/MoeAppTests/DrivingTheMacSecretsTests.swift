@@ -33,9 +33,30 @@ struct DrivingTheMacSecretsTests {
         }
     }
 
+    /// Hermes v0.23.5 refuses, with nobody there to ask, AppleScript that could
+    /// quit, close, save, type or click. `mac.sh`'s own input commands pass
+    /// both that check and Memoe's quit and send gate, so neither may be taught
+    /// as the way to act.
+    @Test("acting goes through computer_use, never AppleScript or mac.sh input")
+    func actingIsGated() {
+        let text = FirstRun.drivingTheMac
+        #expect(!text.contains("the app's own scripting"))
+        #expect(text.contains("AppleScript of your own is for reading, and nothing else."))
+        #expect(text.contains("never reword the script or hide it\ninside another command"))
+        #expect(text.contains("`computer_use invoke_menu`\n  (`[\"File\",\"Save\"]`"))
+        #expect(text.contains("Never choose Don't Save, Revert or Close\n  Without Saving for them."))
+        #expect(text.contains("**Never act through `mac.sh`.**"))
+        for verb in ["key", "type", "click", "doubleclick", "rightclick", "move", "scroll", "menu"] {
+            #expect(!text.contains("mac.sh \(verb) "))
+            #expect(!text.contains("mac.sh \(verb)`"))
+        }
+        // The rule this must not loosen.
+        #expect(FirstRun.agentsMd.contains("Do not quit or force-quit\napps"))
+    }
+
     @Test("existing installs are handed the new section")
     func versionBumped() {
-        #expect(FirstRun.drivingTheMacVersion >= 6)
+        #expect(FirstRun.drivingTheMacVersion >= 7)
         #expect(FirstRun.agentsMd.contains("a passcode or PIN they know"))
     }
 }

@@ -65,4 +65,46 @@ struct PermissionGuideFixCodeTests {
         #expect(PermissionGuide.driverAccessibility.probe == .driverPermission("accessibility"))
         #expect(PermissionGuide.driverScreenRecording.probe == .driverPermission("screen_recording"))
     }
+
+    // MARK: - Settings › Permissions › Moe's screen helper
+
+    /// Setup found CuaDriver's grants missing on every launch and said so
+    /// only in the log, while this page listed neither of them.
+    @Test func settingsShowsTheHelpersTwoGrants() throws {
+        #expect(PermissionGuide.driver.map(\.id) == ["driver-accessibility", "driver-screen-recording"])
+        #expect(PermissionGuide.driver.allSatisfy { $0.owner == .driver && PermRow.shortLines[$0.id] != nil })
+        // Never among Memoe's own: that switch does nothing for the helper.
+        #expect(!PermissionGuide.all.contains { $0.owner == .driver })
+        let pane = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Moe/Settings/PermissionsPane.swift"), encoding: .utf8)
+        #expect(pane.contains("HelperPermissions(reading: helper"))
+        for words in [HelperPermissions.title, HelperPermissions.why, HelperPermissions.notInstalled,
+                      HelperPermissions.askTitle, HelperPermissions.askDetail] {
+            for jargon in ["hermes", "cua-driver", "daemon", "TCC", "permissions grant"] {
+                #expect(!words.localizedCaseInsensitiveContains(jargon), "\(words)")
+            }
+        }
+    }
+
+    /// Only a real no is "Not allowed". With its helper not running CuaDriver
+    /// answers "unknown", which is neither a yes nor a refusal.
+    @Test func onlyARealNoIsARefusal() throws {
+        func read(_ json: String) throws -> [String: PermissionStatus.State] {
+            DriverPermissions.states(from: try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        }
+        let mixed = try read(#"{"accessibility": true, "screen_recording": false}"#)
+        #expect(mixed["driver-accessibility"] == .granted)
+        #expect(mixed["driver-screen-recording"] == .denied)
+        #expect(HelperPermissions.needsAsk(.states(mixed)))
+
+        let unknown = try read(#"{"accessibility": "unknown", "screen_recording": null}"#)
+        #expect(unknown.count == 2 && unknown.values.allSatisfy { $0 == .unknown })
+        #expect(!HelperPermissions.needsAsk(.states(unknown)))
+
+        #expect(DriverPermissions.states(from: nil).values.allSatisfy { $0 == .unknown })
+        #expect(!HelperPermissions.needsAsk(.states(try read(#"{"accessibility": true, "screen_recording": true}"#))))
+        #expect(!HelperPermissions.needsAsk(.notInstalled))
+        #expect(!HelperPermissions.needsAsk(nil))
+    }
 }
