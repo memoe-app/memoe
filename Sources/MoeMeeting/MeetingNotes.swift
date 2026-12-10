@@ -6,6 +6,17 @@ import Foundation
 /// but never invents: a reply with no usable object is `nil`, and the
 /// transcript is kept either way.
 public struct MeetingNotes: Equatable, Codable, Sendable {
+    /// How sure the notes are of an action item's owner (`NotesContract`).
+    public enum OwnerConfidence: String, Codable, Sendable {
+        /// You; a name the person gave the voice; the call's own light.
+        case sure
+        /// Any other name the meeting itself supports.
+        case likely
+        /// An unnamed voice, nobody, or a name nothing in the meeting
+        /// mentions: shown as "Someone on the call", never as a guess.
+        case unsure
+    }
+
     public struct ActionItem: Equatable, Codable, Sendable {
         public var who: String
         public var what: String
@@ -17,35 +28,40 @@ public struct MeetingNotes: Equatable, Codable, Sendable {
         /// Absent when no line was a plain match, and in older records.
         public var said: Double?
         public var quote: String?
+        /// How sure the owner is (`NotesContract.enforce`). Absent on items
+        /// written before it existed and on a live scan's.
+        public var ownerConfidence: OwnerConfidence?
         public init(who: String, what: String, when: String) {
             self.who = who; self.what = what; self.when = when
         }
         public var line: String {
-            var s = "- **\(owner.isEmpty ? "Someone" : owner)**: \(what)"
+            var s = "- **\(owner.isEmpty ? "Someone on the call" : owner)**: \(what)"
             if !when.isEmpty { s += " — by \(when)" }
             return s
         }
 
-        /// `who`, as a person reads it: "You", "Speaker 2", "Dan".
+        /// Words a model writes for an owner it does not know.
+        static let nobody: Set<String> = ["them", "they", "someone", "somebody", "unknown", "unclear",
+                                          "someone on the call", "anyone", "everyone", "tbd", "n/a"]
+
+        /// `who`, as a person reads it: "You", "Dan", or "" for nobody in
+        /// particular — which a page writes as "Someone on the call".
         ///
         /// `who` itself stays in the transcript's own grammar — `you`,
         /// `them (speaker 2)` — because that is what a rename looks for
         /// (`SpeakerRename`). On a page it read as a variable name: the
         /// owner's notes listed "**them (speaker 2)**: Fix the skill-edit
         /// review screen" and "**you**: Take on the cost and trace work".
+        /// A voice's number is never shown, not even as "Speaker 2"
+        /// (`NotesContract`), and nor is an owner the notes are unsure of.
         public var owner: String {
             let w = who.trimmingCharacters(in: .whitespacesAndNewlines)
             switch w.lowercased() {
             case "you", "me", "i": return "You"
-            case "them", "they", "someone", "somebody", "unknown", "unclear": return ""
             default: break
             }
-            let prefix = "them (speaker "
-            if w.lowercased().hasPrefix(prefix), w.hasSuffix(")"),
-               let n = Int(w.dropFirst(prefix.count).dropLast()) { return "Speaker \(n)" }
-            if w.lowercased().hasPrefix("speaker "), let n = Int(w.dropFirst("speaker ".count)) {
-                return "Speaker \(n)"
-            }
+            if ownerConfidence == .unsure || Self.nobody.contains(w.lowercased()) { return "" }
+            if NotesContract.voice(in: w) != nil || NotesContract.mentionsAVoiceNumber(w) { return "" }
             return w
         }
 
@@ -240,7 +256,9 @@ public struct MeetingNotes: Equatable, Codable, Sendable {
         }
         let notes = footer.filter { !$0.isEmpty }
         if !notes.isEmpty { md += "---\n\n" + notes.map { "_\($0)_" }.joined(separator: "  \n") + "\n" }
-        return md
+        // The refusal every page passes through: no voice's number reaches
+        // `summary.md`, whichever path the words took to get here.
+        return NotesContract.scrub(md)
     }
 }
 
@@ -296,15 +314,38 @@ public struct MeetingRecord: Equatable, Codable, Sendable {
     /// What the calendar called the meeting, when there was an event. Kept
     /// so the notes can be written again later with the same context.
     public var eventTitle: String?
+    /// The calendar event's iCalendar UID, which every occurrence of a
+    /// recurring event shares: what a "share this series" rule matches on
+    /// (docs/MEETING-SHARING.md §4.2). Nil without an event, and on records
+    /// written before it existed.
+    public var calendarSeries: String?
     /// A room whose voices were told apart, and none of them was plainly
     /// the owner's: every line is numbered, and the page asks which one is
     /// theirs ("This is me"). False on every meeting that has a `you`.
     public var ownerVoiceUnknown: Bool = false
+    /// Where the conversation was, when the person said or the setting did
+    /// (`MeetingPlace`): a room, or a phone call on their phone. Nil on
+    /// every call on this Mac and every record from before the question.
+    public var place: MeetingPlace?
+    /// A phone call's caller as the Mac's Phone call history has them —
+    /// a name, or a number — offered on the page to confirm. Never put on
+    /// a voice by itself.
+    public var callerSuggestion: String?
+    /// In a room or on a phone call: the voices the person said may be
+    /// remembered, because the people they belong to agreed. Only these
+    /// reach the voice book from such a meeting (`VoiceBook.learn(from:)`).
+    public var voicesConsented: [Int] = []
     /// A fingerprint of each numbered voice (`VoicePrint`), so a voice
     /// named later can be remembered although the audio is gone.
     public var voiceprints: [VoicePrint]?
     /// What the voice book made of this meeting, for the log. Not saved.
     public var voiceLine: String?
+    /// The call window's speaking-light log beside the transcript
+    /// (`SpeakerLightLog.fileName`), when the reader wrote one. Nil on
+    /// every meeting it could not read.
+    public var speakerLights: String?
+    /// What the light made of this meeting, for the log. Not saved.
+    public var lightsLine: String?
 
     /// The names as one book, for formatting a transcript or labelling a row.
     public var nameBook: SpeakerNameBook { SpeakerNameBook(names: speakerNames) }
@@ -366,15 +407,20 @@ public struct MeetingRecord: Equatable, Codable, Sendable {
         captures = opt([CaptureRecord].self, .captures) ?? []
         callApp = opt(String.self, .callApp)
         eventTitle = opt(String.self, .eventTitle)
+        calendarSeries = opt(String.self, .calendarSeries)
         ownerVoiceUnknown = opt(Bool.self, .ownerVoiceUnknown) ?? false
+        place = opt(MeetingPlace.self, .place)
+        callerSuggestion = opt(String.self, .callerSuggestion)
+        voicesConsented = opt([Int].self, .voicesConsented) ?? []
         voiceprints = opt([VoicePrint].self, .voiceprints)
+        speakerLights = opt(String.self, .speakerLights)
     }
 
     enum CodingKeys: String, CodingKey {
         case startedAt, durationSeconds, folder, transcriptFile, summaryFile, notes, speakers, driftNote
         case summarised, summaryFailure, recordingsDeleted, recordingsKeptReason, recordingsDeletedNote
         case taker, bookmarks, offTheRecord, incomplete, attendees, speakerNames, captures, callApp, eventTitle, ownerVoiceUnknown
-        case voiceprints
+        case voiceprints, calendarSeries, speakerLights, place, callerSuggestion, voicesConsented
     }
 
     public static func encoder() -> JSONEncoder {

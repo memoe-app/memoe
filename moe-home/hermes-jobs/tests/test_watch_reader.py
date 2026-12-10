@@ -11,11 +11,15 @@ error and never a change.
 
 import importlib.util
 import json
+import time
+import contextlib
+import io
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -295,6 +299,202 @@ class ReaderTest(Base):
             self.reader.load_recipe("pulse")
 
 
+class SpendTest(Base):
+    """2026-12-08: every background Composio read spent the person's daily
+    allowance, mostly to find what the last read found, and kept asking after
+    the edge said it was used up. A watch over Composio now waits longer when
+    nothing changes, stops while the allowance is spent, and on a Mac does not
+    repeat what the cloud computer just read — printing the last answer again,
+    so Hermes sees no change and runs no agent."""
+
+    NOW = 1790280000.0
+
+    def setUp(self):
+        super().setUp()
+        r = {"connector": "composio", "kind": "mcp", "label": "Mail", "every": "5m",
+             "reads": [{"tool": "COMPOSIO_MULTI_EXECUTE_TOOL", "args": {}}]}
+        with open(os.path.join(self.tmp, "watch", "composio.json"), "w") as f:
+            json.dump(r, f)
+        self.reader.nudges_on = lambda: True
+        self.reader.may_speak = lambda c: True
+        self.reader.consented = lambda c: True
+        self.answers = []
+        self.read_at = []
+        self.now = self.NOW
+        self.reader.time = types.SimpleNamespace(time=lambda: self.now)
+
+        def read(recipe, hermes_pair=None):
+            self.read_at.append(int(self.now - self.NOW))
+            nxt = self.answers.pop(0) if self.answers else "## mail\n\nnothing new\n"
+            if isinstance(nxt, Exception):
+                raise nxt
+            return nxt
+        self.reader.read_connection = read
+        os.environ["MOE_WATCH_CONNECTOR"] = "composio"
+
+    def tearDown(self):
+        os.environ.pop("MOE_WATCH_CONNECTOR", None)
+        os.environ.pop("MOE_RUNS_IN", None)
+        super().tearDown()
+
+    def tick(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = self.reader.main()
+        return rc, out.getvalue()
+
+    def test_an_unchanged_watch_waits_longer_and_repeats_its_answer(self):
+        outs = set()
+        for _ in range(24):                                # two hours of 5-minute ticks
+            rc, out = self.tick()
+            self.assertEqual(rc, 0)
+            outs.add(out)
+            self.now += 300
+        self.assertEqual(outs, {"## mail\n\nnothing new\n"}, "the same bytes every tick")
+        self.assertEqual(self.read_at, [0, 300, 900, 2100, 3900, 5700])
+
+    def test_a_change_brings_it_back_to_every_tick(self):
+        self.answers = ["a", "a", "b"]
+        for _ in range(6):
+            self.tick()
+            self.now += 300
+        self.assertEqual(self.read_at[:3], [0, 300, 900])
+        self.assertEqual(self.read_at[3], 1200, "changed at 900: read again next tick")
+
+    def test_a_server_that_spends_nothing_of_ours_is_read_every_tick(self):
+        self.recipe(every="5m")
+        os.environ["MOE_WATCH_CONNECTOR"] = "pulse"
+        for _ in range(4):
+            self.tick()
+            self.now += 300
+        self.assertEqual(self.read_at, [0, 300, 600, 900])
+
+    def test_a_spent_allowance_reads_nothing_until_it_comes_back(self):
+        self.tick()
+        lib = self.reader._lib()
+        self.answers = [lib.AllowanceSpent("composio:background", self.now + 3600)]
+        self.now += 300
+        rc, out = self.tick()
+        self.assertEqual((rc, out), (0, "## mail\n\nnothing new\n"), "the last answer, not an error")
+        lib.note_limit("(moe-limit composio:background resets=%s upgrade=-)" %
+                       time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now + 3600)), now=self.now)
+        for _ in range(10):
+            self.now += 300
+            self.tick()
+        self.assertEqual(self.read_at, [0, 300], "nothing read while it is spent")
+        self.now = self.NOW + 300 + 3600 + 1
+        self.tick()
+        self.assertEqual(len(self.read_at), 3, "read again once it is back")
+
+    def seen(self, runtime, ago):
+        os.makedirs(os.path.join(self.tmp, "cloud"), exist_ok=True)
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now - ago))
+        with open(os.path.join(self.tmp, "cloud", "ran-seen.json"), "w") as f:
+            json.dump({"ran": [{"job": "moe-watch-composio", "runtime": runtime, "at": at,
+                                "occurrence": at}]}, f)
+
+    def test_a_mac_does_not_repeat_what_the_cloud_computer_just_read(self):
+        os.environ["MOE_RUNS_IN"] = "mac"
+        self.answers = ["a", "b", "c"]
+        self.tick()
+        self.now += 300
+        self.seen("cloud", 120)
+        rc, out = self.tick()
+        self.assertEqual((rc, out, self.read_at), (0, "a", [0]))
+
+    def test_never_both_the_macs_own_run_and_an_old_one_do_not_stop_it(self):
+        os.environ["MOE_RUNS_IN"] = "mac"
+        self.answers = ["a", "b", "c"]
+        self.tick()
+        self.now += 300
+        self.seen("mac", 120)
+        self.tick()
+        self.now += 300
+        self.seen("cloud", 3600)
+        self.tick()
+        self.assertEqual(self.read_at, [0, 300, 600])
+
+    def test_the_cloud_computer_reads_whatever_the_mac_did(self):
+        os.environ["MOE_RUNS_IN"] = "cloud"
+        self.answers = ["a", "b"]
+        self.tick()
+        self.now += 300
+        self.seen("cloud", 120)
+        self.tick()
+        self.assertEqual(self.read_at, [0, 300])
+
+
+class LibAllowanceTest(Base):
+    PROXY = {"composio": {"url": "https://edge.example/v1/composio/proxy/tool_router/t/mcp"},
+             "pulse": {"url": "https://x"}}
+    REFUSAL = json.dumps({"error": "Not run \u2014 a limit, not a fault. ... Do not retry before then.\n"
+                                  "(moe-limit composio:background resets=2099-01-01T00:00:00Z upgrade=-)"})
+
+    def test_the_first_refusal_stops_every_later_background_read_without_a_call(self):
+        h = self.hermes({"mcp_composio_X": self.REFUSAL}, servers=self.PROXY)
+        with self.assertRaises(self.lib.AllowanceSpent):
+            self.lib.read_json("composio", {"tool": "X"}, hermes_pair=h, task="moe-items")
+        self.assertEqual(len(self.calls), 1)
+        for task in ("moe-items", "moe-watch", "moe-gather"):
+            with self.assertRaises(self.lib.AllowanceSpent) as caught:
+                self.lib.read_connector("composio", [{"tool": "X"}], hermes_pair=h, task=task)
+        self.assertEqual(len(self.calls), 1, "no call was made")
+        self.assertIn("moe-limit composio:background resets=2099-01-01T00:00:00Z", str(caught.exception))
+
+    def test_a_persons_own_press_and_another_server_are_not_stopped(self):
+        h = self.hermes({"mcp_composio_X": self.REFUSAL}, servers=self.PROXY)
+        with self.assertRaises(self.lib.AllowanceSpent):
+            self.lib.read_json("composio", {"tool": "X"}, hermes_pair=h)
+        self.lib.read_connector("pulse", [{"tool": "Y"}], hermes_pair=h)
+        self.lib.read_json("composio", {"tool": "Z"}, hermes_pair=h, task="moe-offer-send")
+        self.assertEqual(len(self.calls), 3)
+
+    def test_it_comes_back_at_the_reset(self):
+        self.lib.note_limit("(moe-limit composio:background resets=2020-01-01T00:00:00Z upgrade=-)")
+        self.assertIsNone(self.lib.spent_until())
+        h = self.hermes({}, servers=self.PROXY)
+        self.lib.read_json("composio", {"tool": "X"}, hermes_pair=h)
+        self.assertEqual(len(self.calls), 1)
+
+
+class AgentDirV1Test(Base):
+    """Hermes v1.0.0 has no tools/mcp_tool.py: its MCP client is the
+    tools/mcp/ package and the dispatcher is tools/calls.py. Looking only for
+    the old file sent the away image to the Mac's path."""
+
+    def test_finds_a_v1_checkout_and_its_client_package(self):
+        agent = os.path.join(self.tmp, "checkout-v1")
+        os.makedirs(os.path.join(agent, "tools", "mcp"))
+        with open(os.path.join(agent, "tools", "__init__.py"), "w") as f:
+            f.write("")
+        with open(os.path.join(agent, "tools", "mcp", "__init__.py"), "w") as f:
+            f.write("MARK = 'v1'\n")
+        with open(os.path.join(agent, "tools", "calls.py"), "w") as f:
+            f.write("def handle_function_call(*a, **k):\n    return 'v1 call'\n")
+        saved = {k: sys.modules.pop(k) for k in list(sys.modules) if k == "tools" or k.startswith("tools.") or k == "model_tools"}
+        old_env = {k: os.environ.get(k) for k in ("HERMES_HOME", "HERMES_AGENT_DIR")}
+        try:
+            os.environ["HERMES_HOME"] = os.path.join(self.tmp, "no-such-home")
+            os.environ.pop("HERMES_AGENT_DIR", None)
+            os.environ["HERMES_AGENT_DIR"] = agent
+            self.assertEqual(self.lib.agent_dir(), agent)
+            mcp, call = self.lib.hermes()
+            self.assertEqual((mcp.__name__, mcp.MARK), ("tools.mcp", "v1"))
+            self.assertEqual(call(), "v1 call")
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            if agent in sys.path:
+                sys.path.remove(agent)
+            for k in list(sys.modules):
+                if k == "tools" or k.startswith("tools.") or k == "model_tools":
+                    sys.modules.pop(k)
+            sys.modules.update(saved)
+
+
 class ConfigLoaderMoved(Base):
     """Where the MCP server config lives, when Hermes moves it.
 
@@ -321,21 +521,53 @@ class ConfigLoaderMoved(Base):
         def register_mcp_servers(self, servers):
             self.registered.append(dict(servers))
 
-    def _install_config_module(self, servers):
-        """A stand-in `tools.mcp_tool_config` the fallback can import."""
+    def _block(self, name):
+        """`None` in sys.modules: the import itself fails (a popped name is
+        simply imported again, from the real Hermes on PYTHONPATH)."""
+        had = name in sys.modules
+        was = sys.modules.get(name)
+        sys.modules[name] = None
+
+        def put_back():
+            if had:
+                sys.modules[name] = was
+            else:
+                sys.modules.pop(name, None)
+        self.addCleanup(put_back)
+
+    def _install_config_module(self, servers, name="tools.mcp_tool_config"):
+        """A stand-in config module the fallback can import, at ``name``."""
         import types
-        module = types.ModuleType("tools.mcp_tool_config")
+        module = types.ModuleType(name)
         module._load_mcp_config = lambda: servers
         tools = sys.modules.get("tools")
         if tools is None:
             tools = types.ModuleType("tools")
             sys.modules["tools"] = tools
-        self.addCleanup(sys.modules.pop, "tools.mcp_tool_config", None)
-        sys.modules["tools.mcp_tool_config"] = module
+        had = name in sys.modules
+        was = sys.modules.get(name)
+
+        def put_back():
+            if had:
+                sys.modules[name] = was
+            else:
+                sys.modules.pop(name, None)
+        self.addCleanup(put_back)
+        sys.modules[name] = module
         return module
 
     def test_config_read_from_the_module_it_moved_to(self):
+        """v1.0.0: `_load_mcp_config` is on `tools.mcp.transport`."""
         servers = {"pulse": {"url": "https://example.test/mcp"}}
+        self._install_config_module(servers, "tools.mcp.transport")
+        mcp = self.MovedOn(servers)
+        self.lib.connect("pulse", mcp)
+        self.assertEqual(mcp.registered, [servers])
+
+    def test_config_read_from_the_home_before_that(self):
+        """Before v1.0.0: on `tools.mcp_tool_config`."""
+        servers = {"pulse": {"url": "https://example.test/mcp"}}
+        self._block("tools.mcp.transport")
         self._install_config_module(servers)
         mcp = self.MovedOn(servers)
         self.lib.connect("pulse", mcp)
@@ -357,16 +589,8 @@ class ConfigLoaderMoved(Base):
         # the real `tools.mcp_tool_config` came back, read this Mac's config,
         # and the test was answered "pulse is not configured" by a Hermes
         # that has the loader. `None` is what makes the import itself fail.
-        had = "tools.mcp_tool_config" in sys.modules
-        was = sys.modules.get("tools.mcp_tool_config")
-        sys.modules["tools.mcp_tool_config"] = None
-
-        def put_back():
-            if had:
-                sys.modules["tools.mcp_tool_config"] = was
-            else:
-                sys.modules.pop("tools.mcp_tool_config", None)
-        self.addCleanup(put_back)
+        self._block("tools.mcp.transport")
+        self._block("tools.mcp_tool_config")
         with self.assertRaises(RuntimeError) as caught:
             self.lib.connect("pulse", mcp)
         self.assertIn("no MCP server configuration", str(caught.exception))

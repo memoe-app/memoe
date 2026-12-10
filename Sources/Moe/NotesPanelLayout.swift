@@ -24,7 +24,11 @@ extension NotesPanel {
             actionItems: (notes?.actionItems ?? []).map(line),
             audioNote: audioNote(for: outcome?.record)?.text,
             delivery: conductor.meetingDelivery,
-            hasOpenButton: open)
+            hasOpenButton: open,
+            // Measured at its longest wording: the line counts down, and a
+            // panel that changed height every second would jump.
+            share: conductor.meetingSharePending.map { $0.line(now: $0.startedAt) },
+            shareButtons: conductor.meetingSharePending.map { $0.state == .waiting } ?? false)
     }
 
     @MainActor static func layout(for conductor: Conductor) -> Layout {

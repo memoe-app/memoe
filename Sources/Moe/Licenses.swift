@@ -499,21 +499,19 @@ struct LicensesView: View {
             // fail for reasons worth reading; a spinner that ends in a dead
             // app is the worst version of this.
             //
-            // All three are behind `isMaintainerMac`, including "Check for
-            // Updates…", which is the one that would have been reasonable to
-            // leave. It goes with the others because the row is the whole
-            // reason a customer would look at this card twice, and because
-            // hiding it costs nobody an update: Sparkle checks on its own
-            // schedule and offers what it finds. What is removed is a button
-            // that invites a person to worry about their version, on a
-            // screen that otherwise just says which one they have.
-            if BuildInfo.isMaintainerMac {
+            // "Catch up…" and "Publish a release…" are a maintainer's and stay
+            // behind `isMaintainerMac`. "Check for Updates…" is for everyone
+            // (owner, 2026-12-08). It used to be hidden too, on the theory
+            // that Sparkle's own daily check costs nobody an update — but an
+            // update waits for the next quit, and a person told "it's fixed in
+            // the new version" had no way to get it but re-downloading.
+            if BuildInfo.isMaintainerMac || Updates.controller != nil {
                 HStack(spacing: Theme.Space.cosy) {
                     Spacer(minLength: 0)
-                    if let currency, !currency.current, let repo = BuildInfo.repoPath() {
+                    if BuildInfo.isMaintainerMac, let currency, !currency.current, let repo = BuildInfo.repoPath() {
                         PaneButton(title: "Catch up…") { catchUp(repo) }
                     }
-                    if !BuildInfo.isDev, let repo = BuildInfo.repoPath(),
+                    if BuildInfo.isMaintainerMac, !BuildInfo.isDev, let repo = BuildInfo.repoPath(),
                        let live, live.behind == nil || (live.behind ?? 0) > 0 {
                         PaneButton(title: "Publish a release…") { publish(repo) }
                     }

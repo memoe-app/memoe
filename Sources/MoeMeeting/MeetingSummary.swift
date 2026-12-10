@@ -40,7 +40,10 @@ public enum MeetingSummaryPrompt {
     subjects for ten minutes, more for an hour. Do not repeat the decisions \
     and action items word for word here, and leave it empty for a meeting \
     with nothing in it;
-      "decisions": an array of strings, one per decision actually made;
+      "decisions": an array of strings, one per decision actually made. A \
+    proposal someone puts and the others plainly agree to ("so we push the \
+    launch back a week?" — "100%") is a decision, however it was \
+    phrased, and belongs here, not among the open questions;
       "action_items": an array of objects {"who": …, "what": …, "when": …}, \
     who as named in the transcript ("you" for the person whose notes these \
     are), when as spoken ("Tuesday", "end of month") or "" if none was \
@@ -91,6 +94,10 @@ public enum MeetingSummaryPrompt {
         public var focus: String?
         /// What the person typed during the meeting (`MyNotes`).
         public var ownNotes: String?
+        /// Where the conversation was, when the person said or the
+        /// setting did (`MeetingPlace`). Nil: not asked — a call on this
+        /// Mac, or a meeting from before there was a question.
+        public var place: MeetingPlace?
         public init(eventTitle: String? = nil, invited: [String] = [],
                     liveActions: [MeetingNotes.ActionItem] = [], oneMicrophone: Bool = false,
                     room: RoomVerdict? = nil) {
@@ -156,16 +163,22 @@ public enum MeetingSummaryPrompt {
             spelling of a name is plainly one of these, use this spelling.
             """
         }
+        // The person said where this was (`OffDevice`): a room, or a phone
+        // call on their phone. Not a fault, and not a guess.
+        let place = context.place.flatMap { $0.isOneMicrophone ? $0 : nil }
+        let whereItWas = place == .phone
+            ? "This was a phone call on the person's phone, recorded on this Mac's microphone"
+            : "This was a meeting in a room, recorded on one microphone"
         if let room = context.room {
             head += room.ownerFound ? """
-            \n\nThis was a meeting in a room, recorded on one microphone. The voices were \
+            \n\n\(whereItWas). The voices were \
             told apart by their sound: "you" is the person whose notes these are, \
             recognised by their voice, and the others are numbered. Telling voices \
             apart in a room is less sure than on a call, so where a line plainly \
             belongs to the other side of an exchange, trust the conversation over \
             the label.
             """ : """
-            \n\nThis was a meeting in a room, recorded on one microphone. The voices were \
+            \n\n\(whereItWas). The voices were \
             told apart by their sound and every one of them is numbered — including \
             the person whose notes these are, because it is not known which number \
             is theirs. So do not write "you" for anyone: call people by their number \
@@ -187,6 +200,17 @@ public enum MeetingSummaryPrompt {
             note-taker" or "the speaker", and say nothing about who was speaking or \
             how it was recorded.
             """
+        } else if context.oneMicrophone, place != nil {
+            // Known to be a room or a phone call, and the voices could not
+            // be separated: follow the turns, but this is not a fault to
+            // report and nothing is "inferred" about where it was.
+            head += """
+            \n\n\(whereItWas), so every line below is labelled "you" whoever said it. \
+            More than one person is speaking. Follow the turns of the conversation, \
+            give a task to "you" only when it is clear the person whose notes these \
+            are took it, and write "someone" as the owner when you cannot tell. The \
+            reader is "you" — never "the note-taker".
+            """
         } else if context.oneMicrophone {
             head += """
             \n\nOnly the microphone was recorded, so every line below is labelled "you" \
@@ -198,6 +222,10 @@ public enum MeetingSummaryPrompt {
             summary, in a few words, that the speakers could not be told apart. The \
             reader is still "you" — never "the note-taker".
             """
+        }
+        if !context.oneVoice {
+            head += OffDeviceCopy.notesLine(place, voices: context.room?.voices,
+                                            ownerFound: context.room?.ownerFound ?? false)
         }
         head += Self.focusNote(context.focus)
         head += MyNotes.promptNote(context.ownNotes)
@@ -645,31 +673,89 @@ public enum MeetingSummary {
                              bookmarks rawBookmarks: [Bookmark] = [], pauses: PauseLog = PauseLog(),
                              liveActions: [MeetingNotes.ActionItem] = [],
                              attendees: [MeetingAttendee] = [], youName: String? = nil,
-                             eventTitle: String? = nil, room: RoomVerdict? = nil,
+                             eventTitle: String? = nil, calendarSeries: String? = nil,
+                             room: RoomVerdict? = nil,
                              oneVoice: Bool = false,
+                             place: MeetingPlace? = nil, caller: String? = nil,
                              voiceprints: [VoicePrint] = [], voiceBook: URL? = nil,
                              captures: [CaptureRecord] = [], callApp: String? = nil,
                              brain: MeetingBrain?, summarise: Bool,
                              deleteRecordings: Bool = false,
                              levels: ChannelEvidence? = nil,
                              claim: RecordClaim? = nil) async -> Outcome {
-        let speakers = Timeline.speakerNumbers(segments)
-        var names = SpeakerNaming.match(clusters: speakers, attendees: attendees, youName: youName)
         let invited = SpeakerNaming.nameable(attendees: attendees, youName: youName)
+        // The call window's own speaking light, when the reader wrote one
+        // (`SpeakerLightLog`). First it may split a voice that is two people
+        // and move a line its own light gives to someone else
+        // (`SpeakerLightRefine`) — so it runs before anything counts the
+        // voices. Then it names, ahead of the voice book and the transcript,
+        // which only fill places still empty; behind nothing but the user.
+        // No file — every call the window could not be read, and every
+        // meeting before the reader — is no change at all.
+        var segments = segments
+        var voiceprints = voiceprints
+        var lightsLine: String?
+        var lightsResult: SpeakerLightMatch.Result?
+        var refined = false
+        let lights = SpeakerLightLog.load(folder: folder)
+        if let lights {
+            let r = SpeakerLightRefine.refine(
+                log: lights, clockOffset: lights.clockOffset(meetingStartedAt: startedAt),
+                segments: segments, youName: youName, invited: invited)
+            if r.line != nil {
+                segments = r.segments
+                refined = true
+                // A split voice's fingerprint is the average of two people.
+                // It must not name anyone from the voice book, nor be learned
+                // under the name one of its pieces earns.
+                voiceprints.removeAll { r.split[$0.speaker] != nil || r.joined[$0.speaker] != nil }
+            }
+            lightsResult = r.result
+            lightsLine = r.result.line + (r.line.map { "; " + $0 } ?? "")
+        }
+        var speakers = Timeline.speakerNumbers(segments)
+        var names = SpeakerNaming.match(clusters: speakers, attendees: attendees, youName: youName)
+        if let lightsResult { names.applyPlatform(lightsResult) }
         // Voices known from earlier meetings, into the places the invite
         // left empty (`VoiceBook`). `voiceBook` nil is the setting off.
         var voiceLine: String?
         if let voiceBook, !voiceprints.isEmpty {
-            let book = VoiceBook.load(voiceBook)
+            // Audited first: an entry that is two people is held out.
+            let book = VoiceBook.load(voiceBook).audited().book
             if !book.people.isEmpty {
                 var taken = Set(names.names.compactMap(\.name))
                 if let youName { taken.insert(youName) }
                 let open = voiceprints.filter { speakers.contains($0.speaker) && names.name(for: $0.speaker) == nil }
-                let matches = book.recognise(open, taken: taken)
+                // Only the people the call says were there, when it says.
+                var onCall: [String]?
+                if let lights {
+                    onCall = SpeakerLightMatch.people(lights, invited: invited).values.map(\.name) + invited
+                } else if !invited.isEmpty {
+                    onCall = invited
+                }
+                let matches = book.recognise(open, taken: taken, onCall: onCall)
                 for m in matches { names.recognise(m.name, as: m.speaker) }
                 voiceLine = "voices: " + open.map { "speaker \($0.speaker) [\(book.scores($0))]" }.joined(separator: "; ")
                     + (matches.isEmpty ? " — none recognised"
                        : " — recognised " + matches.map { "\($0.name) as speaker \($0.speaker)" }.joined(separator: ", "))
+            }
+        }
+        // Nobody is named for words said before they joined (`LateJoiners`),
+        // by the roster the call window kept. Every name is in by now.
+        var joins: [String: LateJoiners.Join] = [:]
+        if let lights {
+            joins = LateJoiners.joins(lights, clockOffset: lights.clockOffset(meetingStartedAt: startedAt),
+                                      invited: invited)
+            let late = LateJoiners.apply(segments: segments, names: names, joins: joins)
+            if let line = late.line {
+                segments = late.segments
+                names = late.names
+                refined = true
+                // The piece split off is someone else's voice; the whole
+                // voice's fingerprint is two people now.
+                voiceprints.removeAll { late.split[$0.speaker] != nil }
+                speakers = Timeline.speakerNumbers(segments)
+                lightsLine = (lightsLine.map { $0 + "; " } ?? "") + line
             }
         }
         // The named transcript is what the brain reads and what goes on
@@ -687,9 +773,28 @@ public enum MeetingSummary {
         record.captures = captures
         record.callApp = callApp
         record.eventTitle = eventTitle
+        record.calendarSeries = calendarSeries
         record.ownerVoiceUnknown = room.map { !$0.ownerFound } ?? false
+        record.place = place
+        record.callerSuggestion = place == .phone ? caller.flatMap(SpeakerNameBook.clean) : nil
+        // Which clean stretches of a light-named voice the light itself
+        // confirms: the only ones the voice book will learn it from.
+        if let lights, let lightsResult {
+            let offset = lights.clockOffset(meetingStartedAt: startedAt)
+            for i in voiceprints.indices {
+                guard let entry = names.entry(for: voiceprints[i].speaker), entry.source == .platform,
+                      let name = names.name(for: voiceprints[i].speaker),
+                      let times = voiceprints[i].exemplarTimes else { continue }
+                voiceprints[i].lightConfirmed = times.map { t in
+                    t.count == 2 && SpeakerLightMatch.confirms(log: lights, clockOffset: offset, lag: lightsResult.lag,
+                                                               name: name, invited: invited, start: t[0], end: t[1])
+                }
+            }
+        }
         record.voiceprints = voiceprints.isEmpty ? nil : voiceprints.filter { speakers.contains($0.speaker) }
         if let voiceLine { record.voiceLine = voiceLine }
+        if lights != nil { record.speakerLights = SpeakerLightLog.fileName }
+        if let lightsLine { record.lightsLine = lightsLine }
         // Decided here rather than beside the deletion at the bottom,
         // because `summary.md` is built on the way and the reason the audio
         // survived the delete setting belongs in the document the user
@@ -725,6 +830,7 @@ public enum MeetingSummary {
             // Only when nothing came from a call: a far end makes it a call.
             context.oneVoice = oneVoice && segments.allSatisfy(\.speaker.isYou)
             context.ownNotes = MyNotes.read(folder)
+            context.place = place
             let ask = NotesRequest(
                 system: MeetingSummaryPrompt.system,
                 user: MeetingSummaryPrompt.user(
@@ -769,11 +875,18 @@ public enum MeetingSummary {
                     let before = names
                     names = TranscriptNaming.apply(TranscriptNaming.parse(reply), to: names, clusters: speakers,
                                                    transcript: transcript, attendees: invited, youName: youName)
+                    // The same rule for a name the transcript gave; the
+                    // notes are written, so it can only take a name away.
+                    names = LateJoiners.apply(segments: segments, names: names, joins: joins, canSplit: false).names
                     if names != before {
                         notes = TranscriptNaming.named(notes, from: before, to: names)
                         transcript = Timeline.format(paragraphs, names: names)
                         record.speakerNames = names.names
                     }
+                    // Names, "you" or plainly nobody — never a voice's number,
+                    // and an owner only as sure as the meeting makes it.
+                    notes = NotesContract.enforce(notes, names: names, transcript: transcript,
+                                                  invited: invited, youName: youName)
                     record.notes = notes
                     record.summarised = true
                     var footer = [drift.note, pauses.note] + warnings + extraWarnings
@@ -830,7 +943,7 @@ public enum MeetingSummary {
         // The transcript on disk was written by the live pass with numbered
         // labels; rewrite it only when there is a name to put in it, so a
         // meeting nobody could be named in never has its file touched here.
-        if names.hasNames, !segments.isEmpty {
+        if names.hasNames || refined, !segments.isEmpty {
             let url = folder.appendingPathComponent(record.transcriptFile)
             try? (transcript + "\n").write(to: url, atomically: true, encoding: .utf8)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)

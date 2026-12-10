@@ -45,7 +45,7 @@ enum MeetingInvite {
     /// The invite for the meeting starting at `now`: its title and the
     /// people on it. Empty on every path that is not "access granted and an
     /// event with attendees is running".
-    static func invite(at now: Date = Date()) -> (title: String, attendees: [MeetingAttendee])? {
+    static func invite(at now: Date = Date()) -> (title: String, attendees: [MeetingAttendee], series: String?)? {
         guard access == .granted else { return nil }
         let store = EKEventStore()
         let predicate = store.predicateForEvents(withStart: now.addingTimeInterval(-searchWindow),
@@ -53,7 +53,7 @@ enum MeetingInvite {
                                                  calendars: nil)
         let events = store.events(matching: predicate).map(info(for:))
         guard let event = MeetingCalendar.pick(from: events, at: now) else { return nil }
-        return (event.title, event.attendees)
+        return (event.title, event.attendees, event.seriesID)
     }
 
     static func info(for event: EKEvent) -> CalendarEventInfo {
@@ -61,7 +61,11 @@ enum MeetingInvite {
                           start: event.startDate ?? .distantPast,
                           end: event.endDate ?? .distantPast,
                           isAllDay: event.isAllDay,
-                          attendees: (event.attendees ?? []).map { attendee($0, organiser: event.organizer) })
+                          attendees: (event.attendees ?? []).map { attendee($0, organiser: event.organizer) },
+                          // The iCalendar UID: one value for every
+                          // occurrence of a recurring event, which is what
+                          // a "share this series" rule needs.
+                          seriesID: event.calendarItemExternalIdentifier)
     }
 
     static func attendee(_ p: EKParticipant, organiser: EKParticipant?) -> MeetingAttendee {

@@ -44,6 +44,10 @@ struct VoicePane: View {
         var downloadFraction = 0.0
         var downloadNote = ""
         var moreOpen = false
+        /// The account's BAA, as the edge would say it; nil asks the edge.
+        var accountHasBAA: Bool? = nil
+        /// A saved voice to show, instead of the config's.
+        var voice: String? = nil
     }
     private let posed: Pose?
 
@@ -59,6 +63,10 @@ struct VoicePane: View {
     /// picked, except a PocketTTS voice before its pack is here.
     @State private var engine: TtsEngineKind = .kokoro
     @State private var voice: String = ""
+    /// Premium speaks with AssemblyAI's voices on an account with a BAA and
+    /// Inworld's on any other (the edge decides, per account), so the menu
+    /// offers the ones this account will hear. False until the edge says.
+    @State private var accountHasBAA = false
     @State private var busy = false
     /// The last pick could not use the engine that was chosen, and this is
     /// what speaks instead — shown in full under the voice, never folded
@@ -150,9 +158,18 @@ struct VoicePane: View {
             // the engine's default, visibly, rather than show a selection
             // no row carries.
             let offered = TtsCatalogue.voices(for: engine, locale: config.locale)
-            voice = offered.contains { $0.id == saved.ttsVoice } && !saved.ttsVoice.isEmpty
-                ? saved.ttsVoice
+            let savedVoice = posed?.voice ?? saved.ttsVoice
+            voice = offered.contains { $0.id == savedVoice } && !savedVoice.isEmpty
+                ? savedVoice
                 : TtsCatalogue.defaultVoice(for: engine, locale: config.locale)
+            if let posedBAA = posed?.accountHasBAA {
+                accountHasBAA = posedBAA
+            } else {
+                Task {
+                    let baa = await Cloud.meetingShares?.accountHasBAA() ?? false
+                    await MainActor.run { accountHasBAA = baa }
+                }
+            }
             pocketDownloaded = posed?.pocketDownloaded ?? PocketBackend.isDownloaded
             if let posed, posed.downloading {
                 downloading = true
@@ -432,7 +449,11 @@ struct VoicePane: View {
     // MARK: - The voice
 
     private var voiceLabel: String {
-        let name = TtsCatalogue.voices(for: engine, locale: config.locale).first { $0.id == voice }?.label ?? voice
+        // Premium names the voice that will actually speak on this account.
+        let shown = engine == .inworld
+            ? TtsCatalogue.spokenPremiumVoice(voice, accountHasBAA: accountHasBAA) : voice
+        let name = AssemblyAITtsWire.voices.first { $0.id == shown }?.shortLabel
+            ?? TtsCatalogue.voices(for: engine, locale: config.locale).first { $0.id == shown }?.label ?? shown
         switch engine {
         case .kokoro: return name
         case .pocket: return "\(name) · PocketTTS"
@@ -448,8 +469,9 @@ struct VoicePane: View {
                 HStack(spacing: Theme.Space.small) {
                     SettingMenu(value: voiceLabel) {
                         ForEach(TtsEngineKind.offered) { kind in
-                            Section(Self.sectionTitle(kind)) {
-                                ForEach(TtsCatalogue.voices(for: kind, locale: config.locale)) { v in
+                            Section(Self.sectionTitle(kind, accountHasBAA: accountHasBAA)) {
+                                ForEach(Self.menuVoices(kind, accountHasBAA: accountHasBAA,
+                                                        locale: config.locale)) { v in
                                     Button(v.label) { pick(kind, v.id) }
                                 }
                             }
@@ -494,19 +516,29 @@ struct VoicePane: View {
         }
     }
 
-    private static func sectionTitle(_ kind: TtsEngineKind) -> String {
+    static func sectionTitle(_ kind: TtsEngineKind, accountHasBAA: Bool) -> String {
         switch kind {
         case .kokoro: return "Included"
         case .pocket: return PocketBackend.isDownloaded ? "PocketTTS" : "PocketTTS — 939 MB download"
-        case .inworld: return "Premium — with an Away plan"
+        case .inworld: return accountHasBAA ? "Premium — covered by your BAA" : "Premium — with an Away plan"
         }
+    }
+
+    /// The voices one section of the menu offers. Premium's depend on the
+    /// account: the ones it will actually hear.
+    static func menuVoices(_ kind: TtsEngineKind, accountHasBAA: Bool, locale: String) -> [VoiceOption] {
+        kind == .inworld ? TtsCatalogue.premiumVoices(accountHasBAA: accountHasBAA)
+                         : TtsCatalogue.voices(for: kind, locale: locale)
     }
 
     private var voiceDetail: String {
         switch engine {
         case .kokoro: return ""
         case .pocket: return "Starts speaking before it has finished thinking."
-        case .inworld: return "Rendered in the cloud on your plan; Moe speaks with Kokoro when it is out of reach."
+        case .inworld:
+            return accountHasBAA
+                ? "Rendered in the cloud by a service covered by your BAA; Moe speaks with Kokoro when it is out of reach."
+                : "Rendered in the cloud on your plan; Moe speaks with Kokoro when it is out of reach."
         }
     }
 

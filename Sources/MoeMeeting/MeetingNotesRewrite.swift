@@ -197,6 +197,9 @@ public enum MeetingNotesRewrite {
             room: record.ownerVoiceUnknown ? RoomVerdict(voices: record.speakers.count, ownerFound: false) : nil)
         context.focus = focus
         context.ownNotes = MyNotes.read(folder)
+        // Where it was, as the person said at the time — or now, from the
+        // meeting's page (`Conductor.setMeetingPlace`).
+        context.place = record.place
         var ask = NotesRequest(
             system: MeetingSummaryPrompt.system,
             user: MeetingSummaryPrompt.user(transcript: reading, date: record.startedAt,
@@ -233,6 +236,9 @@ public enum MeetingNotesRewrite {
             // Only the `who` of a line it can read; never a line lost.
             transcript = SpeakerRename.relabelled(loaded.transcript, from: oldBook, to: newBook)
         }
+
+        notes = NotesContract.enforce(notes, names: record.nameBook, transcript: transcript,
+                                      invited: invited, youName: youName)
 
         var footer = existingFooter(summaryURL)
         if footer.isEmpty {

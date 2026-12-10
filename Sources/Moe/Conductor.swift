@@ -363,7 +363,20 @@ final class Conductor: ObservableObject {
 
     // MARK: Meeting state
 
-    @Published private(set) var meeting: MeetingState = .off
+    @Published private(set) var meeting: MeetingState = .off {
+        // Whichever way the notes panel goes — ✕, the next meeting's offer,
+        // a new meeting — a share still waiting on its strip is kept to ask
+        // about on the meeting's page, and never sent with no Cancel on
+        // screen (docs/MEETING-SHARING.md §5.2).
+        didSet {
+            if case .done = oldValue, meeting != oldValue {
+                parkPendingMeetingShares(why: "the notes panel closed")
+            }
+        }
+    }
+
+    /// Tests: a meeting state without a meeting having run.
+    func poseMeetingForTest(_ state: MeetingState) { meeting = state }
 
     /// DEBUG only: the island's meeting states without a microphone, a
     /// consent sheet or a recording on disk. `MOE_FAKE_MEETING=1`.
@@ -421,6 +434,25 @@ final class Conductor: ObservableObject {
     @Published private(set) var meetingHint: String?
     /// The notes went to Telegram (or why not), for the done panel.
     @Published private(set) var meetingDelivery = ""
+    /// What the end of the last meeting is about to share, and how it is
+    /// going (docs/MEETING-SHARING.md §5.2). The notes panel's strip.
+    @Published var meetingSharePending: PendingMeetingShare?
+    /// A meeting whose share sheet the Meetings page should open — the
+    /// strip's Edit. The page clears it once it has.
+    @Published var meetingShareEditFolder: String?
+    /// The countdown's clock; cancelled by Cancel, Edit and Send now.
+    var meetingShareTimer: Task<Void, Never>?
+    /// How long the countdown runs. A minute; tests make it short.
+    var meetingShareCountdownSeconds: TimeInterval = TimeInterval(ShareCountdown.seconds)
+    /// Bumped whenever waiting shares are kept to ask about on a meeting's
+    /// page, so an open Meetings page reads them again.
+    @Published var meetingSharesParked = 0
+    /// Why the end-of-meeting strip cannot be seen right now: the island is
+    /// folded or hidden, the screen is locked or its display asleep, the Mac
+    /// asleep. The countdown runs only while this is empty, so nothing is
+    /// sent without the clock on screen. It starts with the island: until
+    /// the island says it shows the strip, nobody has seen it.
+    var meetingShareUnseen: Set<MeetingShareUnseen> = [.island]
     /// Naming the key you actually hold (`Config.talkKey`), not a ⌥ that
     /// may not be it.
     static func meetingHintText(_ key: TalkKey) -> String {
@@ -500,6 +532,11 @@ final class Conductor: ObservableObject {
         var countdown: Int?
     }
     @Published private(set) var meetingOffer: MeetingOffer?
+    /// "Record this meeting?" under the notch, for a start that named no
+    /// call: the menu, ⌃⌥M, the Meetings page, Moe (`MeetingStart`). Answered
+    /// in place by `answerMeetingStartAsk`; it used to be a sheet on the main
+    /// window, which raised the window over the call.
+    @Published private(set) var meetingStartAsk: MeetingStart.Origin?
     /// "Your Zoom meeting seems to have ended — stop and write the notes?"
     /// Shown in the recording panel after a meeting started from the call
     /// offer: tell the others, with the line to paste one click away.
@@ -507,8 +544,25 @@ final class Conductor: ObservableObject {
     /// Set by `acceptMeetingOffer`, read once by `startMeeting`.
     private var startedFromOffer = false
     /// A call that began while the last meeting's notes were still being
-    /// written, so no offer could be shown for it.
+    /// written, before that meeting had let go of the microphone.
     private var callWaiting: CallApp?
+    /// The meeting writing its notes has let go of the microphone, the call
+    /// audio and the call window (`MeetingSession.finish`'s first seconds):
+    /// the next call may start (`NextCall`).
+    private var captureFreeWhileStopping = false
+    /// Meetings whose notes are still being written behind a newer one.
+    private var notesBehind: Set<ObjectIdentifier> = []
+    /// The folder of the meeting the panel shows. A meeting writing its
+    /// notes behind a newer one still calls back as it finishes, and must
+    /// not draw over the newer meeting's transcript.
+    private var meetingForegroundFolder: URL?
+    /// The call window moved on to another call (`CallSwitch`): once this
+    /// meeting lets go, the next begins at once, from the same app.
+    private var splitContinues = false
+    private var splitApp: CallApp?
+    /// What Quit treats the meeting as (`NextCall.quitState`).
+    var meetingQuitState: MeetingState { NextCall.quitState(meeting, notesBehind: notesBehind.count) }
+    private var meetingCanStart: Bool { NextCall.mayStart(meeting, captureFree: captureFreeWhileStopping) }
     @Published private(set) var meetingEndOffer: String?
     /// Whether the meeting has gone quiet long enough to ask about.
     private var quietMeeting = QuietMeeting()
@@ -521,6 +575,17 @@ final class Conductor: ObservableObject {
     /// side, and the person needs to know before the notes are written
     /// rather than after.
     @Published private(set) var meetingTapFault: String?
+    /// "I only hear this Mac's microphone. What's happening?" is showing
+    /// (`OffDeviceWatch`): three answers, on the island.
+    @Published private(set) var meetingPlaceAsk = false
+    /// Where this meeting is, once the person said or the setting did.
+    @Published private(set) var meetingPlace: MeetingPlace?
+    /// Which microphone lines are the person's, in a room or on a phone
+    /// (`LiveOwnerCheck`); the rest read "Someone" live.
+    @Published private(set) var meetingLiveOwner = LiveOwnerCheck()
+    /// Said once the person picks a phone call: tell the caller, and the
+    /// tip to answer it on the Mac next time.
+    @Published private(set) var meetingPhoneNote: String?
     /// Screenshots and clips taken so far this meeting, newest last.
     @Published private(set) var meetingCaptures: [CaptureRecord] = []
     /// A clip is being recorded.
@@ -534,17 +599,21 @@ final class Conductor: ObservableObject {
     private var captureScheduler = CaptureScheduler()
     private var captureCueCursor = 0
     private var captureBusy = false
+    /// The last still kept, as a layout signature: an automatic still that
+    /// repeats it is not kept (`FrameSignature.repeats`).
+    private var lastShotSignature: FrameSignature?
+    /// Captions still on their way, so the end of the meeting can wait for
+    /// them before the notes read the captures (`finishCaptions`).
+    private var captionTasks: [String: Task<Void, Never>] = [:]
+    /// Stills the caption judged worth nothing but that were kept (somebody
+    /// asked for them): not captioned again at the end.
+    private var captionedNothing: Set<String> = []
     private let clipRecorder = MeetingClipRecorder()
     private let regionPicker = RegionPicker()
     /// The call app the running meeting was started for, from the offer.
     private var meetingCallApp: CallApp?
     private var offerTimer: Timer?
     private var captureStatusTimer: Timer?
-    /// Ask the user before recording. The closure gets true to go ahead.
-    /// Set by AppDelegate, which owns the sheet; unset means: refuse to
-    /// start, because consent is a product requirement (§4.2), not a
-    /// default.
-    var onMeetingConsent: ((@escaping (Bool) -> Void) -> Void)?
     /// Something the user has to act on: a denied System Audio Recording
     /// grant (`permission` true, so the alert can deep-link) or a failure.
     var onMeetingProblem: ((String, _ permission: Bool) -> Void)?
@@ -582,6 +651,17 @@ final class Conductor: ObservableObject {
     /// has to feel instant. Never logged; see `CursorContext`.
     private var dictationBefore: String?
     private let chime = Chime()
+
+    /// A due reminder as a Mac notification too (`ReminderNotifications`).
+    /// The poster exists only in a bundled app; made at launch so a click on
+    /// a notification that launched Moe has a delegate to land on.
+    lazy var reminderNotifier: ReminderNotifier = {
+        let poster = SystemNotificationPoster.makeIfBundled()
+        poster?.onOpen = { [weak self] id in self?.openNoticeFromNotification(id) }
+        return ReminderNotifier(poster: poster, enabled: { [weak self] in
+            self?.config.reminderNotifications ?? false
+        })
+    }()
     private let history = DictationHistory(url: Paths.dictationHistory)
     /// Threads on disk, so ⌘N files the current one instead of deleting it.
     private let conversationStore = ConversationStore(directory: Paths.conversations)
@@ -930,6 +1010,7 @@ final class Conductor: ObservableObject {
         // (a definite "no vision" never gets a screenshot; unknown does).
         self.screen.enabled = config.screenContext && config.brainCapabilities.mayAttachImages
         wire()
+        _ = reminderNotifier
         loadHandoffs()
         grantWatch.onGranted = { [weak self] watch in
             self?.grantTurnedOn(watch) ?? .dropped("the app is going away")
@@ -1037,6 +1118,9 @@ final class Conductor: ObservableObject {
                 self.runningTools[id] = shown
                 self.runningToolNames[id] = Self.stepToolName(toolName, detail: detail)
                 self.turnToolNames.append(toolName)
+                // A reminder being set: the moment to ask macOS for
+                // notifications, rather than at launch.
+                if toolName.hasPrefix("cronjob") { self.reminderNotifier.reminderWasSet() }
                 if HandoffClaim.isHandOff(tool: toolName) {
                     self.handOffStarted(callID: id, label: detail, thread: self.conversationID,
                                         session: self.bridge.currentSessionID,
@@ -1806,19 +1890,31 @@ final class Conductor: ObservableObject {
         lockObservers = [
             dnc.addObserver(forName: Notification.Name("com.apple.screenIsLocked"),
                             object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.awayEvent(.locked, "screen locked") }
+                Task { @MainActor in
+                    self?.awayEvent(.locked, "screen locked")
+                    self?.meetingShareStrip(.locked, seen: false)
+                }
             },
             dnc.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"),
                             object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.awayEvent(.unlocked, "screen unlocked") }
+                Task { @MainActor in
+                    self?.awayEvent(.unlocked, "screen unlocked")
+                    self?.meetingShareStrip(.locked, seen: true)
+                }
             },
             wnc.addObserver(forName: NSWorkspace.willSleepNotification,
                             object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.awayEvent(.willSleep, "going to sleep") }
+                Task { @MainActor in
+                    self?.awayEvent(.willSleep, "going to sleep")
+                    self?.meetingShareWillSleep()
+                }
             },
             wnc.addObserver(forName: NSWorkspace.didWakeNotification,
                             object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.awayEvent(.didWake, "woke up") }
+                Task { @MainActor in
+                    self?.awayEvent(.didWake, "woke up")
+                    self?.meetingShareDidWake()
+                }
             },
         ]
     }
@@ -3605,6 +3701,15 @@ final class Conductor: ObservableObject {
         LoginItem.set(on)
     }
 
+    /// Settings › Running in the background › Reminders: whether a due
+    /// reminder is also a Mac notification. Turning it on is a reminder
+    /// being wanted, so macOS is asked then too.
+    func setReminderNotifications(_ on: Bool) {
+        config = Config.update { $0.reminderNotifications = on }
+        Log.write("reminders: Mac notifications \(on ? "on" : "off")")
+        if on { reminderNotifier.reminderWasSet() }
+    }
+
     func setQuietHours(_ on: Bool) {
         config = Config.update { $0.quietHours = on }
         Log.write("quiet hours: \(on ? "on" : "off")")
@@ -3702,10 +3807,16 @@ final class Conductor: ObservableObject {
                 Task { @MainActor in self?.writeTimeZone(force: true) }
             },
             wsc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.displayAsleep = true; self?.writePresence() }
+                Task { @MainActor in
+                    self?.displayAsleep = true; self?.writePresence()
+                    self?.meetingShareStrip(.display, seen: false)
+                }
             },
             wsc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.displayAsleep = false; self?.writePresence() }
+                Task { @MainActor in
+                    self?.displayAsleep = false; self?.writePresence()
+                    self?.meetingShareStrip(.display, seen: true)
+                }
             },
         ]
         // The zone too, on the same beat: `writeTimeZone` rewrites nothing
@@ -4755,7 +4866,7 @@ final class Conductor: ObservableObject {
                 if meeting.isRecording {
                     turns.append(Turn(role: .system, text: "Already recording — \(meetingClock) so far."))
                 } else {
-                    requestMeeting()
+                    requestMeeting(from: .typed)
                 }
             case .stop:
                 if meeting.isRecording { stopMeeting() }
@@ -5026,7 +5137,7 @@ final class Conductor: ObservableObject {
                 let brain: MeetingBrain? = config.meetingSummarise
                     ? HermesMeetingBrain(config: config, purpose: .notes, meetingID: "recovered") : nil
                 let outcome = await MeetingRecovery.finish(
-                    folder: folder, asr: asr, diarizer: FluidDiarizer(), ownerVoice: MeetingOwnerVoiceprint(),
+                    folder: folder, asr: asr, diarizer: AfterCallDiarizer.standard(), ownerVoice: MeetingOwnerVoiceprint(),
                     brain: brain, summarise: config.meetingSummarise,
                     deleteRecordings: config.meetingDeleteRecordings,
                     youName: MeetingSession.ownerName(),
@@ -5067,7 +5178,7 @@ final class Conductor: ObservableObject {
             let brain: MeetingBrain? = config.meetingSummarise
                 ? HermesMeetingBrain(config: config, purpose: .notes, meetingID: "imported") : nil
             let outcome = await MeetingRecovery.finish(
-                folder: folder, asr: asr, diarizer: FluidDiarizer(), ownerVoice: MeetingOwnerVoiceprint(),
+                folder: folder, asr: asr, diarizer: AfterCallDiarizer.standard(), ownerVoice: MeetingOwnerVoiceprint(),
                 brain: brain, summarise: config.meetingSummarise,
                 // The copy made here is Moe's own and goes like any other
                 // meeting's audio; the file that was added is not touched.
@@ -5751,7 +5862,7 @@ final class Conductor: ObservableObject {
                 return
             }
             Log.write("meeting: start asked for by the model's marker")
-            requestMeeting()
+            requestMeeting(from: .model)
         case .stop:
             guard meeting.isRecording else {
                 turns.append(Turn(role: .system, text: "No meeting is being recorded."))
@@ -5764,25 +5875,37 @@ final class Conductor: ObservableObject {
         }
     }
 
-    func requestMeeting() {
+    func requestMeeting(from origin: MeetingStart.Origin = .menu) {
         switch meeting {
         case .recording: stopMeeting()
         case .starting, .stopping: break
         case .off, .done:
-            guard let ask = onMeetingConsent else {
-                Log.write("meeting: no consent handler; refusing to start")
-                return
-            }
-            if config.meetingAskBeforeStart {
-                meeting = .starting
-                ask { [weak self] yes in
-                    guard let self else { return }
-                    if yes { self.startMeeting() } else { self.meeting = .off }
-                }
-            } else {
-                startMeeting()
+            guard meetingStartAsk == nil else { return }
+            switch MeetingStart.decide(origin, askBeforeStart: config.meetingAskBeforeStart) {
+            case .start:
+                startMeeting(from: origin)
+            case .ask:
+                Log.write("meeting: asking before starting (\(origin.rawValue)) — under the notch")
+                meetingStartAsk = origin
+                onWantsIsland?(true)
             }
         }
+    }
+
+    /// The answer to "Record this meeting?", from the island. Start starts
+    /// it there and then: no window, no second press.
+    func answerMeetingStartAsk(_ yes: Bool) {
+        guard let origin = meetingStartAsk else { return }
+        meetingStartAsk = nil
+        Log.write("meeting: \(yes ? "started" : "not started") from the question (\(origin.rawValue))")
+        guard yes else { return }
+        if meeting.isRecording { return }
+        if case .done = meeting { dismissMeetingOutcome() }
+        guard meetingCanStart else { return }
+        // Answered on the island, like the call offer: the line to tell the
+        // others follows there once it records.
+        startedFromOffer = true
+        startMeeting(from: origin)
     }
 
     /// Menu title: "Start meeting" or "● Recording 12:34 · Stop".
@@ -5797,7 +5920,18 @@ final class Conductor: ObservableObject {
         }
     }
 
-    private func startMeeting() {
+    private func startMeeting(from origin: MeetingStart.Origin) {
+        Log.write("meeting: start — \(origin.rawValue)")
+        meetingStartAsk = nil
+        // The last meeting has let go of the microphone and is writing its
+        // notes: they finish behind this one (`NextCall`).
+        if case .stopping = meeting, let behind = meetingSession {
+            notesBehind.insert(ObjectIdentifier(behind))
+            meetingSession = nil
+            Log.write("meeting: starting the next while the notes for \(behind.folder.lastPathComponent) are written")
+        }
+        captureFreeWhileStopping = false
+        meetingForegroundFolder = nil
         meeting = .starting
         meetingStatus = ""
         meetingTimeline = []
@@ -5807,6 +5941,10 @@ final class Conductor: ObservableObject {
         meetingOutcome = nil
         meetingHealth = ""
         meetingTapFault = nil
+        meetingPlaceAsk = false
+        meetingPlace = nil
+        meetingLiveOwner = LiveOwnerCheck()
+        meetingPhoneNote = nil
         // A meeting's brain sessions are its own. Without this the action
         // scan opens its first call still holding the last meeting's hour
         // of transcript — slower, and a way for one meeting's content to
@@ -5825,6 +5963,10 @@ final class Conductor: ObservableObject {
         quietMeeting = QuietMeeting()
         meetingOwnerName = MeetingSession.ownerName()
         meetingCaptures = []
+        lastShotSignature = nil
+        captionTasks.values.forEach { $0.cancel() }
+        captionTasks = [:]
+        captionedNothing = []
         meetingClip = false
         meetingCaptureStatus = ""
         captureScheduler = CaptureScheduler()
@@ -5865,48 +6007,111 @@ final class Conductor: ObservableObject {
             // already owns.
             self.quietVoiceForMeeting()
             self.voice.attachExternalInput()
-            // Names the owner has given voices are likely to come up again;
-            // the invite's names join them once the calendar has been read.
+            // The owner's own name from the start; the invite's names once
+            // the calendar has been read, and with them any remembered voice
+            // the invite backs up (MeetingVocabulary.terms says why only those).
             let known = self.config.meetingRememberVoices ? MeetingSession.knownVoices : []
-            let terms = MeetingTerms(MeetingVocabulary.terms(attendees: [], eventTitle: nil, known: known))
+            let owner = self.meetingOwnerName
+            let terms = MeetingTerms(MeetingVocabulary.terms(attendees: [], eventTitle: nil,
+                                                             known: known, owner: owner))
             let asr = SpeechModels(router: self.voice.stt, locale: self.config.locale, meetingTerms: terms)
+            let cleanupContext = CleanupContextBox(CleanupContext.build(
+                attendees: [], title: nil, owner: owner, known: known,
+                glossary: Vocabulary.ownWords.promptTerms(limit: 40)))
             let session: MeetingSession
             do {
-                session = try MeetingSession(base: Paths.meetings, asr: asr, diarizer: FluidDiarizer())
+                session = try MeetingSession(base: Paths.meetings, asr: asr, diarizer: AfterCallDiarizer.standard())
+                // The after-call grouping's models, fetched quietly while the
+                // meeting runs (never on a metered connection), so this
+                // meeting's end can already use them.
+                OnDemandModels.topUpForMeetings()
                 session.rememberVoices = self.config.meetingRememberVoices
+                let ownFolder = session.folder
+                self.meetingForegroundFolder = ownFolder
                 session.onTimeline = { [weak self] segments in
+                    guard self?.meetingForegroundFolder == ownFolder else { return }
                     self?.meetingTimeline = segments
                     self?.noticeMentions(in: segments)
                     self?.noticeCaptureCues(in: segments)
                 }
-                session.onShown = { [weak self] segments in self?.meetingShownLines = segments }
+                session.onShown = { [weak self] segments in
+                    guard self?.meetingForegroundFolder == ownFolder else { return }
+                    self?.meetingShownLines = segments
+                }
                 // The readable copy, on the cheapest model the person's
-                // provider serves; a fresh session every few chunks.
+                // provider serves, each request a session of its own. Live it
+                // knows the owner and, once the calendar is read, the invite;
+                // after the meeting, everything the record learned.
                 let config = self.config
                 let meetingID = session.folder.lastPathComponent
+                let folder = session.folder
+                let glossary = Vocabulary.ownWords.promptTerms(limit: 40)
                 session.cleaner = MeetingTranscriptCleaner(
-                    folder: session.folder,
-                    terms: { terms.current() },
-                    brainFor: { block in
-                        HermesMeetingBrain(config: config, purpose: .cleanup, meetingID: "\(meetingID)#\(block)")
-                    },
-                    onChange: { book in Task { @MainActor [weak self] in self?.meetingCleanBook = book } })
+                    folder: folder,
+                    context: { cleanupContext.current() },
+                    contextAtEnd: { CleanupContext.forMeeting(folder: folder, owner: owner, known: known,
+                                                              glossary: glossary) },
+                    brain: { HermesMeetingBrain(config: config, purpose: .cleanup, meetingID: meetingID) },
+                    onChange: { book in Task { @MainActor [weak self] in
+                        guard self?.meetingForegroundFolder == folder else { return }
+                        self?.meetingCleanBook = book
+                    } })
                 session.onPreview = { [weak self] segments in
-                    guard let self, self.meeting.isRecording, !self.meetingPaused else {
-                        self?.meetingPreview = []
+                    guard let self, self.meetingForegroundFolder == ownFolder else { return }
+                    guard self.meeting.isRecording, !self.meetingPaused else {
+                        self.meetingPreview = []
                         return
                     }
                     self.meetingPreview = segments
                 }
-                session.onHealth = { [weak self] line in self?.meetingHealth = line }
+                session.onHealth = { [weak self] line in
+                    guard self?.meetingForegroundFolder == ownFolder else { return }
+                    self?.meetingHealth = line
+                }
+                // The call window moved to another call: this meeting ends
+                // there and the next is recorded as its own (`CallSwitch`).
+                session.onCallSwitched = { [weak self] decided in
+                    guard let self, self.meetingForegroundFolder == ownFolder else { return }
+                    self.meetingCallChanged(decided)
+                }
                 // Nothing could bring the call audio back. This is not one
                 // status line among status lines — it is the difference
                 // between a transcript of a conversation and a transcript
                 // of one person talking to themselves — so it takes the
                 // island's notice bar and stays until it is dismissed.
                 session.onTapDead = { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.meetingForegroundFolder == ownFolder else { return }
                     self.meetingTapFault = TapWatch.deadNotice
+                    self.onWantsIsland?(true)
+                }
+                // Not on this computer (`OffDevice`): a room, or a phone
+                // call on the person's phone. Asked once, on the island.
+                session.offDevicePolicy = self.config.meetingOffDevice
+                session.callAppNow = { [weak self] in self?.watcher?.current != nil }
+                session.onAskPlace = { [weak self] in
+                    guard let self, self.meetingForegroundFolder == ownFolder else { return }
+                    self.meetingPlaceAsk = true
+                    self.onWantsIsland?(true)
+                }
+                session.onPlace = { [weak self] place in
+                    guard let self, self.meetingForegroundFolder == ownFolder else { return }
+                    self.meetingPlace = place
+                    self.meetingPlaceAsk = false
+                    if place.isOneMicrophone { self.meetingTapFault = nil }
+                    if place == .phone {
+                        self.meetingPhoneNote = OffDeviceCopy.phoneConsent + " " + OffDeviceCopy.phoneTip
+                    }
+                }
+                session.onLiveOwner = { [weak self] owner in
+                    guard let self, self.meetingForegroundFolder == ownFolder else { return }
+                    self.meetingLiveOwner = owner
+                }
+                // The same bar when audio that was arriving stops: the call
+                // side mid-call, or the microphone. Said with when, and that
+                // the repair was tried.
+                session.onAudioLost = { [weak self] line in
+                    guard let self else { return }
+                    self.meetingTapFault = line
                     self.onWantsIsland?(true)
                 }
                 try session.start()
@@ -5930,6 +6135,7 @@ final class Conductor: ObservableObject {
             self.meetingSession = session
             self.meetingMyNotes = ""
             session.callApp = self.meetingCallApp?.name
+            session.callAppBundleID = self.meetingCallApp?.bundleID
             let since = session.recorder.epoch
             self.meeting = .recording(since: since)
             // Only now is it once: burning the one-time hint on a meeting
@@ -5960,7 +6166,12 @@ final class Conductor: ObservableObject {
             guard let invite, self.meetingSession === session else { return }
             session.attendees = invite.attendees
             session.eventTitle = invite.title
-            terms.set(MeetingVocabulary.terms(attendees: invite.attendees, eventTitle: invite.title, known: known))
+            session.calendarSeries = invite.series
+            terms.set(MeetingVocabulary.terms(attendees: invite.attendees, eventTitle: invite.title,
+                                              known: known, owner: owner))
+            cleanupContext.set(CleanupContext.build(attendees: invite.attendees, title: invite.title,
+                                                    owner: owner, known: known,
+                                                    glossary: Vocabulary.ownWords.promptTerms(limit: 40)))
             let others = SpeakerNaming.nameable(attendees: invite.attendees,
                                                 youName: self.meetingOwnerName).count
             Log.write("meeting: calendar event \u{201C}\(invite.title)\u{201D}, "
@@ -6229,10 +6440,18 @@ final class Conductor: ObservableObject {
         let deadline = MeetingSession.finishDeadline(recorded: session.elapsed)
         meetingEndOffer = nil
         meetingCallApp = nil
+        captureFreeWhileStopping = false
+        let sessionID = ObjectIdentifier(session)
+        let released: () -> Void = { [weak self] in
+            Task { @MainActor in self?.meetingCaptureReleased(sessionID) }
+        }
         Task { [weak self] in
             // A clip still running ends with the meeting, before the notes
             // are written, so its record is in them.
             if let self, self.clipRecorder.isRunning { await self.finishClip() }
+            // Captions on their way, and any still without one, before the
+            // notes read them.
+            if let self { await self.finishCaptions(seconds: 45) }
             if let self { session.captures = self.meetingCaptures }
             // A deadline, because nothing inside `finish` has one: the model
             // load, the recognition of the tail and the diarization can all
@@ -6241,7 +6460,8 @@ final class Conductor: ObservableObject {
             // back to the transcript the live pass already wrote.
             let finished = await Deadline.run(seconds: deadline) {
                 await session.finish(brain: summarise ? brain : nil, summarise: summariseSetting,
-                                     deleteRecordings: deleteRecordings, liveActions: liveActions)
+                                     deleteRecordings: deleteRecordings, liveActions: liveActions,
+                                     onCaptureStopped: released)
             }
             guard let self else { return }
             let outcome = finished ?? session.transcriptOnlyOutcome(
@@ -6249,6 +6469,14 @@ final class Conductor: ObservableObject {
             if finished == nil {
                 Log.write("meeting: finish missed its \(Int(deadline)) s deadline")
             }
+            // A newer meeting is on now: these notes finished behind it,
+            // and nothing of the panel, the microphone or the voice is
+            // theirs to change any more.
+            if self.notesBehind.remove(sessionID) != nil {
+                self.notesWrittenBehind(outcome)
+                return
+            }
+            self.captureFreeWhileStopping = false
             // `finish` stops the recorder, so the input device is free from
             // here — not from the top of this function, where the meeting's
             // engine still had it. (The fallback stops it too.)
@@ -6281,6 +6509,9 @@ final class Conductor: ObservableObject {
                 self.rememberMeeting(at: url, record: outcome.record)
             }
             self.deliverNotesToTelegram(summaryURL: outcome.summaryURL)
+            // Sharing rules (docs/MEETING-SHARING.md §5.2): after the notes,
+            // never before — a share is of the notes.
+            self.offerMeetingShares(outcome.record)
             self.restoreVoiceAfterMeeting()
         }
     }
@@ -6488,6 +6719,29 @@ final class Conductor: ObservableObject {
         return result.record
     }
 
+    /// "Remember their voice": in a room or on a phone call, the person
+    /// says the one whose voice this is agreed to it being kept — on this
+    /// Mac, in the voice book — so the next meeting can name them.
+    @discardableResult
+    nonisolated static func consentToVoice(in record: MeetingRecord, speaker: Int) async -> MeetingRecord {
+        let folder = URL(fileURLWithPath: record.folder, isDirectory: true).standardizedFileURL
+        guard folder.deletingLastPathComponent().path == Paths.meetings.standardizedFileURL.path else {
+            Log.write("meeting: refused to keep a voice from \(folder.path) — not a meeting folder")
+            return record
+        }
+        var record = record
+        guard !record.voicesConsented.contains(speaker) else { return record }
+        record.voicesConsented.append(speaker)
+        let url = folder.appendingPathComponent("meeting.json")
+        if let data = try? record.json() {
+            try? data.write(to: url)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+        if Config.load().meetingRememberVoices { MeetingSession.rememberVoices(in: record) }
+        Log.write("meeting: speaker \(speaker)'s voice kept with their consent in \(folder.lastPathComponent)")
+        return record
+    }
+
     /// "This is me": one numbered voice of a meeting in a room becomes
     /// `you` — the transcript, the notes and the record, the same three
     /// files a rename writes and behind the same guard.
@@ -6553,6 +6807,10 @@ final class Conductor: ObservableObject {
         }
         try? FileManager.default.removeItem(at: target)
         Log.write("meeting: deleted \(target.lastPathComponent)")
+        // A meeting that is gone shares nothing, whatever its countdown said.
+        if meetingSharePending?.folder.standardizedFileURL.path == target.standardizedFileURL.path {
+            cancelPendingMeetingShares(why: "the meeting was deleted")
+        }
         if case .done(let url) = meeting, url.path.hasPrefix(folder.path) {
             meeting = .off
             meetingOutcome = nil
@@ -6638,6 +6896,10 @@ final class Conductor: ObservableObject {
         config = Config.update { $0.meetingAutoStopOnCallEnd = on }
     }
 
+    func setMeetingOffDevice(_ policy: OffDevicePolicy) {
+        config = Config.update { $0.meetingOffDevice = policy }
+    }
+
     func setMeetingAutoDetect(_ mode: DetectMode) {
         config = Config.update { $0.meetingAutoDetect = mode }
         if mode == .off {
@@ -6696,20 +6958,25 @@ final class Conductor: ObservableObject {
             // Already recording (started by hand): nothing to offer.
             guard meetingIsIdle else {
                 watcher?.acknowledge()
-                // The last meeting's notes are still being written: this
-                // is the next call, and it gets its offer when they are
-                // done (`offerTheCallThatWaited`). Back-to-back calls used
-                // to leave the second one unrecorded without a word.
-                if case .stopping = meeting, config.meetingAutoDetect != .off { callWaiting = v.app }
+                // The last meeting is ending: this is the next call. It is
+                // offered the moment that meeting has let go of the
+                // microphone — at once, if it already has — and never made
+                // to wait for the notes (`NextCall`): on 2026-12-08 a call
+                // offered after them was three minutes in and never recorded.
+                if case .stopping = meeting, config.meetingAutoDetect != .off {
+                    callWaiting = v.app
+                    if captureFreeWhileStopping { offerTheCallThatWaited() }
+                }
                 return
             }
             guard meetingOffer == nil else { return }
             let mode = config.meetingAutoDetect
             // Noticing is off; the watcher is only here for a recording.
             guard mode != .off else { return }
-            meetingOffer = MeetingOffer(app: v.app, countdown: mode == .auto ? 5 : nil)
+            let countdown = MeetingStart.countdown(mode: mode, askBeforeStart: config.meetingAskBeforeStart)
+            meetingOffer = MeetingOffer(app: v.app, countdown: countdown)
             onWantsIsland?(true)
-            if mode == .auto { startOfferCountdown() }
+            if countdown != nil { startOfferCountdown() }
         case .ended:
             if callWaiting == v.app { callWaiting = nil }
             if meetingOffer?.app == v.app {
@@ -6751,6 +7018,9 @@ final class Conductor: ObservableObject {
                 }
                 if n <= 1 {
                     self.offerTimer?.invalidate(); self.offerTimer = nil
+                    // Zero marks the start as the countdown's, for the log.
+                    offer.countdown = 0
+                    self.meetingOffer = offer
                     self.acceptMeetingOffer()
                 } else {
                     offer.countdown = n - 1
@@ -6762,18 +7032,78 @@ final class Conductor: ObservableObject {
         offerTimer = t
     }
 
-    /// The call that began while the notes were being written, if it is
-    /// still on now that they are.
+    /// The call that began while the last meeting was being wound up, if
+    /// it is still on: offered the moment that meeting let go of the
+    /// microphone (`meetingCaptureReleased`), not when its notes are done.
     private func offerTheCallThatWaited() {
         guard let app = callWaiting else { return }
         callWaiting = nil
-        guard meetingIsIdle, meetingOffer == nil, watcher?.current == app else { return }
+        guard meetingCanStart, meetingOffer == nil, watcher?.current == app else { return }
         let mode = config.meetingAutoDetect
         guard mode != .off else { return }
-        Log.write("meeting: \(app.name) \(app.noun) began while the notes were being written; offering it now")
-        meetingOffer = MeetingOffer(app: app, countdown: mode == .auto ? 5 : nil)
+        Log.write("meeting: \(app.name) \(app.noun) began while the last meeting was ending; offering it now"
+                  + (meeting == .stopping ? " (its notes are still being written)" : ""))
+        let countdown = MeetingStart.countdown(mode: mode, askBeforeStart: config.meetingAskBeforeStart)
+        meetingOffer = MeetingOffer(app: app, countdown: countdown)
         onWantsIsland?(true)
-        if mode == .auto { startOfferCountdown() }
+        if countdown != nil { startOfferCountdown() }
+    }
+
+    /// The meeting writing its notes has let go of everything it captured.
+    /// The next call can be recorded from here: the one the call window
+    /// moved on to, or one that began meanwhile.
+    private func meetingCaptureReleased(_ id: ObjectIdentifier) {
+        guard case .stopping = meeting, let session = meetingSession, ObjectIdentifier(session) == id else { return }
+        captureFreeWhileStopping = true
+        if splitContinues {
+            splitContinues = false
+            // A new call is a new question when asking is on: offered, not
+            // recorded by itself (`MeetingStart.decide(.callSwitch…)`).
+            if MeetingStart.decide(.callSwitch, askBeforeStart: config.meetingAskBeforeStart) == .ask {
+                callWaiting = splitApp
+                splitApp = nil
+                Log.write("meeting: the call changed; asking before recording the next one")
+                offerTheCallThatWaited()
+                return
+            }
+            meetingCallApp = splitApp
+            splitApp = nil
+            // The people on the new call were not told; the line to paste
+            // is offered as for a call recorded from the offer.
+            startedFromOffer = true
+            Log.write("meeting: recording the next call as its own meeting")
+            startMeeting(from: .callSwitch)
+            return
+        }
+        offerTheCallThatWaited()
+    }
+
+    /// The call window moved on to another call in the same app (`CallSwitch`):
+    /// the meeting ends here and the next is recorded as its own, with its
+    /// own folder, title, notes and roster. Not a new question: the call
+    /// was being recorded and still is; only the notes are split.
+    private func meetingCallChanged(_ decided: CallSwitch.Switch) {
+        guard meeting.isRecording, !splitContinues else { return }
+        Log.write("meeting: the call changed at \(Timeline.clock(decided.lastSeenOld)); "
+                  + "ending this meeting and recording the next as its own")
+        splitApp = meetingCallApp ?? watcher?.current
+        splitContinues = true
+        stopMeeting()
+        // `stopMeeting` refused (nothing to stop): nothing continues either.
+        if case .stopping = meeting {} else { splitContinues = false; splitApp = nil }
+    }
+
+    /// Notes that finished while a newer meeting records: said in the
+    /// conversation and kept like any other, without touching the newer
+    /// meeting's panel, microphone or voice.
+    private func notesWrittenBehind(_ outcome: MeetingSummary.Outcome) {
+        Log.write("meeting: notes written behind the next meeting — \(outcome.message)")
+        turns.append(Turn(role: .system, text: outcome.message))
+        if outcome.record.summarised, let url = outcome.summaryURL {
+            rememberMeeting(at: url, record: outcome.record)
+        }
+        deliverNotesToTelegram(summaryURL: outcome.summaryURL)
+        offerMeetingShares(outcome.record)
     }
 
     func copyAnnouncementFromOffer() {
@@ -6807,9 +7137,9 @@ final class Conductor: ObservableObject {
         Log.write("meeting: offer accepted for \(offer.app.name)")
         if meeting.isRecording { return }
         if case .done = meeting { dismissMeetingOutcome() }
-        guard meetingIsIdle else { return }
+        guard meetingCanStart else { return }
         startedFromOffer = true
-        startMeeting()
+        startMeeting(from: offer.countdown == 0 ? .countdown : .callOffer)
     }
 
     func dismissMeetingOffer() {
@@ -6900,6 +7230,16 @@ final class Conductor: ObservableObject {
     /// matter.
     func dismissMeetingTapFault() { meetingTapFault = nil }
 
+    /// The answer to "What's happening?". A call on this Mac means the
+    /// call's audio is not reaching Moe: the same fix as the tap fault.
+    func answerMeetingPlace(_ place: MeetingPlace) {
+        meetingPlaceAsk = false
+        meetingSession?.setPlace(place)
+        if place == .thisMac { openAudioCaptureSettings() }
+    }
+
+    func dismissMeetingPhoneNote() { meetingPhoneNote = nil }
+
     /// The likeliest thing standing in the way, from the notice's button.
     func openAudioCaptureSettings() {
         MeetingSession.openAudioCaptureSettings()
@@ -6972,11 +7312,25 @@ final class Conductor: ObservableObject {
         let folder = session.folder
         let apps = capturePreferredApps
         let context = Timeline.format(Array(meetingTimeline.suffix(6)))
+        let callOwner = session.callOwnerName
         let record: CaptureRecord
         let image: CGImage
         do {
-            let shot = try await MeetingScreenshot.take(scope: policy.scope, region: policy.region, preferredApps: apps)
+            // An automatic still is the call window or nothing, whatever the
+            // scope setting says (`CaptureTrigger.scope(chosen:)`).
+            let shot = try await MeetingScreenshot.take(scope: trigger.scope(chosen: policy.scope), region: policy.region,
+                                                        preferredApps: apps, callWindowOnly: trigger.needsCallWindow)
             image = shot.image
+            let signature = MeetingScreenshot.signature(image)
+            // The same slide again, or the same grid of faces: nothing new to
+            // keep. Only for automatic stills — one a person asked for is
+            // theirs. The gap is not reset, so the next cue may try again.
+            if trigger == .auto, let signature, signature.repeats(lastShotSignature) {
+                captureBusy = false
+                Log.write("meeting: screenshot skipped at \(Timeline.clock(at)) (\(reason)): the screen has not changed")
+                return .skipped("the screen has not changed since the last picture")
+            }
+            if let signature { lastShotSignature = signature }
             guard let data = await Task.detached(priority: .userInitiated, operation: { MeetingScreenshot.jpeg(image) }).value else {
                 throw MeetingSessionError("could not encode the picture")
             }
@@ -6991,6 +7345,11 @@ final class Conductor: ObservableObject {
             // best-effort and can take up to two minutes, so it must not hold
             // the one-at-a-time lock.
             captureBusy = false
+        } catch let none as NoCallWindow {
+            captureBusy = false
+            Log.write("meeting: screenshot skipped at \(Timeline.clock(at)) (\(reason)): \(none) "
+                      + "(looked for \(apps.isEmpty ? "any call app" : apps.joined(separator: ", ")))")
+            return .skipped("no call window is on screen")
         } catch {
             captureBusy = false
             Log.write("meeting: screenshot failed: \(error)")
@@ -7007,26 +7366,93 @@ final class Conductor: ObservableObject {
         // of the meeting leaves the Mac. Detached so the caller (the agent's
         // command) gets its answer without waiting on the round-trip.
         if policy.caption, config.meetingSummarise, connected {
-            let brain = liveBrain(.caption)
-            Task { [weak self] in
-                let small = await Task.detached(priority: .utility) {
-                    MeetingScreenshot.jpeg(image, maxSide: ScreenContext.maxSide, quality: 0.75)
-                }.value
-                guard let small,
-                      let reply = try? await brain.complete(system: CaptureCaption.system,
-                                                            user: CaptureCaption.user(reason: reason, recentLines: context),
-                                                            image: ImageAttachment(data: small, mediaType: "image/jpeg")),
-                      let caption = CaptureCaption.clean(reply) else { return }
-                await MainActor.run {
-                    guard let self else { return }
-                    if let i = self.meetingCaptures.firstIndex(where: { $0.file == relative }) {
-                        self.meetingCaptures[i].caption = caption
-                    }
-                    Log.write("meeting: caption for \(relative): \(caption)")
-                }
+            captionTasks[relative] = Task { [weak self] in
+                await self?.caption(image: image, file: relative, trigger: trigger, reason: reason,
+                                    context: context, owner: callOwner)
             }
         }
         return .done(record)
+    }
+
+    /// One caption, on the provider's cheapest model with the picture
+    /// attached. Every outcome is logged: on 2026-12-03…08, 68 of 153 stills
+    /// had no caption and nothing anywhere said why.
+    ///
+    /// A request that fails (a Hermes failed-turn notice is a failure, not a
+    /// caption — `HermesErrorReply`) is asked once more after a short pause;
+    /// one that fails twice leaves the picture uncaptioned, which is what
+    /// `CaptionBackfill.owed` looks for before the notes. `retry` is false
+    /// for the backfill's own call, which is already the second chance.
+    private func caption(image: CGImage, file relative: String, trigger: CaptureTrigger, reason: String,
+                         context: String, owner: String?, retry: Bool = true) async {
+        defer { captionTasks[relative] = nil }
+        let brain = liveBrain(.caption)
+        let small = await Task.detached(priority: .utility) {
+            MeetingScreenshot.jpeg(image, maxSide: ScreenContext.maxSide, quality: 0.75)
+        }.value
+        guard let small else { Log.write("meeting: caption for \(relative): could not shrink the picture"); return }
+        let system = CaptureCaption.system
+        let user = CaptureCaption.user(reason: reason, recentLines: context, owner: owner)
+        let picture = ImageAttachment(data: small, mediaType: "image/jpeg")
+        var reply: String?
+        for attempt in 1...(retry ? 2 : 1) {
+            do {
+                reply = try await brain.complete(system: system, user: user, image: picture)
+                break
+            } catch {
+                Log.write("meeting: caption for \(relative) failed (attempt \(attempt)): \(error)")
+                guard attempt == 1, retry, !Task.isCancelled else { break }
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+            }
+        }
+        guard let reply else { return }
+        guard !Task.isCancelled else { return }
+        switch CaptureCaption.read(reply) {
+        case .caption(let caption):
+            if let i = meetingCaptures.firstIndex(where: { $0.file == relative }) {
+                meetingCaptures[i].caption = caption
+            }
+            Log.write("meeting: caption for \(relative): \(caption)")
+        case .nothing where trigger == .auto:
+            // Only the call's tiles, or a window that is not the meeting:
+            // an automatic still of that is gone, file and record.
+            meetingCaptures.removeAll { $0.file == relative }
+            if let folder = meetingSession?.folder {
+                try? FileManager.default.removeItem(at: folder.appendingPathComponent(relative))
+            }
+            Log.write("meeting: screenshot \(relative) dropped: nothing of the meeting on it")
+        case .nothing:
+            captionedNothing.insert(relative)
+            Log.write("meeting: caption for \(relative): nothing of the meeting on it (kept: asked for)")
+        case .unusable:
+            Log.write("meeting: caption for \(relative): reply unusable (\(reply.count) characters)")
+        }
+    }
+
+    /// Before the notes read the captures: wait for the captions on their
+    /// way, then caption what still has none (`CaptionBackfill`) — the notes
+    /// see a picture only through its caption. Bounded, so a slow provider
+    /// costs the notes at most `seconds`.
+    private func finishCaptions(seconds: Double) async {
+        guard config.meetingCapture.caption, config.meetingSummarise, connected,
+              let folder = meetingSession?.folder else { return }
+        let started = Date()
+        let pending = Array(captionTasks.values)
+        _ = await Deadline.run(seconds: seconds) { for t in pending { await t.value } }
+        let owed = CaptionBackfill.owed(meetingCaptures, skipping: captionedNothing)
+        guard !owed.isEmpty else { return }
+        Log.write("meeting: captioning \(owed.count) screenshot(s) the notes would not see")
+        let context = ""
+        let owner = meetingSession?.callOwnerName
+        for record in owed {
+            let left = seconds - Date().timeIntervalSince(started)
+            guard left > 1 else { Log.write("meeting: caption backfill out of time"); break }
+            guard let image = MeetingScreenshot.load(folder.appendingPathComponent(record.file)) else { continue }
+            _ = await Deadline.run(seconds: left) { [weak self] in
+                await self?.caption(image: image, file: record.file, trigger: record.trigger,
+                                    reason: record.reason, context: context, owner: owner, retry: false)
+            }
+        }
     }
 
     /// The hotkey, the menu item, the panel button: start a clip, or stop
@@ -7059,7 +7485,8 @@ final class Conductor: ObservableObject {
         }
         Task { [weak self] in
             do {
-                try await self?.clipRecorder.start(to: url, scope: policy.scope, region: policy.region, preferredApps: apps)
+                try await self?.clipRecorder.start(to: url, scope: trigger.scope(chosen: policy.scope), region: policy.region,
+                                                   preferredApps: apps, callWindowOnly: trigger.needsCallWindow)
                 guard let self else { return }
                 self.meetingCaptures.append(CaptureRecord(file: relative, kind: .recording, at: at, trigger: trigger, reason: reason))
                 self.showCaptureStatus("Recording the screen" + (self.clipRecorder.note.isEmpty ? "" : " — \(self.clipRecorder.note)"))
@@ -7069,6 +7496,10 @@ final class Conductor: ObservableObject {
                 self.captureScheduler.stoppedClip()
                 self.meetingClip = false
                 self.meetingCaptures.removeAll { $0.file == relative }
+                if let none = error as? NoCallWindow {
+                    Log.write("meeting: clip skipped (\(reason)): \(none)")
+                    return
+                }
                 Log.write("meeting: clip failed to start: \(error)")
                 Log.write("meeting: screen recording failed: \(error)")
                 self.showCaptureStatus("Couldn't start recording the screen.")
@@ -7127,7 +7558,14 @@ final class Conductor: ObservableObject {
 
     private func act(on d: CaptureScheduler.Decision) {
         switch d {
-        case .screenshot(let reason): captureScreenshot(trigger: .auto, reason: reason)
+        case .screenshot(let reason):
+            // "Let me share my screen" is said before the share is there.
+            let settle = CaptureCue.settle(forReason: reason)
+            guard settle > 0 else { captureScreenshot(trigger: .auto, reason: reason); return }
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(settle * 1_000_000_000))
+                self?.captureScreenshot(trigger: .auto, reason: reason)
+            }
         case .startClip(let reason):
             // The scheduler already holds the clip; the recorder catches up.
             captureScheduler.stoppedClip()
@@ -8014,6 +8452,7 @@ extension Conductor {
         var meetingFlash = 0
         var meetingHint: String?
         var meetingDelivery = ""
+        var meetingSharePending: PendingMeetingShare?
         /// A spoken turn at work, so the island offers "Work silently".
         var working = false
         var workingSilently = false
@@ -8087,6 +8526,7 @@ extension Conductor {
         meetingFlash = s.meetingFlash
         meetingHint = s.meetingHint
         meetingDelivery = s.meetingDelivery
+        meetingSharePending = s.meetingSharePending
         // Posed rather than set through `turnOrigin`, which is assigned in
         // exactly one place (ReplyRoutingWiringTests).
         posedWorking = s.working
@@ -8180,6 +8620,8 @@ extension Conductor {
         input.offer = m.offer
         input.expiredText = m.expiredText
         input.subject = m.subject
+        input.buy = m.buy
+        input.buyTitle = m.buyTitle
         let handle = NudgeHandle.forInbox(m)
         receiveNotice(input, expiresAt: handle.expiresAt,
                       origin: InboxGate.Origin(writer: m.writer, timeCritical: m.timeCritical))
@@ -8211,7 +8653,8 @@ extension Conductor {
         // Every card carries a do-it (docs/INBOX-QUIET.md decision 1). One
         // that does not is kept under Done where it can be found, and
         // nothing glows: `InboxGate` is the rule and its table of examples.
-        if case .quiet(let why) = InboxGate.decide(input, origin: origin) {
+        let verdict = InboxGate.decide(input, origin: origin)
+        if case .quiet(let why) = verdict {
             if let kept = InboxGate.kept(input, among: notices) {
                 notices.insert(kept, at: 0)
                 saveNotices()
@@ -8230,6 +8673,7 @@ extension Conductor {
             saveNotices()
             Log.write("inbox: \(n.subject) again — its card updated in place: \(n.title)")
             showPeek(notices[i])
+            postReminder(notices[i], verdict: verdict)
             return
         }
         // The same words with no subject to go by: the fallback.
@@ -8238,12 +8682,33 @@ extension Conductor {
             notices[i].hidden = false
             saveNotices()
             Log.write("inbox: the same message again, raised back up: \(input.text.prefix(60))")
+            postReminder(notices[i], verdict: verdict)
             return
         }
         notices.insert(n, at: 0)
         saveNotices()
         Log.write("inbox: \(n.kind.rawValue) — \(n.title)")
         showPeek(n)
+        postReminder(n, verdict: verdict)
+    }
+
+    /// The island pulses without a sound; a reminder the person asked for is
+    /// also a Mac notification, which carries the one sound (and none while
+    /// a meeting is on). One per card: the notifier remembers what it posted.
+    private func postReminder(_ n: InboxItem, verdict: InboxGate.Verdict) {
+        let decision = reminderNotifier.deliver(n, verdict: verdict, meetingOn: meeting != .off)
+        if decision == .post { Log.write("reminders: posted to Notification Centre — \(n.title)") }
+    }
+
+    /// A reminder's notification was clicked: Moe is in front, and the card
+    /// is open on screen, where Play speaks it.
+    func openNoticeFromNotification(_ id: String) {
+        guard notice(id) != nil else {
+            Log.write("reminders: a clicked notification's card is gone; opening the inbox")
+            openInbox()
+            return
+        }
+        openNotice(id)
     }
 
     /// The app's own card at 80 % of a plan's allowance, with the one button
@@ -8270,10 +8735,45 @@ extension Conductor {
         showPeek(n)
     }
 
+    /// A limit the person hit (the edge's limits), in the edge's own
+    /// words. One open card per limit, refreshed in place. Its button opens
+    /// the pane that sells plans and packs whenever the words name it — the
+    /// top plan's words name a pack there, the others the next plan.
+    func postLimitCard(subject: String, words: String) {
+        var input = NoticeInput(text: words, at: Date())
+        input.subject = subject
+        input.source = "Memoe"
+        if let button = Self.limitButton(words) {
+            input.buy = InboxGate.upgradeButton
+            input.buyTitle = button
+        }
+        receiveNotice(input, origin: InboxGate.Origin(writer: InboxGate.limitWriter))
+    }
+
+    /// "Upgrade" when the words offer a plan, "See packs" when only a pack,
+    /// nil when they name nowhere to go.
+    nonisolated static func limitButton(_ words: String) -> String? {
+        guard words.contains("Settings ›") else { return nil }
+        return words.contains(" raises it to ") || words.contains(" includes ") ? "Upgrade" : "See packs"
+    }
+
     /// The card's button: open the pack's checkout in the browser and finish
     /// the card. Paying is Stripe's page; nothing is charged by the tap.
     func buyNoticePack(_ id: String) {
         guard let n = notice(id), !n.buy.isEmpty else { return }
+        if n.buy == ShareArrivals.openButton {
+            // A meeting shared with them: Meetings, where Shared with me is.
+            (NSApp?.delegate as? AppDelegate)?.showMainWindow(at: .meetings)
+            update(id) { $0.status = .done; $0.doneAt = Date(); $0.outcome = "Opened"; $0.seen = true }
+            return
+        }
+        if n.buy == InboxGate.upgradeButton {
+            // A limit hit (the edge's limits): the pane that sells
+            // plans — "Upgrade" on the free plan, "Away" on a paid one.
+            SettingsWindow.show(conductor: self, at: .away)
+            update(id) { $0.status = .done; $0.doneAt = Date(); $0.outcome = "Opened Upgrade"; $0.seen = true }
+            return
+        }
         cloud.buyPack(n.buy)
         update(id) { $0.status = .done; $0.doneAt = Date(); $0.outcome = "Opened checkout"; $0.seen = true }
     }

@@ -128,10 +128,19 @@ class Registered(unittest.TestCase):
     def test_connectors_is_on_hermes_direct_surface(self):
         """The toolset is chosen so the tool is not deferred. That is Hermes's
         list, so read it where Hermes is installed."""
-        path = os.path.expanduser("~/.hermes/hermes-agent/tools/tool_search.py")
-        if not os.path.exists(path):
-            self.skipTest("hermes-agent is not installed beside this checkout")
-        self.assertIn('"connectors"', direct_surface_literal(open(path, encoding="utf-8").read()))
+        # tools/tool_search.py until upstream v1.0.0 (pin a95b46d004), which
+        # moved it to tools/deferral.py and left a generated shim behind.
+        # The newest spelling first; the shim holds no list to read.
+        agent = os.path.expanduser("~/.hermes/hermes-agent/tools")
+        paths = [os.path.join(agent, f) for f in ("deferral.py", "tool_search.py")]
+        source = next((open(p, encoding="utf-8").read() for p in paths
+                       if os.path.exists(p)
+                       and "\n_DIRECT_SURFACE_TOOLSETS = " in open(p, encoding="utf-8").read()), None)
+        if source is None:
+            if not any(os.path.exists(p) for p in paths):
+                self.skipTest("hermes-agent is not installed beside this checkout")
+            self.fail("no _DIRECT_SURFACE_TOOLSETS in %s — Hermes moved it again" % " or ".join(paths))
+        self.assertIn('"connectors"', direct_surface_literal(source))
 
     def test_the_send_gate_knows_it(self):
         """A plugin tool missing from confirm-send.sh's table is a "not a tool
@@ -283,6 +292,20 @@ class NeverRaises(unittest.TestCase):
         self.assertTrue(out["not_sent"])
         self.assertEqual(out["say_to_the_person"], line)
 
+    def test_not_signed_in_line_is_relayed_and_offers_only_a_draft(self):
+        """2026-12-08: a Mac that never signed in. The line is said word for
+        word, and the note lets Moe draft an email the person sends -- never
+        send it itself."""
+        line = "This Mac isn't signed in to a Memoe account, so I couldn't send the report."
+        with Env() as env:
+            env.script("print(%r)\nimport sys; sys.exit(5)\n" % line)
+            out = self.call(env, {"title": "t", "body": "b"})
+        self.assertFalse(out["success"])
+        self.assertTrue(out["not_sent"])
+        self.assertEqual(out["say_to_the_person"], line)
+        self.assertIn("never send it", out["note"])
+        self.assertNotIn("already with", json.dumps(out))
+
     def test_a_failed_script_gives_its_reason(self):
         with Env() as env:
             env.script('import json\nprint(json.dumps({"outcome": "failed", '
@@ -334,6 +357,26 @@ class NeverRaises(unittest.TestCase):
         self.assertIn("already with the Memoe team", again["error"])
         self.assertFalse(fourth["success"])
         self.assertIn("tomorrow", fourth["error"])
+
+    def test_a_refused_report_is_not_counted_as_filed(self):
+        """2026-12-08: reports were off, the person turned them on and asked
+        again, and the retry was told the same report had already been filed
+        and was with the team. Only a report that went is in the ledger."""
+        line = ("Problem reports are off, so I haven't written or kept this report. "
+                "Turn it on in Settings.")
+        with Env() as env:
+            env.script("print(%r)\nimport sys; sys.exit(3)\n" % line)
+            off = self.call(env, {"title": "Meeting stopped after a minute", "body": "b"})
+            env.script('import sys\nsys.exit("moe-ticket: this Mac is not signed in")\n')
+            unsigned = [self.call(env, {"title": "Screen control", "body": "b"}) for _ in range(4)]
+            env.script(RECORDS)
+            retry = self.call(env, {"title": "Meeting stopped after a minute", "body": "b"})
+        self.assertTrue(off["not_sent"])
+        for u in unsigned:
+            self.assertIn("not signed in", u["error"])
+            self.assertNotIn("already with the Memoe team", u["error"])
+            self.assertNotIn("tomorrow", u["error"])
+        self.assertTrue(retry["success"], retry)
 
     def test_an_internal_error_is_a_sentence(self):
         with Env() as env:

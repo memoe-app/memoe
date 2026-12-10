@@ -73,7 +73,32 @@ enum BrainSetup {
         if let env = TestHooks.env("MOE_HERMES_PYTHON") { return env }
         let fm = FileManager.default
         if fm.isExecutableFile(atPath: bundledPython) { return bundledPython }
+        if let managed = managedHermesPythons().first { return managed }
         return developerPythons.first { fm.isExecutableFile(atPath: $0) } ?? bundledPython
+    }
+
+    /// Hermes's own Python where the Hermes desktop app (Nous Research)
+    /// keeps it: `~/.hermes/installs/<id>/environments/<id>/venv`, newest
+    /// first. On such a Mac there is no `~/.hermes/hermes-agent/.venv` — the
+    /// app owns `~/.hermes` and Memoe's seed does not lay itself over it — so
+    /// every Settings › Brain call used to fall through to the developer
+    /// tools' Python, which has no PyYAML, and nothing ever saved (ticket
+    /// #32, 2026-12-08). configure-hermes.py finds the same interpreter on its
+    /// own too (`hermes_interpreters`).
+    static func managedHermesPythons(home: String = NSHomeDirectory()) -> [String] {
+        let fm = FileManager.default
+        let installs = home + "/.hermes/installs"
+        var found: [(path: String, at: Date)] = []
+        for install in (try? fm.contentsOfDirectory(atPath: installs)) ?? [] {
+            let envs = "\(installs)/\(install)/environments"
+            for env in (try? fm.contentsOfDirectory(atPath: envs)) ?? [] {
+                let py = "\(envs)/\(env)/venv/bin/python"
+                guard fm.isExecutableFile(atPath: py) else { continue }
+                let at = (try? fm.attributesOfItem(atPath: "\(envs)/\(env)/venv")[.modificationDate] as? Date) ?? .distantPast
+                found.append((py, at))
+            }
+        }
+        return found.sorted { $0.at > $1.at }.map(\.path)
     }
 
     /// Laid down from the seed inside the app (`HermesSeed`).
@@ -228,8 +253,27 @@ enum BrainSetup {
     /// The model to start a newly chosen provider on. For ChatGPT, one the
     /// account actually offers: the fixed default is only a guess at a plan.
     static func startingModel(for kind: BrainProviderKind) -> String {
-        guard kind == .codex, let live = codexModels() else { return kind.defaultModel }
-        return live.contains(kind.defaultModel) ? kind.defaultModel : live[0]
+        // Read twice before falling back: straight after a sign-in the
+        // account's list can miss once while the new token settles, and the
+        // fixed default is only a guess at a plan.
+        guard kind == .codex, let live = codexModels() ?? { Thread.sleep(forTimeInterval: 2); return codexModels() }()
+        else { return kind.defaultModel }
+        return offeredReplacement(for: "", live: live, preferred: kind.defaultModel) ?? kind.defaultModel
+    }
+
+    /// The model to move to when `current` is not one the account offers:
+    /// `preferred` if the account has it, else the account's own first
+    /// (its catalogue is in its own priority order). Nil when `current` is
+    /// offered, or there is no list to judge by — an unread list is not a
+    /// verdict.
+    ///
+    /// 2026-12-08: a model ChatGPT does not offer was reported as
+    /// unsupported and stayed selected, so every question on it failed until
+    /// the person found the menu and chose another. The pane now moves to
+    /// this one and says so.
+    static func offeredReplacement(for current: String, live: [String], preferred: String) -> String? {
+        guard !live.isEmpty, !live.contains(current) else { return nil }
+        return live.contains(preferred) ? preferred : live[0]
     }
 
     /// Write the choice into ~/.hermes. `key` is the API key to store under

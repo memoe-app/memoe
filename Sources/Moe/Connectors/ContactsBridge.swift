@@ -37,12 +37,15 @@ enum ContactsBridge {
             }
         }
         guard status || query != nil else { EventKitBridge.fail(usage) }
+        if status {
+            // Never a sheet: see MacAccess.
+            let access = MacAccess.contacts(CNContactStore.authorizationStatus(for: .contacts))
+            print(MacAccess.statusLine(name: "Contacts", pane: "Contacts", access: access,
+                                       okLine: "ok: reading Contacts"))
+            exit(MacAccess.exitCode(access))
+        }
         let store = CNContactStore()
         await ensureAccess(store)
-        if status {
-            print("ok: reading Contacts")
-            exit(0)
-        }
         print(find(query ?? "", in: store), terminator: "")
         exit(0)
     }

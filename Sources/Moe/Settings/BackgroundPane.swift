@@ -254,8 +254,13 @@ struct BackgroundPane: View {
     private var deliveries: some View {
         VStack(alignment: .leading, spacing: 0) {
             Calm.header("Where reminders reach you")
-            SettingRow(title: "On this Mac", detail: "Always — spoken, and shown on the island.") {
+            SettingRow(title: "On this Mac", detail: "Always — shown on the island. Press Play to hear it.") {
                 VoicePane.lever(.constant(true), enabled: false)
+            }
+            SettingRow(title: "Show reminders as Mac notifications",
+                       detail: "A banner with a sound when a reminder comes due, so it reaches you with the island out of sight. Click it to open the reminder.") {
+                VoicePane.lever(Binding(get: { conductor.config.reminderNotifications },
+                                        set: { conductor.setReminderNotifications($0) }))
             }
             if channels == nil, !channelsAsked {
                 checking("Looking at which chats Moe can send to…")
@@ -322,7 +327,7 @@ struct BackgroundPane: View {
                 .padding(.bottom, Theme.Space.section)
             Calm.header("Keeping up")
             SettingRow(title: "Look at what's connected every 10 minutes",
-                       detail: "So Moe knows what is on today without going to look. Last looked: \(lastSync).") {
+                       detail: "So Moe knows what is on today without going to look. Last looked: \(lastSync). " + Publisher.listedAs) {
                 VoicePane.lever(Binding(get: { jobLoaded }, set: { on in toggleJob(on) }))
             }
         }

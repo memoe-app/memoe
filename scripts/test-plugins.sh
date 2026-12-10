@@ -182,6 +182,13 @@ run_unittest() {         # $1 = label, $2 = the test file
 }
 run_unittest "moe-screen inboxwords" moe-home/hermes-plugins/moe-screen/tests/test_inboxwords.py
 run_unittest "recipients"            moe-home/hermes/tests/test_recipients.py
+# configure-hermes.py finding Hermes's Python wherever Hermes put it (ticket
+# #32, 44cd1cdc6). It skips itself when the interpreter has no PyYAML to stand
+# in for Hermes's, and a skip is not a pass, so this one is held to "no skip".
+run_unittest "hermes interpreter"    moe-home/hermes/tests/test_hermes_interpreter.py
+if grep -q 'skipped' "$SCRATCH/hermes-interpreter.log" 2>/dev/null; then
+  bad "hermes interpreter: skipped — $PY has no PyYAML, so nothing was proven"
+fi
 run_pytest "learn"                moe-home/learn/tests
 run_pytest "connectors"           moe-home/connectors/tests
 

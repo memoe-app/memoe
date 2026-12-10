@@ -39,6 +39,14 @@ actor VocabularyBoost {
     /// initialism that Parakeet already spells correctly.
     static let minTermLength = 4
 
+    /// A meeting's own names may be three letters ("Ana", "Ida"): those are
+    /// people on the call, not initialisms, and dropping them is why a
+    /// three-letter attendee came out "Ellie" all 14 times another notetaker
+    /// heard the name on 2026-12-07. They are let in under the meeting
+    /// session's short-term taper (`meetingRescorerConfig`), never into
+    /// dictation's list.
+    static let meetingMinTermLength = 3
+
     /// How many terms the spotter is given. The rescorer is O(terms × words)
     /// by default, and a vocabulary this size already covers every name in a
     /// normal Contacts sync. Matches `Conductor.promptVocabularyLimit`, which
@@ -78,6 +86,22 @@ actor VocabularyBoost {
     /// introduced is not a close call.
     static let rescorerConfig = VocabularyRescorer.Config(spotterRescueEnabled: false)
 
+    /// The meeting session's rescorer: dictation's, plus FluidAudio's
+    /// short-term taper (`shortTermCbwTaperPivot: 5`, the value its
+    /// Documentation/ASR/CustomVocabulary.md recommends for "short terms that
+    /// collide acoustically with ordinary English"). A term of fewer than
+    /// five CTC tokens gets its boost scaled by (tokens / 5)², so a short
+    /// name has to earn the replacement from the audio rather than win on
+    /// the flat boost — the condition for letting three-letter names in at
+    /// all. Explicit rather than FluidAudio's default, which reads an
+    /// environment variable.
+    static let meetingRescorerConfig = VocabularyRescorer.Config(
+        shortTermCbwTaperPivot: 5, spotterRescueEnabled: false)
+
+    /// Which list a session was built for. A meeting and dictation never
+    /// share one: their terms differ, and so do the floor and the taper.
+    enum Purpose: Equatable { case dictation, meeting }
+
     // Do not run the CTC pass concurrently with the decode. It looks like
     // free latency — the spotter reads the audio, not the transcript, so
     // there is no data dependency and it could start the moment recording
@@ -105,6 +129,7 @@ actor VocabularyBoost {
     /// The terms `session` was built from, so a rebuild is only paid for when
     /// they actually differ.
     private var sessionTerms: [String] = []
+    private var sessionPurpose: Purpose = .dictation
     /// In flight, so two utterances arriving together don't both download.
     private var building: Task<VocabularyBoostingSession?, Never>?
     /// The terms the in-flight build is for. Kept alongside `building` so a
@@ -112,6 +137,7 @@ actor VocabularyBoost {
     /// something stale" — `sessionTerms` cannot answer that, because it is
     /// not set until the build finishes.
     private var buildingTerms: [String] = []
+    private var buildingPurpose: Purpose = .dictation
     /// Set once a build has failed, so a missing model or an offline first
     /// run costs one attempt rather than one per utterance. Cleared when the
     /// terms change, which is the user's natural "try again".
@@ -172,11 +198,15 @@ actor VocabularyBoost {
     /// and the timeline. Handing back the boost's rewritten text would fix the
     /// spelling and lose the clock, so the meeting path takes the word pairs
     /// and applies them to the tokens instead (`TokenRewrite`).
+    ///
+    /// `terms` is the meeting's list as `SpeechRouter.termsForBoost(adding:)`
+    /// made it, which has already decided which three-letter terms belong:
+    /// only the meeting's own.
     func corrections(text: String, timings: [TokenTiming], samples: [Float],
                      terms: [String]) async -> [(from: String, to: String)] {
-        let wanted = Self.usable(terms)
+        let wanted = Self.usable(terms, minLength: Self.meetingMinTermLength)
         guard !wanted.isEmpty, !text.isEmpty, !timings.isEmpty, !samples.isEmpty else { return [] }
-        guard let session = await session(for: wanted) else { return [] }
+        guard let session = await session(for: wanted, purpose: .meeting) else { return [] }
         guard let out = await session.rescore(text: text, tokenTimings: timings,
                                               audioSamples: samples) else { return [] }
         return out.replacements.compactMap { r in
@@ -194,23 +224,54 @@ actor VocabularyBoost {
     /// what the boost is for, and still goes through. Precision over recall,
     /// as `rescorerConfig` measured for dictation: a missed name reads as a
     /// typo, a name forced over "able" reads as a different meeting.
+    ///
+    /// "Everyday" includes inflections (`CommonWords.containsInflected`):
+    /// the dictionary has "call" and not "calls", so on 2026-12-07 "calls"
+    /// passed as a non-word and became an invitee's surname four times, and
+    /// "closing", "scoping", "columns", "cousins" each became a name.
+    ///
+    /// One exception, and it is narrow: an everyday word may give way to a
+    /// term that is **the same sound** — an identical Metaphone key — when
+    /// the heard words are at least five letters and the change is more
+    /// than capitals. That is the owner's name heard as "surely" (both SRL;
+    /// blocked five times that day) and a company name heard as two words.
+    /// It is not "able" → a name like Abel-ish keyed ATL, "calls" → a name keyed SL, or
+    /// "push" → Pulse (PX / PLS). Short words
+    /// stay out because they collide with names constantly (mark/Marc,
+    /// will/Will), and a case-only change of a word ("grace" → Grace) is the
+    /// corruption `CommonWords` exists to stop.
     static func keepInMeeting(from: String, to: String, common: CommonWords = .system) -> Bool {
-        let heard = from.replacingOccurrences(of: "’", with: "'")
+        let heard = from.replacingOccurrences(of: "\u{2019}", with: "'")
             .split(whereSeparator: { !$0.isLetter && $0 != "'" }).map(String.init).filter { !$0.isEmpty }
         guard !heard.isEmpty else { return false }
         // A contraction ("I'm", "don't") is everyday speech by construction.
-        return !heard.allSatisfy { $0.contains("'") || common.contains($0) }
+        let everyday = heard.allSatisfy { $0.contains("'") || common.containsInflected($0) }
+        guard everyday else { return true }
+        return soundsTheSame(heard: heard, to: to)
+    }
+
+    /// The exception in `keepInMeeting`: same Metaphone key, five letters or
+    /// more heard, and not merely a change of capitals.
+    static func soundsTheSame(heard: [String], to: String) -> Bool {
+        guard !heard.contains(where: { $0.contains("'") }) else { return false }
+        let said = heard.joined()
+        let target = to.filter(\.isLetter)
+        guard said.count >= 5, said.lowercased() != target.lowercased() else { return false }
+        let key = Metaphone.key(said)
+        return !key.isEmpty && key == Metaphone.key(target)
     }
 
     /// Terms worth giving the spotter: long enough to be distinctive, capped,
     /// deduplicated, in a stable order so an unchanged vocabulary compares
     /// equal and never triggers a rebuild.
-    static func usable(_ terms: [String]) -> [String] {
+    /// `minLength` is `minTermLength` for dictation; a meeting's own list
+    /// passes `meetingMinTermLength` (see `SpeechRouter.termsForBoost(adding:)`).
+    static func usable(_ terms: [String], minLength: Int = minTermLength) -> [String] {
         var seen = Set<String>()
         var out: [String] = []
         for term in terms {
             let t = term.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard t.count >= minTermLength else { continue }
+            guard t.count >= minLength else { continue }
             guard seen.insert(t.lowercased()).inserted else { continue }
             out.append(t)
             if out.count == maxTerms { break }
@@ -226,8 +287,9 @@ actor VocabularyBoost {
     ///   "a boost that is not ready yet simply does not happen for an
     ///   utterance or two" means. Measured the other way: the first turn of
     ///   a session sat 30 s in "reading that back".
-    private func session(for terms: [String], waitIfBuilding: Bool = false) async -> VocabularyBoostingSession? {
-        if let session, sessionTerms == terms { return session }
+    private func session(for terms: [String], purpose: Purpose = .dictation,
+                         waitIfBuilding: Bool = false) async -> VocabularyBoostingSession? {
+        if let session, sessionTerms == terms, sessionPurpose == purpose { return session }
         if !waitIfBuilding, building != nil { return nil }
 
         // The terms a build is *for*, set before it starts rather than after
@@ -237,12 +299,12 @@ actor VocabularyBoost {
         // 99 MB model loads twice. Observed at launch, where `loadModels` and
         // `useLanguage` each warm the engines: "vocabulary boost ready,
         // 23 terms in 16.2 s" immediately followed by another at 0.6 s.
-        if let building, buildingTerms == terms { return await building.value }
+        if let building, buildingTerms == terms, buildingPurpose == purpose { return await building.value }
 
         // A genuinely changed vocabulary supersedes a build in flight, and is
         // also the retry: whatever was wrong last time, the user has since
         // edited the file and deserves another go.
-        if buildingTerms != terms {
+        if buildingTerms != terms || buildingPurpose != purpose {
             buildFailed = false
             building?.cancel()
             building = nil
@@ -258,15 +320,16 @@ actor VocabularyBoost {
             // the next ten seconds.
             if let after = fetchRetryAfter, Date() < after { return nil }
             fetchRetryAfter = Date().addingTimeInterval(Self.fetchRetryInterval)
-            Task { _ = await self.session(for: terms, waitIfBuilding: true) }
+            Task { _ = await self.session(for: terms, purpose: purpose, waitIfBuilding: true) }
             return nil
         }
 
         let task = Task<VocabularyBoostingSession?, Never> {
-            await Self.build(terms: terms)
+            await Self.build(terms: terms, purpose: purpose)
         }
         building = task
         buildingTerms = terms
+        buildingPurpose = purpose
         let built = await task.value
         // Only clear the in-flight marker if it is still ours: a newer build
         // for newer terms may have replaced it while this one ran.
@@ -274,6 +337,7 @@ actor VocabularyBoost {
         if let built {
             session = built
             sessionTerms = terms
+            sessionPurpose = purpose
         } else if Self.modelOnDisk {
             buildFailed = true
         }
@@ -296,7 +360,7 @@ actor VocabularyBoost {
     /// Download (first time) and load the CTC model, tokenise the terms, and
     /// assemble the session. Nil on any failure — logged, never thrown: the
     /// caller's fallback is the unboosted transcript, which is fine.
-    private static func build(terms: [String]) async -> VocabularyBoostingSession? {
+    private static func build(terms: [String], purpose: Purpose) async -> VocabularyBoostingSession? {
         do {
             let started = Date()
             // On disk first, by Memoe's own fetcher: a pinned commit, every
@@ -324,11 +388,14 @@ actor VocabularyBoost {
                 return nil
             }
 
-            let context = CustomVocabularyContext(terms: encoded,
-                                                  minTermLength: minTermLength)
-            let session = try await VocabularyBoostingSession(vocabulary: context,
-                                                             ctcModels: models,
-                                                             config: rescorerConfig)
+            // FluidAudio skips terms below the context's own floor, so a
+            // meeting's three-letter names need the meeting floor here too.
+            let meeting = purpose == .meeting
+            let context = CustomVocabularyContext(
+                terms: encoded, minTermLength: meeting ? meetingMinTermLength : minTermLength)
+            let session = try await VocabularyBoostingSession(
+                vocabulary: context, ctcModels: models,
+                config: meeting ? meetingRescorerConfig : rescorerConfig)
             let seconds = Date().timeIntervalSince(started)
             Log.write(String(format: "dictation: vocabulary boost ready, %d terms in %.1f s",
                              encoded.count, seconds))
@@ -347,6 +414,7 @@ actor VocabularyBoost {
         building = nil
         session = nil
         sessionTerms = []
+        sessionPurpose = .dictation
         buildFailed = false
     }
 }

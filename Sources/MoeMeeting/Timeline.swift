@@ -133,10 +133,11 @@ public enum Timeline {
             if !t.isEmpty { out.append(Segment(start: start + offset, end: end + offset, speaker: speaker, text: t)) }
             text = ""
         }
-        for tok in tokens {
+        for tok in tokens where !isUnknown(tok.token) {
+            let opens = tok.token.hasPrefix("▁") || tok.token.first?.isWhitespace == true
             if text.isEmpty {
                 start = tok.start
-            } else if tok.start - end > gap {
+            } else if tok.start - end > gap || (opens && runsLong(text, from: start, to: end)) {
                 flush()
                 start = tok.start
             }
@@ -176,7 +177,7 @@ public enum Timeline {
         // remaining pieces and its punctuation.
         struct Word { var text: String; var start: Double; var end: Double; var speaker: Speaker }
         var words: [Word] = []
-        for tok in tokens {
+        for tok in tokens where !isUnknown(tok.token) {
             // Both spellings of "a word starts here": SentencePiece's own
             // mark, and the plain space FluidAudio's tokens arrive with —
             // measured, not assumed: with only the first, a real recording
@@ -211,7 +212,7 @@ public enum Timeline {
         for word in words {
             if text.isEmpty {
                 start = word.start; speaker = word.speaker
-            } else if word.speaker != speaker || word.start - end > gap {
+            } else if word.speaker != speaker || word.start - end > gap || runsLong(text, from: start, to: end) {
                 flush()
                 start = word.start; speaker = word.speaker
             }
@@ -220,6 +221,39 @@ public enum Timeline {
         }
         flush()
         return out
+    }
+
+    /// A line that has run this long ends at the next full stop, question
+    /// mark or exclamation; one that has run `hardLongLine` ends at the
+    /// next word whatever it is. The whole-stream pass hears a fluent
+    /// speaker with no pause longer than `gap` for minutes at a time, and on
+    /// 2026-12-08 wrote a 500-word line stamped with the second it began,
+    /// two and a half minutes before its last word. Short enough that the
+    /// stamp says where a sentence was said; long enough that a thought is
+    /// not chopped mid-sentence (and `paragraphs`, which joins up to 45 s,
+    /// does not stitch two of them back together).
+    static let longLine: Double = 30
+    static let hardLongLine: Double = 60
+
+    /// Whether the line so far should end before the next word.
+    static func runsLong(_ text: String, from start: Double, to end: Double) -> Bool {
+        let length = end - start
+        guard length >= longLine else { return false }
+        if length >= hardLongLine { return true }
+        guard let last = text.last else { return false }
+        return last == "." || last == "?" || last == "!"
+    }
+
+    /// The recogniser's placeholder for a piece it has no spelling for
+    /// (`<unk>`, and the other angle-bracketed specials a vocabulary
+    /// carries). Never a word anyone said: on 2026-12-08 "Q<unk>A" reached
+    /// the record and the readable copy both. Dropped before tokens become
+    /// words, so the pieces either side join as they would have.
+    static func isUnknown(_ token: String) -> Bool {
+        var t = Substring(token)
+        if t.hasPrefix("▁") { t = t.dropFirst() }
+        t = t.drop(while: \.isWhitespace)
+        return t.hasPrefix("<") && t.hasSuffix(">") && t.count >= 3
     }
 
     /// How far a change of speaker may be from the end of a sentence and
@@ -361,16 +395,36 @@ public enum Timeline {
     /// The same, knowing when the call was on headphones: a `you` line
     /// said then is the wearer's, whatever it resembles, and is neither
     /// removed nor counted towards the meeting's verdict.
+    ///
+    /// # Known loudspeakers: the copy rule
+    ///
+    /// The verdict above waits for the meeting to prove it is bleeding —
+    /// three near-perfect echoes — and a loudspeaker call whose echoes the
+    /// recogniser hears a little differently never proves it. Two of the
+    /// owner's calls on 2026-12-07 ran on the MacBook's speakers, the
+    /// route was read and logged as such from the first second, and still
+    /// 8–18 % of the words filed under `you` were other people's.
+    ///
+    /// `exposed` is where the route was read as loudspeakers
+    /// (`MicIsolation.exposed`). There the microphone is known to hear the
+    /// call, so the meeting is treated as bleeding without the proof, and
+    /// one more rule applies (`copyCoverage`): a line of `copyWords` or
+    /// more whose words are at least 60 % what the far end said, in order,
+    /// within 1.5 s of it, is a copy of the call and goes. The looser
+    /// window is the one the research measured (±1.5 s, 60 %); it is not
+    /// used anywhere the microphone may be hearing only its wearer.
     public static func withoutEcho(_ segments: [Segment], isolated: [ClosedRange<Double>],
+                                   exposed: [ClosedRange<Double>] = [],
                                    minimumWords: Int = 4) -> [Segment] {
-        guard !isolated.isEmpty else { return withoutEcho(segments, minimumWords: minimumWords) }
+        guard !isolated.isEmpty else { return withoutEcho(segments, exposed: exposed, minimumWords: minimumWords) }
         let safe = segments.filter { $0.speaker.isYou && MicIsolation.covers(isolated, $0) }
-        guard !safe.isEmpty else { return withoutEcho(segments, minimumWords: minimumWords) }
+        guard !safe.isEmpty else { return withoutEcho(segments, exposed: exposed, minimumWords: minimumWords) }
         let rest = segments.filter { !($0.speaker.isYou && MicIsolation.covers(isolated, $0)) }
-        return merge(safe, withoutEcho(rest, minimumWords: minimumWords))
+        return merge(safe, withoutEcho(rest, exposed: exposed, minimumWords: minimumWords))
     }
 
-    public static func withoutEcho(_ segments: [Segment], minimumWords: Int = 4) -> [Segment] {
+    public static func withoutEcho(_ segments: [Segment], exposed: [ClosedRange<Double>] = [],
+                                   minimumWords: Int = 4) -> [Segment] {
         let far: [(seg: Segment, words: [String])] = segments.compactMap {
             $0.speaker.isYou ? nil : ($0, normalisedWords($0.text))
         }
@@ -385,18 +439,23 @@ public enum Timeline {
             return out
         }
 
-        enum Verdict { case mine, echo, loose, shortRepeat }
+        enum Verdict { case mine, echo, loose, shortRepeat, copy }
         var verdicts: [Int: Verdict] = [:]
         var long = 0, strict = 0
         for (i, seg) in segments.enumerated() where seg.speaker.isYou {
             let mine = normalisedWords(seg.text)
             guard !mine.isEmpty else { continue }
+            // Only where the route says the microphone hears the call.
+            if usesCopyRule, mine.count >= copyWords, MicIsolation.covers(exposed, seg) {
+                let (shared, coverage) = echoCoverage(of: mine, in: farWords(around: seg, slack: copySlack))
+                if shared >= copyWords && coverage >= copyCoverage { verdicts[i] = .copy }
+            }
             if mine.count < minimumWords {
                 // Word for word, in the same two seconds. Only acted on in
                 // a meeting that is bleeding.
                 let phrase = " " + mine.joined(separator: " ") + " "
                 let there = " " + farWords(around: seg, slack: 2).joined(separator: " ") + " "
-                if there.contains(phrase) { verdicts[i] = .shortRepeat }
+                if there.contains(phrase), verdicts[i] == nil { verdicts[i] = .shortRepeat }
                 continue
             }
             long += 1
@@ -411,11 +470,16 @@ public enum Timeline {
             if exact || (coverage >= strictCoverage && shared >= strictWords) {
                 verdicts[i] = .echo
                 strict += 1
-            } else if coverage >= looseCoverage && shared >= looseWords {
+            } else if verdicts[i] == nil, coverage >= looseCoverage && shared >= looseWords {
                 verdicts[i] = .loose
             }
         }
-        let bleeding = isBleeding(strictEchoes: strict, longLines: long)
+        let bleedingMeeting = isBleeding(strictEchoes: strict, longLines: long)
+        // On known loudspeakers a line is judged as in a bleeding meeting
+        // whatever the count says.
+        func bleeding(_ seg: Segment) -> Bool {
+            bleedingMeeting || (usesCopyRule && MicIsolation.covers(exposed, seg))
+        }
         // The person's lines with the far end's sentences cut out of them,
         // and how many carried a long one: a whole-line echo is not the
         // only evidence of a microphone hearing the speakers. Three lines
@@ -433,17 +497,85 @@ public enum Timeline {
                 if lost >= 8 { longRuns += 1 }
             }
         }
-        let cutRuns = bleeding || longRuns >= 3
-        return segments.enumerated().compactMap { i, seg in
+        let cutRuns = bleedingMeeting || longRuns >= 3
+        // A long line judged a copy is cut, not dropped: on loudspeakers
+        // the microphone never falls quiet for long, so one line can run
+        // for minutes and hold the person's own words between the far
+        // end's (`salvaged`).
+        func gone(_ seg: Segment) -> Segment? {
+            guard normalisedWords(seg.text).count >= salvageWords else { return nil }
+            return salvaged(seg, far: farWords(around: seg, slack: echoRunSlack))
+        }
+        let out: [Segment?] = segments.enumerated().map { i, seg in
             switch verdicts[i] ?? .mine {
             case .mine:
-                guard cutRuns, let out = trimmed[i] else { return seg }
+                guard cutRuns || bleeding(seg), let out = trimmed[i] else { return seg }
                 return out
-            case .echo: return nil
-            case .loose, .shortRepeat: return bleeding ? nil : seg
+            case .echo: return gone(seg)
+            case .loose, .shortRepeat, .copy: return bleeding(seg) ? gone(seg) : seg
             }
         }
+        if let trace = echoTrace {
+            for (i, seg) in segments.enumerated() where seg.speaker.isYou && out[i] != seg {
+                let rule = "\(verdicts[i] ?? .mine)"
+                if let kept = out[i] { trace(seg, rule + " cut to: " + kept.text) } else { trace(seg, rule) }
+            }
+        }
+        return out.compactMap { $0 }
     }
+
+    /// What is left of a long `you` line judged a copy of the far end, once
+    /// the far end's sentences are cut out of it.
+    ///
+    /// The whole-line rules were measured on lines of a sentence or two.
+    /// On loudspeakers with nothing cancelling the echo the microphone is
+    /// never quiet for the 0.8 s that ends a line, so a line runs on
+    /// through turns: on the owner's stand-up of 2026-12-08 one line held
+    /// 205 s — the end of a colleague's explanation, then four minutes of
+    /// the owner's own answer — and the copy rule, finding 60 % of it in
+    /// what the far end said, dropped all of it. Replayed with the
+    /// loudspeaker leak put back, the owner's words in the transcript went
+    /// from 93 % to 56 % at that one step.
+    ///
+    /// So a line of `salvageWords` or more is cut the way `withoutEchoedRuns`
+    /// cuts — every run of five words the far end said, in order, within
+    /// five seconds — and what stands between the cuts is kept piece by
+    /// piece: a piece of `salvagePieceWords` or more that is not itself
+    /// mostly the far end's words (`copyCoverage`, in order). A pure echo
+    /// the recogniser heard a little differently leaves only short scraps
+    /// and pieces that still read as the far end's, and goes as before.
+    /// Returns nil when nothing of the person's is left.
+    public static func salvaged(_ seg: Segment, far: [String]) -> Segment? {
+        guard !far.isEmpty else { return seg }
+        let tokens = seg.text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        let cut = echoedTokens(tokens, far: far)
+        var pieces: [[String]] = []
+        var current: [String] = []
+        for (t, token) in tokens.enumerated() {
+            if cut.contains(t) {
+                if !current.isEmpty { pieces.append(current); current = [] }
+            } else {
+                current.append(token)
+            }
+        }
+        if !current.isEmpty { pieces.append(current) }
+        let kept = pieces.filter { piece in
+            let words = normalisedWords(piece.joined(separator: " "))
+            guard words.count >= salvagePieceWords else { return false }
+            return echoCoverage(of: words, in: far).coverage < copyCoverage
+        }
+        guard !kept.isEmpty else { return nil }
+        var text = kept.map { $0.joined(separator: " ") }.joined(separator: " ")
+        while let f = text.first, f == "," || f == "." || f == " " { text.removeFirst() }
+        if let f = text.first, f.isLowercase { text = f.uppercased() + text.dropFirst() }
+        var out = seg
+        out.text = text
+        return out
+    }
+    /// A copy this long or longer is cut rather than dropped.
+    static let salvageWords = 25
+    /// …and a piece between the cuts is kept from this length.
+    static let salvagePieceWords = 6
 
     /// A `you` line with the far end's own sentence inside it, in a meeting
     /// that is bleeding: the run goes and the person's words stay.
@@ -465,11 +597,27 @@ public enum Timeline {
     public static func withoutEchoedRuns(_ seg: Segment, far: [String]) -> Segment? {
         guard !far.isEmpty else { return seg }
         let tokens = seg.text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        let gone = echoedTokens(tokens, far: far)
+        guard !gone.isEmpty else { return seg }
+        var text = tokens.enumerated().filter { !gone.contains($0.offset) }.map(\.element)
+            .joined(separator: " ")
+        while let f = text.first, f == "," || f == "." || f == " " { text.removeFirst() }
+        guard normalisedWords(text).count >= 1 else { return nil }
+        if let f = text.first, f.isLowercase { text = f.uppercased() + text.dropFirst() }
+        var out = seg
+        out.text = text
+        return out
+    }
+
+    /// The tokens of a line that sit inside a run of `echoRun` or more words
+    /// the far end said in the same order: a token goes only when every
+    /// word in it was in a run.
+    static func echoedTokens(_ tokens: [String], far: [String]) -> Set<Int> {
         var flat: [(word: String, token: Int)] = []
         for (t, token) in tokens.enumerated() {
             for w in normalisedWords(token) { flat.append((w, t)) }
         }
-        guard flat.count >= echoRun else { return seg }
+        guard flat.count >= echoRun else { return [] }
         let there = " " + far.joined(separator: " ") + " "
         var cut = [Bool](repeating: false, count: flat.count)
         var i = 0
@@ -489,23 +637,27 @@ public enum Timeline {
                 i += 1
             }
         }
-        guard cut.contains(true) else { return seg }
+        guard cut.contains(true) else { return [] }
         // A token goes only when every word in it was in a run.
         var gone = Set<Int>()
         for t in 0..<tokens.count {
             let mine = flat.indices.filter { flat[$0].token == t }
             if !mine.isEmpty, mine.allSatisfy({ cut[$0] }) { gone.insert(t) }
         }
-        var text = tokens.enumerated().filter { !gone.contains($0.offset) }.map(\.element)
-            .joined(separator: " ")
-        while let f = text.first, f == "," || f == "." || f == " " { text.removeFirst() }
-        guard normalisedWords(text).count >= 1 else { return nil }
-        if let f = text.first, f.isLowercase { text = f.uppercased() + text.dropFirst() }
-        var out = seg
-        out.text = text
-        return out
+        return gone
     }
     static let echoRun = 5
+    /// Test-only: told of every `you` line the echo rules remove or cut,
+    /// with the rule's name. Nil in the app.
+    nonisolated(unsafe) public static var echoTrace: ((Segment, String) -> Void)?
+    /// The copy rule, on known loudspeakers only: this many words in order,
+    /// this share of the line, within this many seconds of the far end.
+    static let copyWords = 3
+    static let copyCoverage = 0.6
+    static let copySlack: Double = 1.5
+    /// Off only to measure the rule against its absence (`--meeting-test`
+    /// and `--echo-rerun` with `MOE_COPY_RULE=off`).
+    nonisolated(unsafe) public static var usesCopyRule = true
     /// Off only to measure the rule against its absence (`--meeting-test`
     /// with `MOE_ECHO_RUNS=off`).
     nonisolated(unsafe) public static var cutsEchoedRuns = true
@@ -1025,10 +1177,30 @@ public struct DriftReport: Equatable, Codable, Sendable {
 
     public var isNoteworthy: Bool { abs(differenceSeconds) > Self.noteworthySeconds }
 
+    /// Above this many parts per million the two lengths did not drift
+    /// apart — one stream stopped delivering for a while. Audio clocks
+    /// differ by tens of ppm, a couple of hundred at worst (this Mac's
+    /// longest call: 133 ppm over 107 minutes). The owner's report on
+    /// 2026-12-08 had a "clock drift" line on a one-minute meeting: over
+    /// 100 ms in 64 s is at least 1,560 ppm, which no crystal does, and
+    /// the same meeting's transcript stopped after seventeen seconds.
+    public static let gapPartsPerMillion = 1_000.0
+
+    /// One stream is short by more than drift can explain: audio went
+    /// missing, and the note says so instead of blaming the clocks.
+    public var isGap: Bool { isNoteworthy && abs(partsPerMillion) > Self.gapPartsPerMillion }
+
     /// One line for `meeting.json` and the notes; empty when there is
     /// nothing to say.
     public var note: String {
         guard isNoteworthy else { return "" }
+        if isGap {
+            let missing = abs(differenceSeconds)
+            let amount = missing < 1 ? "\(Int((missing * 1000).rounded())) ms" : "\(Int(missing.rounded())) s"
+            let which = differenceSeconds > 0 ? "The call audio" : "The microphone"
+            return "\(which) was missing about \(amount) over \(Timeline.clock(wallSeconds)) — a device "
+                 + "dropout, not clock drift; anything said in that stretch may be missing from the transcript."
+        }
         let ms = Int((abs(differenceSeconds) * 1000).rounded())
         let which = differenceSeconds > 0 ? "mic ran ahead of the call audio" : "call audio ran ahead of the mic"
         return "Clock drift: \(which) by \(ms) ms over \(Timeline.clock(wallSeconds)) "

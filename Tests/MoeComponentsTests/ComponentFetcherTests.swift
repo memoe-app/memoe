@@ -132,6 +132,25 @@ struct Fixture {
         #expect(lock.withLock { fractions } == lock.withLock { fractions.sorted() })
     }
 
+    /// A component whose folder sits one level down (the offline diarizer's
+    /// does) installs into a root where that level does not exist yet, and
+    /// leaves no empty staging folders behind. Revert either half — create
+    /// only `root` before the rename, or remove only the staging folder's
+    /// direct parent — and this goes red.
+    @Test func aNestedFolderInstallsAndLeavesNoStagingBehind() async throws {
+        let f = Fixture(); defer { f.cleanUp() }
+        let nested = Component(
+            id: "nested", folder: "outer/inner", title: "the nested model",
+            without: "Nothing else changes.", base: f.component.base, files: f.component.files)
+        f.transport.serve(nested, f.contents)
+        #expect(try await f.fetcher.ensure(nested, in: f.root) == .fetched)
+        #expect(ComponentFetcher.presence(of: nested, in: f.root) == .present)
+        #expect(f.everything() == f.contents.keys.map { "outer/inner/\($0)" }.sorted())
+        let fm = FileManager.default
+        #expect(!fm.fileExists(atPath: f.root.appendingPathComponent(".memoe-fetch").path))
+        #expect(((try? fm.contentsOfDirectory(atPath: f.root.path)) ?? []) == ["outer"])
+    }
+
     @Test func whatIsAlreadyThereIsNotFetchedAgain() async throws {
         let f = Fixture(); defer { f.cleanUp() }
         _ = try await f.fetcher.ensure(f.component, in: f.root)

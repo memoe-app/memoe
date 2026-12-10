@@ -355,22 +355,51 @@ struct OnboardingDefaultsTests {
 
     // MARK: Row 34
 
-    @Test("Connections: the Mac's four, then Google, then the rest")
+    @Test("Connections: the Mac's four, then Aggregate, then Google, then the rest")
     func connectionsOrder() {
         let rows = ["mcp/linear", "mac/imessage", "composio/notion", "composio/googledrive", "mac/notes",
                     "composio/gmail", "mac/reminders", "mac/chrome", "composio/googlecalendar",
-                    "mac/calendar", "mcp/obscure"].map(connection)
+                    "mac/calendar", "mcp/obscure", "mcp/aggregate"].map(connection)
         let ids = ConnectionsCatalog.sections(rows, excludingInbound: true).inOrder.map(\.id)
         func at(_ id: String) -> Int { ids.firstIndex(of: id) ?? Int.max }
         #expect(Array(ids.prefix(3)) == ["mac/calendar", "mac/reminders", "mac/notes"], "\(ids)")
-        #expect(Array(ids.dropFirst(3).prefix(3)) == ["composio/gmail", "composio/googlecalendar",
-                                                      "composio/googledrive"], "\(ids)")
+        // Aggregate leads Popular (the owner, 2026-12-09); Google's three
+        // follow it, still in their order.
+        #expect(Array(ids.dropFirst(3).prefix(4)) == ["mcp/aggregate", "composio/gmail",
+                                                      "composio/googlecalendar", "composio/googledrive"], "\(ids)")
         for later in ["mac/imessage", "mac/chrome", "composio/notion", "mcp/linear", "mcp/obscure"] {
             #expect(at(later) > at("composio/googledrive"), "\(later) in \(ids)")
         }
         #expect(ConnectionsCatalog.firstMac == ["mac/calendar", "mac/reminders", "mac/notes", "mac/contacts"])
         #expect(ConnectionsCatalog.firstGoogle == ["composio/gmail", "composio/googlecalendar",
                                                    "composio/googledrive"])
+    }
+
+    @Test("Popular: Aggregate is the first card even when the ranking scores Google higher")
+    func aggregatePinnedFirst() {
+        // The ranking's shape on a real Mac: Composio rows carry scores, the
+        // top ones near 100, and Aggregate carries none. Score order alone
+        // puts Gmail first; the pin must not.
+        var rows = ["composio/googlecalendar", "composio/gmail", "composio/googledrive",
+                    "composio/notion", "mcp/aggregate"].map(connection)
+        for i in rows.indices {
+            switch rows[i].id {
+            case "composio/gmail": rows[i].rank = 100
+            case "composio/googlecalendar": rows[i].rank = 99
+            case "composio/googledrive": rows[i].rank = 97
+            case "composio/notion": rows[i].rank = 90
+            default: break
+            }
+        }
+        let popular = ConnectionsCatalog.sections(rows, excludingInbound: true).popular.map(\.id)
+        #expect(popular == ["mcp/aggregate", "composio/gmail", "composio/googlecalendar",
+                            "composio/googledrive", "composio/notion"], "\(popular)")
+        #expect(ConnectionsCatalog.popular.first == "mcp/aggregate")
+        // A Mac without the row (an old catalog script) loses nothing: the
+        // pin names a row, it does not make one.
+        let without = ConnectionsCatalog.sections(rows.filter { $0.id != "mcp/aggregate" },
+                                                  excludingInbound: true).popular.map(\.id)
+        #expect(without.first == "composio/gmail", "\(without)")
     }
 
     // MARK: Rows 30 and 40

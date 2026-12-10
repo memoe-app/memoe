@@ -41,6 +41,25 @@ struct CloudVoiceCredential: Sendable {
     /// backend's one timing line can say so. Nil from the edge source.
     /// Additive and defaulted: no call site of the contract above changes.
     var minted: CloudVoiceMintTiming? = nil
+    /// Who the token is for, as the edge's grant names it: `"inworld"` or
+    /// `"assemblyai"`. Nil from an edge that predates the field, which only
+    /// ever minted Inworld for `.tts`. The TTS backend picks its protocol by
+    /// this (`CloudTtsRouter`) and never hands a token to the other's.
+    var vendor: String? = nil
+
+    /// The speaking vendor this credential is for, with the old edge's
+    /// meaning of an absent field.
+    var ttsVendor: String { vendor ?? CloudTtsVendors.inworld }
+}
+
+/// The speaking protocols this build has, by the names the edge uses. Sent
+/// with every `.tts` credential request so the edge knows it may hand this
+/// Mac an AssemblyAI grant (a BAA account's voice); a Mac that sends none is
+/// only ever given Inworld's.
+enum CloudTtsVendors {
+    static let inworld = "inworld"
+    static let assemblyAI = "assemblyai"
+    static let spoken = [inworld, assemblyAI]
 }
 
 struct CloudVoiceMintTiming: Sendable, Equatable {
@@ -51,6 +70,7 @@ struct CloudVoiceMintTiming: Sendable, Equatable {
 
 enum CloudVoiceUnavailable: Error, Equatable {
     case notEntitled          // 403 or local tier says free
+    case onDeviceOnly         // 403 for this kind alone (a BAA account's speaking voice); the other kind is unaffected
     case allowanceSpent(resetsAt: Date?)   // 429
     case notConfigured(String) // 503
     case offline              // no network / edge unreachable
@@ -145,6 +165,7 @@ extension CloudVoiceUnavailable {
         }
         switch unavailable {
         case .notEntitled:      return "it is not part of your plan"
+        case .onDeviceOnly:     return "on this account Moe speaks with the voice on this Mac"
         case .allowanceSpent:   return "this month's cloud-voice allowance is used up"
         case .notConfigured:    return "Moe's cloud is not set up for it yet"
         case .offline:          return "Moe's cloud could not be reached just now"

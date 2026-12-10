@@ -95,6 +95,10 @@ def load_adapter(session_platform=""):
     # The hook reads the session platform lazily, from a module that is
     # only there while Hermes is; pin the answer for the test.
     mod._session_platform = lambda: session_platform
+    # register() imports more of the plugin lazily (`from . import tasks`),
+    # which needs the package still in sys.modules when it runs — as it is
+    # under Hermes. Kept here so a test can put it back for that call.
+    mod._test_package = pkg
     return mod
 
 
@@ -1659,7 +1663,8 @@ class RegisterTest(unittest.TestCase):
     def test_register_declares_a_cron_target_with_a_home(self):
         mod = load_adapter()
         ctx = StubCtx()
-        mod.register(ctx)
+        with unittest.mock.patch.dict(sys.modules, {"moe_screen_pkg": mod._test_package}):
+            mod.register(ctx)
         entry = ctx.platforms["moe"]
         self.assertEqual(entry["cron_deliver_env_var"], "MOE_HOME_CHANNEL")
         self.assertIs(entry["standalone_sender_fn"], mod._standalone_send)
@@ -1839,6 +1844,36 @@ class HookTest(unittest.TestCase):
             self.assertEqual(already, {"telegram", "whatsapp"})
             self.assertEqual(mod._job_delivers_to("nope"), ("", set()))
             self.assertEqual(mod._job_delivers_to(""), ("", set()))
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+
+    def test_moe_to_a_named_app_is_never_the_scheduler_delivering_to_moe(self):
+        """2026-12-08: `deliver: moe:telegram` read as "the scheduler sends to
+        a platform called moe", which put `moe` in the skip set; a non-empty
+        skip set turns off the hold, so a failed Telegram send on the away
+        machine was neither held nor reported. `moe:<app>` is this adapter's
+        own delivery and is never in the skip set."""
+        mod = load_adapter("api_server")
+        jobs = types.ModuleType("cron.jobs")
+        records = {
+            "named": {"name": "Pack reminder", "deliver": "moe:telegram",
+                      "origin": {"platform": "telegram", "chat_id": "9"}},
+            "both": {"name": "r", "deliver": "moe:telegram,telegram:555"},
+        }
+        jobs.get_job = lambda jid: records.get(jid)
+        sched = types.ModuleType("cron.scheduler")
+        sched._iter_home_target_platforms = lambda: iter([])
+        sched._get_home_target_chat_id = lambda p: ""
+        saved = {k: sys.modules.get(k) for k in ("cron", "cron.jobs", "cron.scheduler", "cron.scheduler_delivery")}
+        sys.modules.update({"cron": types.ModuleType("cron"), "cron.jobs": jobs, "cron.scheduler": sched,
+                            "cron.scheduler_delivery": None})
+        try:
+            self.assertEqual(mod._job_delivers_to("named"), ("Pack reminder", set()))
+            self.assertEqual(mod._job_delivers_to("both")[1], {"telegram"})
         finally:
             for k, v in saved.items():
                 if v is None:
@@ -2840,6 +2875,15 @@ class HoldTest(unittest.TestCase):
             sys.modules["httpx"] = stub
             self.addCleanup(sys.modules.pop, "httpx", None)
         here = os.path.normpath(os.path.join(PLUGIN, "..", "moe-ledger"))
+        # An earlier test can leave `moeledger` imported from somewhere else
+        # (the copy installed in ~/.hermes/plugins, an older release): the
+        # tree's sibling is the one under test, so drop a foreign copy first.
+        loaded = sys.modules.get("moeledger")
+        if loaded is not None and not os.path.normpath(
+                getattr(loaded, "__file__", "") or "").startswith(here + os.sep):
+            for name in [m for m in sys.modules
+                         if m == "moeledger" or m.startswith("moeledger.")]:
+                sys.modules.pop(name, None)
         if here not in sys.path:
             sys.path.insert(0, here)
             self.addCleanup(sys.path.remove, here)
@@ -2886,6 +2930,23 @@ class HoldTest(unittest.TestCase):
         says = [r for r in Vault(self.root).read_ledger() if r.kind == "say"]
         self.assertEqual(len(says), 1)
         self.assertNotIn("your flight moved", json.dumps(says[0].body))
+
+    def test_the_channel_it_was_asked_on_is_sealed_with_the_sentence(self):
+        """The Mac reads the channel out of the seal to finish the delivery on
+        the app it was asked on; written in the clear it would be one more
+        thing about the person on Fly's disk."""
+        self._enrolled()
+        hold = self.h.holder(self.root)
+        self.assertTrue(hold("time to pack", source="cron", job="Pack reminder",
+                             reason="send-failed", channel="telegram"))
+        Vault, _ = self._ledger()
+        vault = Vault(self.root)
+        say = [r for r in vault.read_ledger() if r.kind == "say"][0]
+        self.assertNotIn("telegram", json.dumps(say.body))
+        from moeledger import says as sy
+        opened = sy.pending(vault.read_ledger(), runtime="mac",
+                            keys=vault.key, trusted=None)
+        self.assertEqual([s.channel for s in opened.live], ["telegram"])
 
     def test_a_device_with_no_conversation_refuses_rather_than_holding(self):
         # H3: falling through here would claim a message was held with no
@@ -3490,6 +3551,67 @@ class ReachOwnerTest(unittest.TestCase):
         self.assertIn("not ticked", err)
         self.assertTrue(ok, "the island still took it")
 
+    def test_a_machine_reminder_for_telegram_whose_send_fails_is_held_with_its_channel(self):
+        """2026-12-08 17:04, the away machine: "remind me in 10 minutes to
+        pack", asked in Telegram, `deliver: moe:telegram`. Memoe's cloud could
+        not reach Telegram (connection reset). The sentence must be HELD for
+        the Mac, carrying the channel it was asked on, and never reported as
+        delivered to a screen this machine does not have."""
+        held = []
+        real = self.d.notify_edge
+        self.d.notify_edge = self.cloud({"delivered": False, "error":
+                                         "every one of the owner's chats refused: telegram: "
+                                         "no answer from the provider"})
+        os.environ["MOE_SURFACE"] = "none"
+        try:
+            ok, err = self.d.deliver("Time to pack.", job="Pack reminder", chat_id="telegram",
+                                     run=self.run_ok(),
+                                     hold=lambda text, **kw: held.append((text, kw.get("channel"))) or True)
+        finally:
+            os.environ.pop("MOE_SURFACE", None)
+            self.d.notify_edge = real
+        self.assertTrue(ok, err)
+        self.assertEqual(held, [("Time to pack.", "telegram")])
+        self.assertIn("telegram", err, "the failure that caused the hold was thrown away")
+
+    def test_a_machine_send_that_may_have_landed_reaches_the_island_not_the_phone_again(self):
+        """Telegram took it and did not answer: it may be on the phone. Never
+        silent and never a second copy there — held for the Mac WITHOUT the
+        channel, so the island alone has it."""
+        held = []
+        real = self.d.notify_edge
+        self.d.notify_edge = self.cloud({"delivered": None, "maybe": True,
+                                         "error": "it may have reached the owner on telegram"})
+        os.environ["MOE_SURFACE"] = "none"
+        try:
+            ok, err = self.d.deliver("Time to pack.", job="Pack reminder", chat_id="telegram",
+                                     run=self.run_ok(),
+                                     hold=lambda text, **kw: held.append((text, kw.get("channel"))) or True)
+        finally:
+            os.environ.pop("MOE_SURFACE", None)
+            self.d.notify_edge = real
+        self.assertTrue(ok, err)
+        self.assertIn("may", err)
+        self.assertEqual(held, [("Time to pack.", None)])
+
+    def test_an_older_hold_without_a_channel_still_holds(self):
+        held = []
+
+        def old_hold(text, source="", job="", reason=""):
+            held.append(text)
+            return True
+        real = self.d.notify_edge
+        self.d.notify_edge = self.cloud({"delivered": False, "error": "refused"})
+        os.environ["MOE_SURFACE"] = "none"
+        try:
+            ok, _ = self.d.deliver("Time to pack.", job="r", chat_id="telegram",
+                                   run=self.run_ok(), hold=old_hold)
+        finally:
+            os.environ.pop("MOE_SURFACE", None)
+            self.d.notify_edge = real
+        self.assertTrue(ok)
+        self.assertEqual(held, ["Time to pack."])
+
     def test_the_models_channel_alone_never_moves_it_off_the_island(self):
         """Review finding 4: `channel` is the model's argument. Without the
         person's own words naming it, where they are decides."""
@@ -3741,11 +3863,15 @@ class ReachOwnerTest(unittest.TestCase):
         self.assertTrue(keys[0], "the machine's cloud call carried no key")
         self.assertEqual(keys[0], keys[1])
 
-    def test_away_maybe_is_not_held_and_not_asked_twice(self):
+    def test_away_maybe_is_not_asked_twice_and_reaches_the_island_once(self):
+        """Never silent (the owner, 2026-12-08), never a second copy on the
+        phone: held once for the Mac, without the channel — so the Mac's
+        drain says it on the island and does not send it to Telegram again
+        (`test_a_machine_send_that_may_have_landed_reaches_the_island_not_the_phone_again`)."""
         ok, err, held = self.away({"delivered": None, "maybe": True, "error": "may have"},
                                   job="x", chat_id="telegram")
         self.assertTrue(ok)
-        self.assertEqual(held, [], "a maybe-delivered message was also held to say again")
+        self.assertEqual(held, ["The plumber is here."])
         self.assertEqual(len(self.asked), 1, "the same message was sent to the cloud twice")
 
     def test_this_mac_limits_what_it_sends_to_their_phone(self):
@@ -4631,6 +4757,59 @@ class JobFailureTellTest(unittest.TestCase):
         finally:
             os.environ.pop("HERMES_HOME", None)
         self.assertEqual(len(self.cards()), 1)
+
+
+class ModelRelayStartsWithTheGatewayTest(unittest.TestCase):
+    """The gateway serves background jobs' model calls (lib/cheap_model.py,
+    "the gateway relay"): a cron script runs with its credentials scrubbed,
+    and on a Claude plan the brain's credential lives only in the gateway."""
+
+    def test_connect_starts_the_relay_once_and_it_answers(self):
+        tmp = tempfile.mkdtemp(prefix="relay-")
+        saved = os.environ.get("MOE_HOME")
+        os.environ["MOE_HOME"] = tmp
+        try:
+            adapter = load_adapter()
+            started = []
+            adapter.start_model_relay = lambda path=None: started.append(1)
+            adapter._rearm.rearm_interrupted = lambda: []
+            a = adapter.MoeScreenAdapter(adapter.PlatformConfig())
+            self.assertTrue(asyncio.run(a.connect()))
+            self.assertEqual(started, [1])
+            asyncio.run(a.connect(is_reconnect=True))
+            self.assertEqual(started, [1], "a reconnect does not start a second one")
+        finally:
+            if saved is None:
+                os.environ.pop("MOE_HOME", None)
+            else:
+                os.environ["MOE_HOME"] = saved
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_the_relay_it_starts_is_the_background_one(self):
+        adapter = load_adapter()
+        tmp = tempfile.mkdtemp(prefix="relay-")
+        sock = os.path.join(tmp, "m.sock")
+        saved_home, saved_cm = os.environ.get("MOE_HOME"), sys.modules.pop("cheap_model", None)
+        os.environ["MOE_HOME"] = tmp          # the repo's lib, not whatever is installed
+        sys.modules["moe_screen_pkg"] = types.ModuleType("moe_screen_pkg")
+        sys.modules["moe_screen_pkg"].__path__ = [PLUGIN]
+        try:
+            adapter._MODEL_RELAY = None
+            server = adapter.start_model_relay(sock)
+            self.assertIsNotNone(server)
+            self.assertTrue(os.path.exists(sock))
+            self.assertIs(adapter.start_model_relay(sock), server)
+            server.close()
+        finally:
+            sys.modules.pop("moe_screen_pkg", None)
+            sys.modules.pop("moe_screen_pkg.sweep", None)
+            sys.modules.pop("cheap_model", None)
+            if saved_cm is not None:
+                sys.modules["cheap_model"] = saved_cm
+            if saved_home is None:
+                os.environ.pop("MOE_HOME", None)
+            else:
+                os.environ["MOE_HOME"] = saved_home
 
 
 if __name__ == "__main__":

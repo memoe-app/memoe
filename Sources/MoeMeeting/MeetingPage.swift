@@ -165,6 +165,14 @@ public enum LiveTranscript {
         public var text: String
         /// Still being said: not settled, and drawn dimmer.
         public var provisional: Bool
+        /// A microphone line in a room or on a phone call that is not yet
+        /// known to be the person's: "Someone", not "You".
+        public var someone = false
+        public init(id: Int, speaker: Speaker, start: Double, text: String, provisional: Bool,
+                    someone: Bool = false) {
+            self.id = id; self.speaker = speaker; self.start = start; self.text = text
+            self.provisional = provisional; self.someone = someone
+        }
     }
 
     /// Consecutive lines by one speaker become one block; a new block
@@ -172,18 +180,24 @@ public enum LiveTranscript {
     /// continuing, so a person who comes back to a thought a minute later
     /// starts a new paragraph. The words still arriving (`preview`) join
     /// the last block when they are the same speaker's, as its dim tail.
-    public static func blocks(_ settled: [Segment], preview: [Segment] = [], gap: Double = 8) -> [Block] {
+    ///
+    /// `someone` marks a line as said by somebody in the room who is not yet
+    /// known to be the person (`LiveOwnerCheck`); such lines never join a
+    /// "You" block, nor the other way round.
+    public static func blocks(_ settled: [Segment], preview: [Segment] = [], gap: Double = 8,
+                              someone: (Segment) -> Bool = { _ in false }) -> [Block] {
         var out: [Block] = []
         var lastEnd = 0.0
         func add(_ seg: Segment, provisional: Bool) {
             let text = seg.text.trimmingCharacters(in: .whitespaces)
             guard !text.isEmpty else { return }
-            if let i = out.indices.last, out[i].speaker == seg.speaker,
+            let isSomeone = seg.speaker.isYou && someone(seg)
+            if let i = out.indices.last, out[i].speaker == seg.speaker, out[i].someone == isSomeone,
                out[i].provisional == provisional, seg.start - lastEnd <= gap {
                 out[i].text += " " + text
             } else {
                 out.append(Block(id: out.count, speaker: seg.speaker, start: seg.start,
-                                 text: text, provisional: provisional))
+                                 text: text, provisional: provisional, someone: isSomeone))
             }
             lastEnd = seg.end
         }
@@ -193,6 +207,15 @@ public enum LiveTranscript {
     }
 
     /// "You", "Them" until the voices are told apart, "Speaker 2" after.
+    public static func who(_ block: Block) -> String { block.someone ? "Someone" : who(block.speaker) }
+
+    /// Whether a live line is "Someone": in a room or on a phone call, a
+    /// microphone line not yet heard as the person's own voice.
+    public static func someone(place: MeetingPlace?, owner: LiveOwnerCheck) -> (Segment) -> Bool {
+        guard place?.isOneMicrophone == true else { return { _ in false } }
+        return { !owner.isOwner($0.start) }
+    }
+
     public static func who(_ speaker: Speaker) -> String {
         switch speaker {
         case .you: return "You"

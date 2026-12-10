@@ -3999,7 +3999,13 @@ def deliver(text, source="", job="", job_id="", chat_id=SCREEN, cfg=None,
         # raise knows what was said last time and can say something else.
         note_history(loops, "Moe said: %s" % text, now=now)
     if maybe and not reached:
-        # Possibly in front of them already; holding it too would say it twice.
+        # Possibly in front of them already, so it is never sent to the chat
+        # app a second time. On a Mac the island has it. On a screenless
+        # runtime nothing else does: it is held for the Mac WITHOUT the
+        # channel, so it reaches the island only — never silent, never a
+        # second copy on the phone.
+        if not has_screen() and not skipped:
+            _hold(hold, text, source=source, job=job, reason=_hold_reason(channels))
         return True, maybe
     if not reached and not skipped:
         # Nobody at all. Either this runtime has no screen and no channels
@@ -4021,7 +4027,11 @@ def deliver(text, source="", job="", job_id="", chat_id=SCREEN, cfg=None,
         # hold rather than re-send: nothing downstream believes the person
         # has seen this.
         reason = _hold_reason(channels)
-        held, why = _hold(hold, text, source=source, job=job, reason=reason)
+        # `named`: the chat app the person asked on ("remind me … here" in
+        # Telegram). It travels with the held sentence so the Mac finishes
+        # the delivery THERE, not only on an island they may not be at.
+        held, why = _hold(hold, text, source=source, job=job, reason=reason,
+                          channel=named or "")
         if held:
             # Held — and the connector failures that got us here are STILL
             # reported. Returning `(True, "")` threw them away, so on a
@@ -4069,7 +4079,7 @@ def _hold_reason(channels):
     return "send-failed" if channels else "no-channels"
 
 
-def _hold(hold, text, source="", job="", reason="no-channels"):
+def _hold(hold, text, source="", job="", reason="no-channels", channel=""):
     """Call the injected hold. Returns (took_it, why_not).
 
     Every exception is caught on purpose. `hold` reaches across a plugin
@@ -4080,7 +4090,14 @@ def _hold(hold, text, source="", job="", reason="no-channels"):
     if hold is None:
         return False, "no ledger on this runtime to hold it in"
     try:
-        took = hold(text, source=source, job=job, reason=reason)
+        if channel:
+            try:
+                took = hold(text, source=source, job=job, reason=reason, channel=channel)
+            except TypeError:
+                # An older `hold` that does not take a channel: hold it anyway.
+                took = hold(text, source=source, job=job, reason=reason)
+        else:
+            took = hold(text, source=source, job=job, reason=reason)
     except Exception as e:  # noqa: BLE001 — see the docstring
         return False, "%s: %s" % (type(e).__name__, e)
     return (True, "") if took else (False, "the ledger declined it")

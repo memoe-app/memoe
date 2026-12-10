@@ -84,7 +84,7 @@ public enum ComponentCatalog {
 
     public static let all: [Component] = [vocabularyBoost, speakerDiarization]
 
-    public static func named(_ id: String) -> Component? { all.first { $0.id == id } }
+    public static func named(_ id: String) -> Component? { (all + fetchOnly).first { $0.id == id } }
 
     /// `~/Library/Application Support/FluidAudio/Models` — where FluidAudio
     /// keeps its recognisers, and so where both of these belong. The same

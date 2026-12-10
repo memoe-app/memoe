@@ -246,6 +246,24 @@ enum SettingsSnapshot {
                         posed: .init(engine: .pocket, pocketDownloaded: false, downloading: true,
                                      downloadFraction: 0.38, downloadNote: "Downloading — 2 of 6 files so far."))
               .background(Theme.raised))
+        // Premium on an account with a BAA: AssemblyAI's voices, one chosen.
+        shoot("settings-02f-voice-premium-baa", size: CGSize(width: pane.width, height: 1000),
+              VoicePane(conductor: conductor,
+                        posed: .init(engine: .inworld, accountHasBAA: true, voice: "aai-kyla"))
+              .background(Theme.raised))
+        // …and the owner's own case (2026-12-09): Clive, an Inworld voice,
+        // saved before the BAA. It speaks as Cloyd, and nothing warns.
+        shoot("settings-02i-voice-premium-baa-saved-clive", size: CGSize(width: pane.width, height: 1000),
+              VoicePane(conductor: conductor,
+                        posed: .init(engine: .inworld, accountHasBAA: true, voice: "Clive"))
+              .background(Theme.raised))
+        // The voice menu's contents, which a picture of a closed menu cannot
+        // show: the same sections and rows, BAA account and not.
+        for (name, baa) in [("settings-02g-voice-menu-baa", true), ("settings-02h-voice-menu", false)] {
+            shoot(name, size: CGSize(width: 420, height: baa ? 1500 : 1300),
+                  VoiceMenuContents(accountHasBAA: baa, locale: Config.load().locale)
+                    .background(Theme.raised))
+        }
         // Settings › Away in every state, Privacy paid and free, and the
         // consent screens — the closed half's pages, when this build has one
         // (`CloudLink.settingsShots`). Nothing there reaches the edge.
@@ -530,6 +548,8 @@ enum SettingsSnapshot {
         let label = gmail.accountLabel(account)
         let steps: [(String, ConnectFlow.Phase, Bool)] = [
             ("add-failed", .failed("Couldn't reach the sign-in service: the secure connection could not be checked (SSL: CERTIFICATE_VERIFY_FAILED)."), false),
+            ("google-confirmed", .working(ConnectFlow.AccountStep.confirmed.label), false),
+            ("google-timed-out", .failed(ConnectFlow.accountTimedOut), false),
             ("google-setting-up", .working(ConnectFlow.AccountStep.settingUp.label), false),
             ("google-failed", .failed(ConnectFlow.AccountStep.settingUp.failed), false),
             ("remove-working", .working("Removing \(label)…"), true),
@@ -725,5 +745,27 @@ enum MemoryFixture {
             .write(to: hermes.appendingPathComponent("USER.md"), atomically: true, encoding: .utf8)
         try? "The studio's invoices go out on the 1st.\n§\nNever sends anything on Alex's behalf without reading it back first.\n"
             .write(to: hermes.appendingPathComponent("MEMORY.md"), atomically: true, encoding: .utf8)
+    }
+}
+
+/// The voice menu laid out flat, for `--settings-snapshot`: what
+/// `VoicePane.voiceRow`'s menu holds, section by section.
+private struct VoiceMenuContents: View {
+    let accountHasBAA: Bool
+    let locale: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(TtsEngineKind.offered) { kind in
+                Text(VoicePane.sectionTitle(kind, accountHasBAA: accountHasBAA))
+                    .font(Theme.Typo.ui(11)).foregroundStyle(Theme.ink3)
+                    .padding(.top, 10)
+                ForEach(VoicePane.menuVoices(kind, accountHasBAA: accountHasBAA, locale: locale)) { v in
+                    Text(v.label).font(Theme.Typo.ui(13))
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }

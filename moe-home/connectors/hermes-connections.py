@@ -119,6 +119,94 @@ MOE_SLACK_MARKER = "channel-slack-moe.json"
 #: email-status`. `moemail`, never `email`: the Hermes platform called `email`
 #: is the person's own mailbox and has its own row.
 MOE_EMAIL_MARKER = "channel-moemail.json"
+#: Text Moe's marker (docs/SMS.md), written by `channels.py sms-status`.
+#: `moesms`, never `sms`: Hermes's `sms` platform is the person's own Twilio.
+MOE_SMS_MARKER = "channel-moesms.json"
+#: How often a Connections refresh asks the cloud again about Text Moe.
+SMS_RECHECK_S = 3600
+
+
+def _moe_sms_marker():
+    try:
+        with open(os.path.join(moe_home(), "cloud", MOE_SMS_MARKER), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _phone_text(value):
+    """A phone number as the cloud sent it, or "" for anything that is not one:
+    `H.one_line` escapes a leading "+" as markdown, which a phone always has."""
+    text = str(value or "").strip()
+    return text if re.fullmatch(r"\+[0-9]{8,15}", text) else ""
+
+
+def moe_sms_connections():
+    """The Text Moe row -- **only while the cloud offers it**. Text Moe is
+    switched on in the cloud once its phone number is registered with the
+    carriers (docs/SMS.md); until then the marker says `available: false`, or
+    there is none, and there is no row at all: a row nobody can use is noise.
+
+    Linked, the row carries the number to text as `address`, for Copy."""
+    data = _moe_sms_marker()
+    if isinstance(data, dict) and data.get("available") is False and data.get("why") == "baa":
+        # docs/HIPAA.md: not offered on an account with a BAA. Drawn, unlike
+        # "not switched on yet", because the person should know why it is
+        # missing. The cloud's sentence when it sent one, this one when not.
+        line = H.one_line(str(data.get("sentence") or ""), 160)
+        return [{"kind": "platform", "name": "moesms", "label": "Text Moe", "auth": "one-click",
+                 "credentials": [], "address": "", "state": "unavailable", "why": "baa",
+                 "detail": line or "not offered on an account with a BAA — the texting "
+                                   "service it runs on signs none"}]
+    if data is None or data.get("available") is not True:
+        return []
+    number = _phone_text(data.get("number"))
+    if not number:
+        return []
+    row = {"kind": "platform", "name": "moesms", "label": "Text Moe", "auth": "one-click",
+           "credentials": [], "address": number}
+    phone = _phone_text(data.get("phone"))
+    if phone:
+        return [dict(row, state="ok",
+                     detail="Text Moe at %s from %s" % (number, phone))]
+    pending = H.one_line(str(data.get("pending") or ""), 24).lstrip("\\")
+    detail = ("a code was texted to %s" % pending) if pending else \
+        "add your phone, and text Moe at %s" % number
+    return [dict(row, state="not-connected", detail=detail)]
+
+
+def recheck_sms_availability(now=None):
+    """Ask the cloud about Text Moe again, at most once an hour: the only way
+    a Mac learns it has been switched on. One quiet `channels.py sms-status`,
+    stamped before it is made so a cloud that errors is not asked again on
+    every refresh. Returns whether it asked."""
+    data = _moe_sms_marker() or {}
+    now = time.time() if now is None else now
+    try:
+        at = float(data.get("at") or 0)
+    except (TypeError, ValueError):
+        at = 0.0
+    if now - at < SMS_RECHECK_S:
+        return False
+    path = os.path.join(moe_home(), "cloud", MOE_SMS_MARKER)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(dict(data, at=int(now)), fh)
+        os.replace(tmp, path)
+    except OSError:
+        return False
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "channels.py")
+    try:
+        subprocess.run([script, "sms-status", "--quiet"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return True
+
+
 #: What the Email row says when mail from the person's own address could not
 #: be verified (the edge's `email_app.OWNER_UNVERIFIED_SENTENCE`, the same words).
 MOE_EMAIL_UNVERIFIED = ("An email from you couldn't be verified. Mail forwarded from another "
@@ -144,6 +232,13 @@ def moe_email_connections():
     row = {"kind": "platform", "name": "moemail", "label": "Email", "auth": "one-click",
            "credentials": []}
     if data.get("available", True) is False:
+        if data.get("why") == "baa":
+            # docs/HIPAA.md: not offered on an account with a BAA. The cloud's
+            # sentence when it sent one, this one when it did not.
+            line = H.one_line(str(data.get("sentence") or ""), 160)
+            return [dict(row, state="unavailable", address="", why="baa",
+                         detail=line or "not offered on an account with a BAA — "
+                                        "the mail service it runs on signs none")]
         return [dict(row, state="unavailable", address="",
                      detail="not available yet — Moe's cloud isn't set up for email")]
     address = H.one_line(str(data.get("address") or ""), 80)
@@ -165,6 +260,50 @@ def moe_email_connections():
     if said:
         detail += ("" if detail.endswith(".") else ".") + " " + " ".join(said)
     return [dict(row, state="ok", detail=detail, address=address)]
+
+
+#: `channels.py agent-status` writes this: what the cloud says of the person's
+#: WhatsApp agent (WhatsApp's consumer agents, read by the edge).
+WHATSAPP_AGENT_MARKER = "channel-whatsapp_agent.json"
+
+
+def whatsapp_agent_connections():
+    """The WhatsApp agent row -- not a Hermes platform (the cloud reads the
+    agent with the person's key; this Mac's gateway never sees it), so it is
+    not in the catalog and gets its row here, as `platform/whatsapp_agent`.
+
+    From the marker alone: no marker is no row, and the screen draws the
+    paste-a-key row itself. A key the cloud says stopped working is
+    needs-setup, with WhatsApp's own words for where the new one is."""
+    try:
+        with open(os.path.join(moe_home(), "cloud", WHATSAPP_AGENT_MARKER),
+                  encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    row = {"kind": "platform", "name": "whatsapp_agent", "label": "WhatsApp agent",
+           "auth": "api_key", "credentials": ["WHATSAPP_AGENT_API_KEY"],
+           "held_by_cloud": True}
+    if isinstance(data, dict) and data.get("why") == "baa":
+        # docs/HIPAA.md: not offered on an account with a BAA. The cloud's
+        # sentence when it sent one, this one when it did not.
+        line = H.one_line(str(data.get("sentence") or ""), 160)
+        return [dict(row, state="unavailable", why="baa",
+                     detail=line or "not offered on an account with a BAA — WhatsApp signs "
+                                    "none, and these chats aren't end-to-end encrypted")]
+    if not isinstance(data, dict) or not data.get("registered"):
+        return []
+    trouble = H.one_line(str(data.get("trouble") or ""), 300)
+    if trouble:
+        return [dict(row, state="needs-setup", detail=trouble)]
+    if not data.get("polling", True):
+        return [dict(row, state="unavailable",
+                     detail="key saved — Moe's cloud isn't reading WhatsApp agents yet")]
+    if data.get("heard_from"):
+        detail = "connected — write to your agent in WhatsApp and Moe answers there"
+    else:
+        detail = "key saved — send your agent a message in WhatsApp to start"
+    return [dict(row, state="ok", detail=detail + ". Not end-to-end encrypted.")]
 
 
 #: Why an email from the person's own address failed the check, in their terms.
@@ -611,6 +750,12 @@ def _log_ts(line):
         return None
 
 
+#: The MCP client's logger in the gateway log: ``tools.mcp.client`` since
+#: Hermes v1.0.0 (tools/mcp/connection.py), ``tools.mcp_tool`` before it.
+#: Matching only the old name read every park as "never happened".
+MCP_LOGGERS = ("tools.mcp.client:", "tools.mcp_tool:")
+
+
 def gateway_parked(name, since):
     """True when the running gateway has parked MCP server `name` for an
     authentication failure *after* `since` (the token file's mtime) and has
@@ -622,7 +767,7 @@ def gateway_parked(name, since):
     tag = "'%s'" % name
     verdict = False
     for line in gateway_log_tail():
-        if tag not in line or "tools.mcp_tool" not in line:
+        if tag not in line or not any(logger in line for logger in MCP_LOGGERS):
             continue
         ts = _log_ts(line)
         if ts is None or (since is not None and ts < since):
@@ -1307,7 +1452,9 @@ def all_connections(kinds=None, composio_max_age=0, composio_timeout=25):
         mcp = [c for c in mcp if c["name"] != "composio"]
     return (out + mcp
             + (skill_connections(keys) if wanted("skill") else [])
-            + (platform_connections(cfg, keys) + moe_email_connections() if wanted("platform") else [])
+            + (platform_connections(cfg, keys) + moe_email_connections() + moe_sms_connections()
+               + whatsapp_agent_connections()
+               if wanted("platform") else [])
             + (auth_connections() if wanted("auth") else [])
             + [c for c in composio if wanted(c["kind"])])
 
@@ -1332,7 +1479,7 @@ def make_live(conns, oauth_live=True):
             if c.get("auth") == "oauth" and not oauth_live:
                 continue
             c["state"], c["detail"] = mcp_test(c["name"])
-        elif c["kind"] == "platform" and c["name"] == "moemail":
+        elif c["kind"] == "platform" and c["name"] in ("moemail", "moesms"):
             # Moe's email is carried by the cloud, not by this Mac's gateway,
             # so the gateway's platform list says nothing about it.
             continue
@@ -1979,6 +2126,7 @@ def main(argv):
             # Before the rows are read, so one refresh flips a row the cloud
             # has since made available.
             recheck_slack_availability()
+            recheck_sms_availability()
         conns = all_connections()
         if "--live" in argv:
             make_live(conns, oauth_live=LIVE_OAUTH)

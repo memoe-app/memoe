@@ -46,6 +46,8 @@ enum InboxGate {
     enum Pass: String, Equatable {
         /// An offer: the work is prepared and one tap sends it.
         case preparedWork
+        case buy
+        case limit
         /// The writer gave answers to tap.
         case answers
         /// A send held for a yes.
@@ -109,6 +111,11 @@ enum InboxGate {
     /// The calendar heads-up is a moment by its job, whoever delivered it.
     static let momentJobs: Set<String> = ["moe-calendar-heads-up"]
 
+    /// The writer of a limit card, and its button (moe-connectors'
+    /// `limit_card`).
+    static let limitWriter = "moe-limit"
+    static let upgradeButton = "upgrade"
+
     static func decide(_ m: NoticeInput, origin: Origin = Origin()) -> Verdict {
         // A send that expired or was withdrawn is Moe reporting on its own
         // card, whatever else the file says (the doc's "withdrawn sends").
@@ -116,6 +123,7 @@ enum InboxGate {
             return .quiet(.moeAboutMoe)
         }
         // Something a tap does.
+        if !m.buy.isEmpty { return .card(.buy) }
         if !m.offer.isEmpty { return .card(.preparedWork) }
         if !m.options.isEmpty { return .card(.answers) }
         if !m.expiredText.isEmpty { return .card(.heldSend) }
@@ -136,6 +144,9 @@ enum InboxGate {
         if !moes, !job.isEmpty || !m.jobID.isEmpty { return .card(.askedFor) }
         if job.isEmpty, reachWriters.contains(origin.writer) { return .card(.reachedFor) }
         if job.isEmpty, origin.writer == schedulerWriter { return .card(.unattributed) }
+        // A limit the person hit (the edge's limits): always said, with
+        // or without an Upgrade to tap — the owner, 2026-12-08.
+        if origin.writer == limitWriter { return .card(.limit) }
         // The exceptions.
         if origin.timeCritical { return .card(.timeCritical) }
         if origin.moment || momentJobs.contains(job.lowercased()) { return .card(.moment) }

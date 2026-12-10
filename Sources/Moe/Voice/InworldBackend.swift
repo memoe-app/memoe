@@ -1,13 +1,16 @@
 import Foundation
 import MoeVoice
 
-/// The cloud voice: Inworld's TTS over one warm WebSocket.
+/// The cloud voice: Inworld's TTS, or AssemblyAI's for an account with a
+/// BAA, over one warm WebSocket.
 ///
-/// Everything about the protocol — message shapes, the one reused context,
-/// the reconnect-once rule, cancel-by-closing-the-context — lives in
-/// `InworldSession` (Sources/MoeVoice), where it is tested against a fake
-/// socket. This file is the adapter: `TtsBackend` on one side, a real
-/// `URLSessionWebSocketTask` and `CloudVoice` on the other.
+/// Everything about each protocol — message shapes, the reconnect-once rule,
+/// cancelling — lives in `InworldSession` and `AssemblyAITtsSession`
+/// (Sources/MoeVoice), where it is tested against a fake socket. Which of the
+/// two speaks is the edge's answer, read off the credential's `vendor` by
+/// `CloudTtsRouter`. This file is the adapter: `TtsBackend` on one side, a
+/// real `URLSessionWebSocketTask` and `CloudVoice` on the other — the same
+/// socket, the same metering and the same playback path for both vendors.
 ///
 /// Why a warm connection is the whole point, measured 2026-09-06: 118 ms
 /// text → first audio warm, 332 ms cold, and REST equals the socket once
@@ -20,21 +23,33 @@ actor InworldBackend: TtsBackend {
     nonisolated let isCloudBackend = true
 
     private let credentials: any CloudVoiceCredentials
-    private let session: InworldSession
+    private let session: CloudTtsRouter
 
     init(credentials: any CloudVoiceCredentials = CloudVoice.shared) {
         self.credentials = credentials
-        self.session = InworldSession(
-            credentials: {
+        self.session = CloudTtsRouter(
+            mint: {
                 // Timed the same way as the ears' mint, and broken down the
                 // same way, so a slow connect can be read off the log.
                 let began = Date()
                 let c = try await credentials.credential(for: .tts)
-                Log.write("tts: inworld credential minted in \(Int(Date().timeIntervalSince(began) * 1000)) ms"
+                Log.write("tts: \(c.ttsVendor) credential minted in \(Int(Date().timeIntervalSince(began) * 1000)) ms"
                           + (c.minted.map { " (\($0.described))" } ?? ""))
-                return InworldCredential(socketURL: c.socketURL, token: c.token)
+                return CloudTtsRouter.Tagged(vendor: c.ttsVendor,
+                                             credential: InworldCredential(socketURL: c.socketURL, token: c.token))
             },
-            openSocket: { credential in try await URLSessionInworldSocket.open(credential) })
+            make: { vendor, source in
+                let open: InworldSocketFactory = { credential in try await URLSessionInworldSocket.open(credential) }
+                switch vendor {
+                case CloudTtsVendors.inworld:
+                    return InworldSession(credentials: source, openSocket: open)
+                case CloudTtsVendors.assemblyAI:
+                    return AssemblyAITtsSession(credentials: source, openSocket: open)
+                default:
+                    Log.write("tts: the edge named a voice vendor this build does not speak (\(vendor))")
+                    return nil
+                }
+            })
     }
 
     /// Connects. Throws when there is no credential or no route, which is
@@ -54,16 +69,16 @@ actor InworldBackend: TtsBackend {
             case .warm:
                 return
             case .opened:
-                Log.write("tts: inworld socket was closed — reopened for the turn in \(Int(Date().timeIntervalSince(began) * 1000)) ms")
+                Log.write("tts: cloud voice socket was closed — reopened for the turn in \(Int(Date().timeIntervalSince(began) * 1000)) ms")
             case .reopened(let idle):
-                Log.write("tts: inworld socket idle \(idle) s — replaced for the turn in \(Int(Date().timeIntervalSince(began) * 1000)) ms")
+                Log.write("tts: cloud voice socket idle \(idle) s — replaced for the turn in \(Int(Date().timeIntervalSince(began) * 1000)) ms")
             case .replacedDead:
-                Log.write("tts: inworld socket did not answer a ping — replaced for the turn in \(Int(Date().timeIntervalSince(began) * 1000)) ms")
+                Log.write("tts: cloud voice socket did not answer a ping — replaced for the turn in \(Int(Date().timeIntervalSince(began) * 1000)) ms")
             }
         } catch {
             // The reply's first render tries again, and falls back locally
             // if that fails too; nothing to say to the person here.
-            Log.write("tts: inworld re-warm for the turn failed — \(error)")
+            Log.write("tts: cloud voice re-warm for the turn failed — \(error)")
         }
     }
 
@@ -116,19 +131,42 @@ actor InworldBackend: TtsBackend {
 final class URLSessionInworldSocket: InworldSocket, @unchecked Sendable {
 
     private let task: URLSessionWebSocketTask
+    private let lock = NSLock()
+    /// The receive started while the socket was being proved, handed to the
+    /// first `receive()`. See `open`.
+    private var firstReceive: Task<URLSessionWebSocketTask.Message, Error>?
 
-    private init(task: URLSessionWebSocketTask) { self.task = task }
+    private init(task: URLSessionWebSocketTask, firstReceive: Task<URLSessionWebSocketTask.Message, Error>) {
+        self.task = task
+        self.firstReceive = firstReceive
+    }
 
     /// Opens and *proves* the connection: `URLSessionWebSocketTask` has no
     /// "opened" signal, but a ping is queued behind the handshake and fails
     /// when it does — so this returns a socket that is actually up, or
     /// throws. One round trip, paid at warm-up rather than per sentence.
+    ///
+    /// **A receive is pending while the ping is.** AssemblyAI speaks first —
+    /// `Begin` the moment the socket opens — and while that message sat
+    /// unread the pong never came back: measured 2026-12-09 against the live
+    /// service, 6 of 6 opens with no receive pending hung for good (no pong,
+    /// no error, no timeout; `timeoutInterval` does not cover it), 6 of 6
+    /// with one pending answered in about 70 ms. Inworld says nothing until
+    /// asked, which is why this never showed there. The message that receive
+    /// takes is not lost: the first `receive()` returns it.
     static func open(_ credential: InworldCredential) async throws -> URLSessionInworldSocket {
         var request = URLRequest(url: credential.socketURL)
         request.timeoutInterval = 10
-        request.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
+        // In one place only, as AssemblyAI asks: its grant already carries the
+        // token in the socket's query, Inworld's never does.
+        let inQuery = URLComponents(url: credential.socketURL, resolvingAgainstBaseURL: false)?
+            .queryItems?.contains { $0.name == "token" } ?? false
+        if !inQuery {
+            request.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
+        }
         let task = URLSession.shared.webSocketTask(with: request)
         task.resume()
+        let firstReceive = Task { try await task.receive() }
         do {
             // One-shot: an aborted socket calls sendPing's handler twice,
             // and a continuation resumed twice kills the app.
@@ -137,7 +175,7 @@ final class URLSessionInworldSocket: InworldSocket, @unchecked Sendable {
             task.cancel(with: .abnormalClosure, reason: nil)
             throw error
         }
-        return URLSessionInworldSocket(task: task)
+        return URLSessionInworldSocket(task: task, firstReceive: firstReceive)
     }
 
     func send(_ text: String) async throws {
@@ -145,7 +183,13 @@ final class URLSessionInworldSocket: InworldSocket, @unchecked Sendable {
     }
 
     func receive() async throws -> String {
-        switch try await task.receive() {
+        let pending = lock.withLock { () -> Task<URLSessionWebSocketTask.Message, Error>? in
+            defer { firstReceive = nil }
+            return firstReceive
+        }
+        let message: URLSessionWebSocketTask.Message
+        if let pending { message = try await pending.value } else { message = try await task.receive() }
+        switch message {
         case .string(let text): return text
         case .data(let data): return String(decoding: data, as: UTF8.self)
         @unknown default: return ""

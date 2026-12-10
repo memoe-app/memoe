@@ -185,6 +185,10 @@ public struct NoticeInput: Sendable {
     public var openThread = ""
     /// The inbox file's `subject`, when its writer named one.
     public var subject = ""
+    /// The card's one button, when its writer gave it one: a pack to buy, or
+    /// `"upgrade"` for the pane that sells plans (a limit hit).
+    public var buy = ""
+    public var buyTitle = ""
 
     public init(text: String, at: Date) {
         self.text = text
@@ -233,6 +237,8 @@ public enum NoticeMaker {
         n.expiredText = m.expiredText
         n.openThread = m.openThread
         n.subject = subject(of: m)
+        n.buy = m.buy
+        n.buyTitle = m.buyTitle
         return n
     }
 

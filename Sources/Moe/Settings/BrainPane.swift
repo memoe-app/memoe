@@ -653,7 +653,7 @@ struct BrainPane: View {
 
     /// Write the choice, hand it to the live brain, and ask one question to
     /// prove it answers. The card reads out each step and then the verdict.
-    private func apply(_ sel: BrainSelection, restart: Bool, follows: Bool) {
+    private func apply(_ sel: BrainSelection, restart: Bool, follows: Bool, said: String? = nil) {
         let url = config.brainExtras["baseURL"] ?? provider.defaultBaseURL
         let polish = config.dictationPolishModel
         busy = true
@@ -673,7 +673,7 @@ struct BrainPane: View {
             // this path never has one, so an away machine on a different
             // provider is reported rather than given anything.
             if follows { followAway(sel, baseURL: url, key: "") }
-            await check(sel, restarted: restart)
+            await check(sel, restarted: restart, said: said)
         }
     }
 
@@ -684,7 +684,7 @@ struct BrainPane: View {
         Task { await check(BrainSelection(config: conductor.config), restarted: restarted) }
     }
 
-    private func check(_ sel: BrainSelection, restarted: Bool) async {
+    private func check(_ sel: BrainSelection, restarted: Bool, said: String? = nil) async {
         verdict = (.neutral, restarted ? "Switching to \(sel.provider.shortName)…" : "Checking…")
         let deadline = Date().addingTimeInterval(120)
         while !conductor.connected && Date() < deadline {
@@ -706,7 +706,7 @@ struct BrainPane: View {
         }
         await conductor.refreshBrainCapabilities()
         busy = false
-        verdict = (.good, "It works. Moe is thinking with \(sel.provider.shortName) "
+        verdict = (.good, (said.map { $0 + " " } ?? "") + "It works. Moe is thinking with \(sel.provider.shortName) "
                    + "(\(BrainProviderKind.prettyModel(sel.model.isEmpty ? sel.provider.defaultModel : sel.model)))"
                    + (sel.reasoningEffort.isEmpty ? "." : ", \(sel.reasoningEffort) effort."))
     }
@@ -733,8 +733,26 @@ struct BrainPane: View {
                 case .failure(let f): hermes = nil; hermesError = f.message
                 }
                 liveCodexModels = live
+                moveOffUnofferedModel()
             }
         }
+    }
+
+    /// The saved ChatGPT model is one this account does not offer: every
+    /// question on it would fail, so move to one it does and say so — never
+    /// leave it selected under a red line (2026-12-08). Not while something
+    /// else is being saved, and only once the account's own list is read.
+    private func moveOffUnofferedModel() {
+        guard provider == .codex, !busy, let live = liveCodexModels,
+              let to = BrainSetup.offeredReplacement(for: model, live: live,
+                                                     preferred: provider.defaultModel)
+        else { return }
+        let from = model
+        Log.write("brain settings: \(from.isEmpty ? "no model" : from) is not on this ChatGPT account's list — moving to \(to)")
+        apply(BrainSelection(provider: .codex, model: to, reasoningEffort: effort),
+              restart: false, follows: true,
+              said: from.isEmpty ? "Moe chose \(to), which your ChatGPT plan offers."
+                                 : "Your ChatGPT plan doesn't offer \(from), so Moe switched to \(to).")
     }
 
     private func installBrain() {

@@ -6,6 +6,7 @@ import MoeBrain
 import MoeChat
 import MoeComponents
 import MoeDesign
+import MoeDictation
 import MoeLedger
 import MoeMeeting
 import MoeVoice
@@ -117,7 +118,7 @@ if args.count > 1, args[1] == "--verify-models" {
 // without touching this Mac's model caches. docs/SLIM-DOWNLOAD.md §7.
 if args.count > 1, args[1] == "--fetch-component" {
     guard args.count > 3, let component = ComponentCatalog.named(args[2]) else {
-        print("usage: Moe --fetch-component <\(ComponentCatalog.all.map(\.id).joined(separator: "|"))> <root>")
+        print("usage: Moe --fetch-component <\((ComponentCatalog.all + ComponentCatalog.fetchOnly).map(\.id).joined(separator: "|"))> <root>")
         exit(2)
     }
     let root = URL(fileURLWithPath: (args[3] as NSString).expandingTildeInPath, isDirectory: true)
@@ -391,6 +392,7 @@ if args.count > 1, args[1] == "--sync" {
     var env = ProcessInfo.processInfo.environment
     env["USER"] = NSUserName()
     env["HOME"] = NSHomeDirectory()
+    if env["MOE_BIN"] == nil, let bin = ScriptRunner.appExecutable { env["MOE_BIN"] = bin }
     env["PATH"] = BrainSetup.pathWithMoePython(
         "\(NSHomeDirectory())/.local/bin:/opt/homebrew/bin:/usr/local/bin:"
         + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"))
@@ -414,6 +416,8 @@ if args.count > 1 {
     case "--add-reminder": await EventKitBridge.addReminder(args.dropFirst(2))
     case "--add-event":    await EventKitBridge.addEvent(args.dropFirst(2))
     case "--eventkit-request": await EventKitBridge.request()
+    // Memoe's Automation answer for one app, never asking (MacAccess.swift).
+    case "--automation-status": AutomationStatusCommand.run(args.dropFirst(2))
     // Contacts, the same way: Sources/Moe/Connectors/ContactsBridge.swift.
     case "--contacts":     await ContactsBridge.run(args.dropFirst(2))
     default: break
@@ -1435,37 +1439,74 @@ if args.count > 1, args[1] == "--ax-dump-meeting" {
     exit(code)
 }
 
+// `Moe --call-speakers-probe [seconds] [dump.json]`: what the meeting
+// reader can see in the call window right now — the call windows found,
+// whether the page tree is exposed, the tiles and who is lit, then each
+// change of who is lit for `seconds` (default 30). Run it on a live call to
+// check the reader against the real thing. Reads only. See
+// CallSpeakerReader.swift.
+if args.count > 1, args[1] == "--call-speakers-probe" {
+    setvbuf(stdout, nil, _IONBF, 0)
+    let seconds = args.count > 2 ? (Double(args[2]) ?? 30) : 30
+    let dump = args.count > 3 ? URL(fileURLWithPath: args[3]) : nil
+    let code = CallSpeakerProbe.run(seconds: seconds, dump: dump)
+    Log.flush()
+    exit(code)
+}
+
+// `Moe --speaker-lights <meeting folder> [lights.ndjson]`: what the call
+// window's light says about each voice of a saved meeting, read from its
+// speaker-lights.ndjson (or another log of the same shape). Changes nothing.
+if args.count > 2, args[1] == "--speaker-lights" {
+    setvbuf(stdout, nil, _IONBF, 0)
+    let code = CallSpeakerProbe.match(folder: URL(fileURLWithPath: args[2]),
+                                      lights: args.count > 3 ? URL(fileURLWithPath: args[3]) : nil)
+    exit(code)
+}
+
 // `Moe --clean-transcript <meeting folder>` writes the readable copy of a
 // meeting already on disk (`TranscriptCleanup`): transcript.txt's lines,
-// through the cheapest model the configured provider serves, checked line
-// by line, into transcript-clean.json and transcript-clean.txt beside it.
-// transcript.txt is never touched. Prints the counts; exits 1 when there is
-// no transcript.
+// through the cheapest model the configured provider serves, as edits
+// checked one by one, then one spelling per name, into
+// transcript-clean.json (with every edit applied) and transcript-clean.txt
+// beside it. transcript.txt is never touched. The same path the app takes at
+// the end of a meeting. Prints the counts; exits 1 when there is no
+// transcript.
 if args.count > 2, args[1] == "--clean-transcript" {
     setvbuf(stdout, nil, _IONBF, 0)
     let folder = URL(fileURLWithPath: args[2], isDirectory: true)
-    guard let text = try? String(contentsOf: folder.appendingPathComponent("transcript.txt"), encoding: .utf8) else {
+    guard FileManager.default.fileExists(atPath: folder.appendingPathComponent("transcript.txt").path) else {
         FileHandle.standardError.write(Data("no transcript.txt in \(folder.path)\n".utf8))
         exit(1)
     }
-    let lineCount = CleanBook.recordLines(text).count
-    let record = try? MeetingRecord.load(folder.appendingPathComponent("meeting.json"))
-    let terms = MeetingVocabulary.terms(attendees: record?.attendees ?? [], eventTitle: record?.eventTitle,
-                                        known: [])
     let config = Config.load()
     let id = folder.lastPathComponent
+    let owner = MeetingSession.ownerName()
+    let known = config.meetingRememberVoices ? MeetingSession.knownVoices : []
+    let glossary = Vocabulary.ownWords.promptTerms(limit: 40)
+    let context = CleanupContext.forMeeting(folder: folder, owner: owner, known: known, glossary: glossary)
     let cleaner = MeetingTranscriptCleaner(
-        folder: folder, terms: { terms },
-        brainFor: { block in HermesMeetingBrain(config: config, purpose: .cleanup, meetingID: "\(id)#redo\(Int(Date().timeIntervalSince1970))-\(block)") },
+        folder: folder, context: { context }, contextAtEnd: { context },
+        brain: { HermesMeetingBrain(config: config, purpose: .cleanup, meetingID: "\(id)#redo") },
         onChange: { _ in })
     let started = Date()
     await cleaner.finish()
-    let stats = await cleaner.stats
-    print(String(format: "%d lines; %d to the model, %d taken, %d kept as said, %d unanswered; %.0f s",
-                 lineCount, stats.sent, stats.taken, stats.refused, stats.failed,
-                 Date().timeIntervalSince(started)))
+    print(await cleaner.summary + String(format: "; %.0f s", Date().timeIntervalSince(started)))
     Log.flush()
     exit(0)
+}
+
+if args.count > 2, args[1] == "--notes-contract" {
+    exit(MainActor.assumeIsolated { MeetingPipelineTest.notesContract(URL(fileURLWithPath: args[2], isDirectory: true)) })
+}
+
+if args.count > 2, args[1] == "--voice-audit" {
+    exit(MeetingPipelineTest.voiceAudit(URL(fileURLWithPath: args[2])))
+}
+
+if args.count > 3, args[1] == "--echo-rerun" {
+    exit(MeetingPipelineTest.echoRerun(folder: URL(fileURLWithPath: args[2], isDirectory: true),
+                                       out: URL(fileURLWithPath: args[3], isDirectory: true)))
 }
 
 if args.count > 2, args[1] == "--meeting-test" {

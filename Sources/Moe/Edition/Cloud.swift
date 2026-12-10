@@ -179,7 +179,63 @@ protocol PlanReader: Sendable {
     func connectionsBlurb(reach: Bool, tier: String) -> String
 }
 
+/// Meeting sharing's way to the edge (docs/MEETING-SHARING.md §5.3). Nil in a
+/// build without a cloud. A thrown error's `description` is a sentence for
+/// the person, and every one of them means nothing was shared.
+protocol MeetingShareCourier: Sendable {
+    /// One share to one person. `id` is minted by the caller, once per
+    /// share: the edge treats a repeat of it as the same share.
+    func share(id: String, recipient: String, senderName: String, sealed: Data, keyText: String,
+               days: Int) async throws -> (id: String, expiresAt: Date?)
+    /// "Stop sharing". True when there was a live share to stop.
+    func stop(_ id: String) async throws -> Bool
+    /// Memoe has a BAA with this account (docs/HIPAA.md). Nil when it could
+    /// not be read: the patient-information warning reads unknown as a yes,
+    /// so a failed lookup never hides it.
+    func accountHasBAA() async -> Bool?
+
+    /// Meetings shared with this account (slice 2), the key of each already
+    /// opened with this Mac's own device key. A share whose key does not open
+    /// here is left out.
+    func inbox() async throws -> [ReceivedShare]
+    func answer(_ id: String, _ answer: ShareAnswer) async throws
+    /// Where shares sent to this account's address open. Nil reads it.
+    func delivery(set: ShareDeliveryChoice?) async throws -> ShareDeliveryChoice
+}
+
+/// One meeting someone shared with this account.
+struct ReceivedShare: Equatable, Sendable, Identifiable {
+    let id: String
+    let senderName: String
+    /// The address their Memoe account signed in with — the part of "who
+    /// is this from" they could not type themselves. Empty when unknown.
+    var senderEmail: String = ""
+    /// From a sender not yet accepted: no notes until Accept.
+    let isRequest: Bool
+    let receivedAt: Date?
+    let expiresAt: Date?
+    /// The link key, opened with this Mac's device key.
+    let key: Data
+    /// The sealed notes; nil for a request.
+    let ciphertext: Data?
+}
+
+enum ShareAnswer: String, Sendable { case accept, decline, block }
+
+enum ShareDeliveryChoice: String, CaseIterable, Sendable {
+    case memoe, email
+    var label: String {
+        switch self {
+        case .memoe: return "Open in Memoe"
+        case .email: return "Email only"
+        }
+    }
+}
+
 enum Cloud {
+    /// Meeting sharing's courier, registered by the closed half at launch.
+    nonisolated(unsafe) static var meetingShares: (any MeetingShareCourier)?
+
     /// The closed half once `install()` has run, else `LocalOnly`.
     @MainActor static var link: CloudLink = LocalOnly()
     /// True when the closed half is installed and has an edge to talk to.

@@ -13,8 +13,19 @@ public struct VoicePrint: Equatable, Codable, Sendable {
     /// Its cleanest stretches, each on its own (`VoicePrints.exemplars`).
     /// Absent in a record written before there were any.
     public var exemplars: [[Float]]?
-    public init(speaker: Int, vector: [Float], exemplars: [[Float]]? = nil) {
+    /// Seconds of speech behind `vector`. Absent in older records.
+    public var seconds: Double?
+    /// Where each exemplar was said, `[start, end]` in meeting seconds, in
+    /// the order of `exemplars`.
+    public var exemplarTimes: [[Double]]?
+    /// Which exemplars the call's light confirms as the person the voice
+    /// was named for (`VoiceBook.confirmed`), in the order of `exemplars`.
+    /// The only stretches the book learns a light-named voice from.
+    public var lightConfirmed: [Bool]?
+    public init(speaker: Int, vector: [Float], exemplars: [[Float]]? = nil, seconds: Double? = nil,
+                exemplarTimes: [[Double]]? = nil) {
         self.speaker = speaker; self.vector = vector; self.exemplars = exemplars
+        self.seconds = seconds; self.exemplarTimes = exemplarTimes
     }
     /// What to compare with: the clean stretches when there are some.
     public var samples: [[Float]] { (exemplars?.isEmpty == false ? exemplars! : [vector]) }
@@ -33,8 +44,10 @@ public enum VoicePrints {
             order[span.speakerID] = order.count + 1
         }
         var sums: [Int: [Float]] = [:]
+        var seconds: [Int: Double] = [:]
         for span in spans {
             guard let n = order[span.speakerID], let e = span.embedding, !e.isEmpty else { continue }
+            seconds[n, default: 0] += max(0, span.end - span.start)
             let w = Float(max(0.1, span.end - span.start))
             var sum = sums[n] ?? [Float](repeating: 0, count: e.count)
             guard sum.count == e.count else { continue }
@@ -43,7 +56,11 @@ public enum VoicePrints {
         }
         return sums.keys.sorted().compactMap { n in
             let id = order.first { $0.value == n }?.key ?? ""
-            return unit(sums[n]!).map { VoicePrint(speaker: n, vector: $0, exemplars: exemplars(of: id, in: spans)) }
+            let clean = cleanStretches(of: id, in: spans)
+            return unit(sums[n]!).map {
+                VoicePrint(speaker: n, vector: $0, exemplars: clean.map(\.vector), seconds: seconds[n],
+                           exemplarTimes: clean.map { [$0.start, $0.end] })
+            }
         }
     }
 
@@ -57,6 +74,12 @@ public enum VoicePrints {
     /// MIT); the same person on a laptop microphone and on a headset is
     /// then two samples, not one average that is neither.
     public static func exemplars(of id: String, in spans: [SpeakerSpan], keep: Int = 3) -> [[Float]] {
+        cleanStretches(of: id, in: spans, keep: keep).map(\.vector)
+    }
+
+    /// The same, with where each was said.
+    static func cleanStretches(of id: String, in spans: [SpeakerSpan], keep: Int = 3)
+        -> [(vector: [Float], start: Double, end: Double)] {
         let others = spans.filter { $0.speakerID != id }
         return spans.filter { span in
             guard span.speakerID == id, let e = span.embedding, !e.isEmpty else { return false }
@@ -66,7 +89,15 @@ public enum VoicePrints {
         }
         .sorted { ($0.end - $0.start) > ($1.end - $1.start) }
         .prefix(keep)
-        .compactMap { unit($0.embedding!) }
+        .compactMap { span in unit(span.embedding!).map { ($0, span.start, span.end) } }
+    }
+
+    /// The unit mean of some vectors, or nil.
+    public static func mean(_ vs: [[Float]]) -> [Float]? {
+        guard let n = vs.first?.count, n > 0 else { return nil }
+        var sum = [Float](repeating: 0, count: n)
+        for v in vs where v.count == n { for i in v.indices { sum[i] += v[i] } }
+        return unit(sum)
     }
 
     public static func unit(_ v: [Float]) -> [Float]? {
@@ -103,6 +134,31 @@ public enum VoicePrints {
 /// number, which is the outcome this whole module defaults to — a wrong
 /// name is worse than "Speaker 2".
 ///
+/// # Hygiene (docs/MEETING-ACCURACY.md, step 8)
+///
+/// Measured on the owner's own meetings (2026-12-07): the voice model
+/// separates clean voices well — the same person's whole-meeting averages
+/// 0.77–0.93 apart, different people at most 0.33 — but the book scored
+/// the best *single pair* of short samples, which on codec audio mostly
+/// adds noise (2 of 11 true matches cleared 0.80 that way, 8 of 11 on the
+/// averages), and it learned from voices the diarizer had merged, so three
+/// of seven checkable entries were about half someone else. So:
+///
+///  * **Scoring** is the meeting's whole-voice average against the
+///    person's (`centroid`), and a voice with less than `minSeconds` of
+///    speech is not scored at all — the ghosts a diarizer leaves.
+///  * **Candidates** are the people on the call's roster or invite when
+///    either is known, never the whole book: someone not there cannot be
+///    matched, however alike they sound.
+///  * **Learning** takes a voice the person named, or one the call's light
+///    named past `SpeakerLightMatch.learnShare` — and from the light only
+///    the clean stretches the light itself confirms (`lightConfirmed`).
+///    Each sample keeps where it came from (`Provenance`). An invite's
+///    guess and the transcript's no longer teach it.
+///  * **Audit** (`audited`): a sample that disagrees with the rest of its
+///    entry is moved aside, not deleted, and an entry whose samples do not
+///    agree with each other is held out of recognition until they do.
+///
 /// **The bar has not been measured on real people across real meetings.**
 /// The owner's recordings are deleted after their notes, so there was
 /// nothing to measure on. What was measured, 2026-12-02, is two synthetic
@@ -130,16 +186,62 @@ public struct VoiceBook: Equatable, Codable, Sendable {
         public var updated: Date
         /// Clean samples of the voice, newest last, at most `maxExemplars`.
         public var exemplars: [[Float]]?
+        /// Where each sample came from, in the order of `exemplars`. Absent
+        /// for samples learned before it existed.
+        public var provenance: [Provenance]?
+        /// Samples the audit found disagreeing with the rest: kept, never
+        /// scored against.
+        public var quarantined: [[Float]]?
+        /// Held out of recognition by the last audit: its samples do not
+        /// agree with each other, so it is probably two people.
+        public var held: Bool?
 
         var samples: [[Float]] { (exemplars?.isEmpty == false ? exemplars! : [vector]) }
+
+        /// What a meeting's voice is compared with: the running average of
+        /// every meeting it was learned from — unless the audit has moved a
+        /// sample aside, which says that average has someone else in it,
+        /// and then the average of the samples that are left.
+        public var centroid: [Float] {
+            if quarantined?.isEmpty == false, let ex = exemplars, !ex.isEmpty,
+               let m = VoicePrints.mean(ex) { return m }
+            return vector
+        }
+    }
+
+    /// Where a sample was learned from.
+    public struct Provenance: Equatable, Codable, Sendable {
+        public enum Source: String, Codable, Sendable {
+            /// The person named the voice.
+            case named
+            /// The call's light named it, and lit only this person while
+            /// this stretch was said.
+            case light
+        }
+        public var source: Source
+        /// When the meeting it came from started.
+        public var meeting: Date
+        public init(source: Source, meeting: Date) { self.source = source; self.meeting = meeting }
     }
 
     public static let maxExemplars = 6
 
     public var people: [Person] = []
 
-    public static let floor: Float = 0.80
+    /// On whole-meeting averages (2026-12-07, the owner's calls): the same
+    /// person 0.77 at the lowest, different people 0.33 at the highest, a
+    /// voice that is mostly a stranger with a known person inside it 0.65 to
+    /// 0.70 against that person. The floor sits above that last band.
+    public static let floor: Float = 0.75
     public static let margin: Float = 0.10
+    /// A voice with less speech than this is not scored: the short ghosts
+    /// a diarizer leaves (an echo, a cough) have a noisy average.
+    public static let minSeconds = 20.0
+    /// The audit: a sample whose mean likeness to the rest of its entry is
+    /// under this is moved aside. Clean entries' samples measured 0.59 to
+    /// 0.89 apart at their least alike; a polluted one held a sample at 0.02
+    /// to 0.12 against the rest.
+    public static let quarantineBelow: Float = 0.40
 
     public init(people: [Person] = []) { self.people = people }
 
@@ -154,12 +256,18 @@ public struct VoiceBook: Equatable, Codable, Sendable {
     /// Names for the voices of one meeting, each person at most once and
     /// each voice at most one person. `taken` are names already in use in
     /// this meeting (the invite or the owner's own), which are left alone.
-    public func recognise(_ prints: [VoicePrint], taken: Set<String> = []) -> [Match] {
+    /// `onCall` is who the call's roster and the invite say was there; when
+    /// it is given, nobody else is a candidate. Nil is "not known".
+    public func recognise(_ prints: [VoicePrint], taken: Set<String> = [], onCall: [String]? = nil) -> [Match] {
         let used = Set(taken.map(MeetingAttendee.fold))
         var candidates: [Match] = []
+        let eligible = people.filter { person in
+            !used.contains(MeetingAttendee.fold(person.name)) && person.held != true
+                && (onCall.map { Self.isOnCall(person.name, $0) } ?? true)
+        }
         for print in prints {
-            let ranked = people
-                .filter { !used.contains(MeetingAttendee.fold($0.name)) }
+            if let seconds = print.seconds, seconds < Self.minSeconds { continue }
+            let ranked = eligible
                 .map { ($0.name, Self.score(print, $0)) }
                 .sorted { $0.1 > $1.1 }
             guard let best = ranked.first, best.1 >= Self.floor else { continue }
@@ -172,17 +280,26 @@ public struct VoiceBook: Equatable, Codable, Sendable {
             .sorted { $0.speaker < $1.speaker }
     }
 
-    /// How alike a meeting's voice and a known person are: the best of
-    /// their clean samples against each other.
+    /// How alike a meeting's voice and a known person are: the voice's
+    /// whole-meeting average against the person's (`Person.centroid`).
     static func score(_ print: VoicePrint, _ person: Person) -> Float {
-        var best: Float = 0
-        for a in print.samples { for b in person.samples { best = max(best, VoicePrints.similarity(a, b)) } }
-        return best
+        VoicePrints.similarity(print.vector, person.centroid)
+    }
+
+    /// Whether a book name is someone the call says was there: the same
+    /// name, or the same first name when only one person on the call has it.
+    static func isOnCall(_ name: String, _ onCall: [String]) -> Bool {
+        let key = MeetingAttendee.fold(name)
+        let folded = onCall.map(MeetingAttendee.fold)
+        if folded.contains(key) { return true }
+        let first = { (s: String) in s.split(separator: " ").first.map(String.init) ?? s }
+        guard !key.contains(" ") else { return false }
+        return folded.filter { first($0) == key }.count == 1
     }
 
     /// Every score, for the log: "Eli 0.71, Justin 0.22".
     public func scores(_ print: VoicePrint) -> String {
-        people.map { ($0.name, Self.score(print, $0)) }
+        people.filter { $0.held != true }.map { ($0.name, Self.score(print, $0)) }
             .sorted { $0.1 > $1.1 }.prefix(3)
             .map { "\($0.0) " + String(format: "%.2f", $0.1) }.joined(separator: ", ")
     }
@@ -192,13 +309,20 @@ public struct VoiceBook: Equatable, Codable, Sendable {
     /// A named voice from one meeting, folded into what is known of that
     /// person: a running mean, so one odd recording does not move it far.
     public mutating func learn(_ name: String, _ vector: [Float], exemplars: [[Float]] = [],
-                               at date: Date = Date()) {
+                               source: Provenance.Source = .named, at date: Date = Date()) {
         guard let name = SpeakerNameBook.clean(name), let v = VoicePrints.unit(vector) else { return }
         let key = MeetingAttendee.fold(name)
         defer {
-            if !exemplars.isEmpty, let i = people.firstIndex(where: { MeetingAttendee.fold($0.name) == key }) {
-                let all = (people[i].exemplars ?? []) + exemplars.compactMap(VoicePrints.unit)
+            let fresh = exemplars.compactMap(VoicePrints.unit)
+            if !fresh.isEmpty, let i = people.firstIndex(where: { MeetingAttendee.fold($0.name) == key }) {
+                let had = people[i].exemplars ?? []
+                // Older samples have no record of where they came from.
+                let hadFrom = people[i].provenance.flatMap { $0.count == had.count ? $0 : nil }
+                    ?? Array(repeating: Provenance(source: .named, meeting: .distantPast), count: had.count)
+                let all = had + fresh
+                let from = hadFrom + Array(repeating: Provenance(source: source, meeting: date), count: fresh.count)
                 people[i].exemplars = Array(all.suffix(Self.maxExemplars))
+                people[i].provenance = Array(from.suffix(Self.maxExemplars))
             }
         }
         if let i = people.firstIndex(where: { MeetingAttendee.fold($0.name) == key }),
@@ -223,20 +347,100 @@ public struct VoiceBook: Equatable, Codable, Sendable {
     /// Everything a finished or corrected meeting can teach: each voice
     /// that has a name somebody or something other than this book gave it,
     /// and a fingerprint. Returns the names learned.
+    ///
+    /// Only two kinds of name teach it. The person's own (`.user`), with
+    /// every clean sample. And the call's light (`.platform`), when it was
+    /// overwhelming and long — a bad run of it must not follow this person
+    /// into every later meeting — and then only the samples the light itself
+    /// confirms, stretch by stretch (`VoicePrint.lightConfirmed`). The
+    /// invite's guess, the transcript's and the book's own never teach it:
+    /// those are where the merged voices came in.
     @discardableResult
     public mutating func learn(from record: MeetingRecord) -> [String] {
         guard let prints = record.voiceprints else { return [] }
         var learned: [String] = []
-        for entry in record.speakerNames where entry.source != .voice {
+        // In a room or on a phone call the person is recording people who
+        // never joined anything: a voice is kept only when they said the
+        // person it belongs to agreed (`voicesConsented`).
+        let consentOnly = record.place?.isOneMicrophone == true
+        for entry in record.speakerNames {
+            if consentOnly, !record.voicesConsented.contains(entry.speaker) { continue }
             guard let name = SpeakerNameBook.clean(entry.name),
-                  // The invite's one-to-one guess is `.likely`; the page
-                  // and the transcript's gate are firmer. All three are a
-                  // name with a reason behind it.
                   let print = prints.first(where: { $0.speaker == entry.speaker }) else { continue }
-            learn(name, print.vector, exemplars: print.exemplars ?? [], at: record.startedAt)
+            switch entry.source {
+            case .user:
+                learn(name, print.vector, exemplars: print.exemplars ?? [], source: .named, at: record.startedAt)
+            case .platform:
+                guard let light = entry.light, light.share >= SpeakerLightMatch.learnShare,
+                      light.seconds >= SpeakerLightMatch.learnSeconds else { continue }
+                let ex = print.exemplars ?? []
+                let ok = print.lightConfirmed ?? []
+                let confirmed = ex.indices.filter { $0 < ok.count && ok[$0] }.map { ex[$0] }
+                learn(name, print.vector, exemplars: confirmed, source: .light, at: record.startedAt)
+            case .calendar, .transcript, .voice:
+                continue
+            }
             learned.append(name)
         }
         return learned
+    }
+
+    // MARK: Hygiene
+
+    /// What the audit found in one entry. Counts only, for the log.
+    public struct Finding: Equatable, Sendable {
+        public var name: String
+        public var samples: Int
+        /// Moved aside by this audit.
+        public var quarantined: Int
+        /// The least alike two of the samples left.
+        public var leastAlike: Float?
+        public var held: Bool
+    }
+
+    /// The book with each entry's disagreeing samples moved aside (never
+    /// deleted) and an entry held out of recognition when what is left
+    /// still does not agree: fewer than two samples, or two of them under
+    /// `quarantineBelow` of each other, or half of them moved aside.
+    public func audited() -> (book: VoiceBook, findings: [Finding]) {
+        var out = self
+        var findings: [Finding] = []
+        for i in out.people.indices {
+            var p = out.people[i]
+            var ex = p.exemplars ?? []
+            var from = p.provenance.flatMap { $0.count == ex.count ? $0 : nil }
+            let before = ex.count
+            var moved: [[Float]] = []
+            if ex.count >= 3 {
+                let keep = ex.indices.map { k -> Bool in
+                    let others = ex.indices.filter { $0 != k }
+                    let mean = others.map { VoicePrints.similarity(ex[k], ex[$0]) }.reduce(0, +) / Float(others.count)
+                    return mean >= Self.quarantineBelow
+                }
+                moved = ex.indices.filter { !keep[$0] }.map { ex[$0] }
+                from = from.map { f in f.indices.filter { keep[$0] }.map { f[$0] } }
+                ex = ex.indices.filter { keep[$0] }.map { ex[$0] }
+            }
+            var least: Float?
+            for a in ex.indices { for b in ex.indices where b > a {
+                let s = VoicePrints.similarity(ex[a], ex[b])
+                least = min(least ?? s, s)
+            } }
+            var held = false
+            if before >= 2 {
+                held = ex.count < 2 || (least ?? 1) < Self.quarantineBelow || moved.count * 2 >= before
+            }
+            if !moved.isEmpty {
+                p.quarantined = (p.quarantined ?? []) + moved
+                p.exemplars = ex
+                p.provenance = from
+            }
+            p.held = held ? true : nil
+            out.people[i] = p
+            findings.append(Finding(name: p.name, samples: before, quarantined: moved.count,
+                                    leastAlike: least, held: held))
+        }
+        return (out, findings)
     }
 
     // MARK: The file

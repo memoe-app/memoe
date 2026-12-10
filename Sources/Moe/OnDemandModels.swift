@@ -103,6 +103,25 @@ enum OnDemandModels {
         return missing == 0 ? 0 : 1
     }
 
+    /// The fetch-only components a meeting's end can use
+    /// (`ComponentCatalog.fetchOnly`), in the background and only as a
+    /// top-up: never on a metered or Low Data Mode connection, and a meeting
+    /// that ends before they arrive simply goes without them.
+    static func topUpForMeetings() {
+        let root = ComponentCatalog.modelsRoot
+        Task.detached(priority: .utility) {
+            for component in ComponentCatalog.fetchOnly
+            where ComponentFetcher.presence(of: component, in: root) != .present {
+                do {
+                    try await ComponentFetcher.shared.ensure(component, in: root, why: .topUp)
+                    Log.write("components: \(component.id) fetched in the background, every file verified")
+                } catch {
+                    Log.write("components: background fetch of \(component.id) did not finish (\(error.localizedDescription))")
+                }
+            }
+        }
+    }
+
     /// Run once per launch, after `Models.linkIfNeeded`.
     static func afterLinking() {
         let root = ComponentCatalog.modelsRoot

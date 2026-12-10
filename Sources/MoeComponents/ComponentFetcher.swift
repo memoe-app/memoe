@@ -191,7 +191,11 @@ public actor ComponentFetcher {
         //    what is there and anything else in the folder is left alone.
         do {
             if !fm.fileExists(atPath: folder.path) && toInstall.count == component.files.count {
-                try fm.createDirectory(at: root, withIntermediateDirectories: true)
+                // The folder's parent, not only the root: a component's
+                // folder may sit one level down (the offline diarizer's
+                // does), and a rename into a directory that does not exist
+                // fails after every byte was fetched and verified.
+                try fm.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try fm.moveItem(at: staging, to: folder)
             } else {
                 for file in toInstall {
@@ -204,10 +208,15 @@ public actor ComponentFetcher {
                 try? fm.removeItem(at: staging)
             }
         } catch { throw disk(error) }
-        // The parent, when this was the last thing in it.
-        let parent = staging.deletingLastPathComponent()
-        if (try? fm.contentsOfDirectory(atPath: parent.path))?.isEmpty == true {
+        // Each emptied parent up to and including `.memoe-fetch`, when this
+        // was the last thing in it (a nested folder leaves more than one).
+        let top = root.appendingPathComponent(".memoe-fetch", isDirectory: true).standardizedFileURL.path
+        var parent = staging.deletingLastPathComponent()
+        while parent.standardizedFileURL.path.hasPrefix(top),
+              (try? fm.contentsOfDirectory(atPath: parent.path))?.isEmpty == true {
             try? fm.removeItem(at: parent)
+            if parent.standardizedFileURL.path == top { break }
+            parent = parent.deletingLastPathComponent()
         }
 
         guard presence(of: component, in: root) == .present else {

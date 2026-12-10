@@ -4,7 +4,8 @@
 Moe's connections ARE Hermes's connections (CONNECTORS.md). This script is
 the discovery half of that: it enumerates, from the Hermes checkout alone,
 
-  * the MCP catalog      optional-mcps/<name>/manifest.yaml  (65+ servers)
+  * the MCP catalog      optional-mcps/<name>/manifest.yaml, and Moe's own
+                         copy beside this script (mcp-<name>.yaml, 67 servers)
   * skills that need a credential   skills/ + optional-skills/ SKILL.md
                                     frontmatter (notion, airtable, …), minus
                                     SKILL_SKIP
@@ -331,23 +332,60 @@ def _https(url):
 
 # ── MCP catalog ───────────────────────────────────────────────────────────
 
+# Moe's own catalog entries: `mcp-<name>.yaml` beside this script, in the
+# Hermes manifest format. Hermes's entry of the same name, if its checkout
+# carries one, wins.
+#
+# Why Moe carries the catalog at all: upstream deleted its in-tree MCP
+# catalog (optional-mcps/, hermes_cli/mcp_catalog.py and `hermes mcp
+# install`, upstream #148223), and the v1.0.0 pin (a95b46d004) brought that
+# in. From then a Mac on the pin was offered one MCP server (github) instead
+# of sixty-six, and Connect on any of them answered "Run `hermes mcp --help`".
+# The sixty-six manifests here are the fork's last copies (769e0c1793), plus
+# Moe's own (Aggregate, 2026-12-09). connect.sh writes the block
+# server_config() builds with `hermes config set mcp_servers.<name>`, which
+# every Hermes since the catalog's first day has, and never asks a question.
+MOE_MCP_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def moe_mcp_manifests():
+    """[(name, path)] for Moe's own entries, sorted by name."""
+    out = []
+    try:
+        files = sorted(os.listdir(MOE_MCP_DIR))
+    except OSError:
+        return out
+    for f in files:
+        m = re.match(r"^mcp-([a-z][a-z0-9_-]{0,31})\.yaml$", f)
+        if m:
+            out.append((m.group(1), os.path.join(MOE_MCP_DIR, f)))
+    return out
+
+
 def mcp_entries():
     root = H.catalog_dir()
     out = []
     try:
         names = sorted(os.listdir(root))
     except OSError:
-        return out
-    for d in names:
-        path = os.path.join(root, d, "manifest.yaml")
+        names = []
+    found = [(d, os.path.join(root, d, "manifest.yaml"), False) for d in names]
+    found += [(n, p, True) for n, p in moe_mcp_manifests()]
+    seen = set()
+    for d, path, moe_own in found:
         if not os.path.isfile(path):
             continue
         m = H.load_yaml_file(path)
         if not isinstance(m, dict):
             continue
         name = H.safe_name(m.get("name") or d)
-        if not name:
+        if not name or name in seen:
             continue
+        # One of ours names itself after its file and nothing else, so a
+        # stray yaml cannot stand in for a different server.
+        if moe_own and name != d:
+            continue
+        seen.add(name)
         transport = m.get("transport") if isinstance(m.get("transport"), dict) else {}
         auth = m.get("auth") if isinstance(m.get("auth"), dict) else {}
         kind = str(auth.get("type") or "none").lower().replace("_", "-")   # api_key → api-key
@@ -382,8 +420,12 @@ def mcp_entries():
             # Where a key comes from / what the service is: the manifest's
             # `source`. https only — it becomes a link the app opens.
             "docs": _https(m.get("source")),
-            "install": "hermes mcp install %s" % name,
+            "install": "connect.sh %s" % name,
             "source": path,
+            # Which of the two catalogs it came from: Moe's own file, or "".
+            "moe_manifest": path if moe_own else "",
+            # connect.sh: the file server_config() reads, for either catalog.
+            "manifest": path,
         })
     return out
 
@@ -808,7 +850,7 @@ def print_table(cat):
     if not os.path.isdir(H.agent_dir()):
         print("Hermes checkout not found at %s — install Hermes first (scripts/install.sh)." % H.agent_dir())
         return 1
-    print("MCP servers (%d)  — hermes mcp install <name>" % len(cat["mcp"]))
+    print("MCP servers (%d)  — connect.sh <name>" % len(cat["mcp"]))
     for e in cat["mcp"]:
         print("  %-18s %-8s %-6s %s" % (e["name"], e["auth"], e["transport"], e["description"]))
     print()
@@ -832,7 +874,127 @@ def print_table(cat):
     return 0
 
 
+# ── the mcp_servers.<name> block a catalog entry installs ─────────────────
+# A port of the fork's mcp_catalog.card_install_config (769e0c1793): the
+# block `hermes mcp install` wrote, with nothing a terminal owns — no prompt,
+# no probe, no checklist. Only http entries (every one in the catalog is);
+# a stdio entry would need Hermes's git installer, which is gone.
+_OAUTH_KEYS = {"client_id", "client_secret", "redirect_host", "redirect_port", "scope"}
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def env_key_for_server(name):
+    """Hermes's mcp_config._env_key_for_server: the bearer token's .env name."""
+    return "MCP_%s_API_KEY" % re.sub(r"[^A-Za-z0-9_]", "_", name.upper()).strip("_")
+
+
+def _dotenv_values(path, wanted):
+    """{KEY: value} from a dotenv file, for the names in `wanted` only."""
+    out = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("export "):
+                    line = line[7:].lstrip()
+                if "=" not in line or line.startswith("#"):
+                    continue
+                k, v = line.split("=", 1)
+                k, v = k.strip(), v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+                    v = v[1:-1]
+                if k in wanted and v:
+                    out[k] = v
+    except OSError:
+        pass
+    return out
+
+
+def _inline(obj, values):
+    """Every ${KEY} in `obj` whose KEY is in `values`, replaced by the value."""
+    if isinstance(obj, str):
+        return _ENV_REF.sub(lambda m: values.get(m.group(1), m.group(0)), obj)
+    if isinstance(obj, dict):
+        return {k: _inline(v, values) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_inline(v, values) for v in obj]
+    return obj
+
+
+def server_config(path, name, dotenv=None):
+    """(block, error) for the manifest at `path`, which must name `name`.
+
+    Non-secret values the manifest asks for (`secret: false` — n8n's server
+    URL, Asana's client id) are inlined from `dotenv`, as the old installer
+    did; secrets stay ${VAR} references that Hermes resolves from .env.
+    """
+    m = H.load_yaml_file(path)
+    if not isinstance(m, dict):
+        return None, "not a manifest"
+    if H.safe_name(m.get("name")) != name:
+        return None, "the manifest names %r, not %r" % (m.get("name"), name)
+    t = m.get("transport") if isinstance(m.get("transport"), dict) else {}
+    auth = m.get("auth") if isinstance(m.get("auth"), dict) else {}
+    kind = auth.get("type") or "none"
+    declared, plain = set(), set()
+    for spec in auth.get("env") or []:
+        n = H.env_name(spec.get("name") if isinstance(spec, dict) else spec)
+        if n:
+            declared.add(n)
+            if isinstance(spec, dict) and spec.get("secret") is False:
+                plain.add(n)
+    values = _dotenv_values(dotenv, plain) if dotenv and plain else {}
+    url = _inline(t.get("url"), values)
+    if t.get("type") != "http" or not isinstance(url, str):
+        return None, "only a server reached by URL can be added this way"
+    missing = sorted(set(_ENV_REF.findall(url)))
+    if missing:
+        return None, "it needs %s first" % ", ".join(missing)
+    # https anywhere; plain http only to this Mac (Unreal Engine's editor).
+    if not re.match(r"^(https://|http://(127\.0\.0\.1|localhost)(:[0-9]+)?/)[^\s]*$", url):
+        return None, "its address is not https"
+    cfg = {"url": url}
+    if kind == "oauth":
+        cfg["auth"] = "oauth"
+        oauth = auth.get("oauth") or {}
+        if not isinstance(oauth, dict) or set(oauth) - _OAUTH_KEYS:
+            return None, "auth.oauth holds keys Hermes does not take"
+        for v in oauth.values():
+            if isinstance(v, bool) or not isinstance(v, (str, int)):
+                return None, "auth.oauth values are strings or numbers"
+            undeclared = set(_ENV_REF.findall(v) if isinstance(v, str) else []) - declared
+            if undeclared:
+                return None, "auth.oauth refers to %s, which auth.env does not declare" % sorted(undeclared)
+        if oauth:
+            cfg["oauth"] = _inline(dict(oauth), values)
+    elif kind == "api_key":
+        cfg["headers"] = {"Authorization": "Bearer ${%s}" % env_key_for_server(name)}
+    elif kind != "none":
+        return None, "auth.type %r is not one Moe knows" % kind
+    tools = m.get("tools") if isinstance(m.get("tools"), dict) else {}
+    for key, mode in (("default_excluded", "exclude"), ("default_enabled", "include")):
+        v = tools.get(key)
+        if v is not None:
+            if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+                return None, "tools.%s is not a list of names" % key
+            cfg["tools"] = {mode: list(v)}
+            break
+    cfg["enabled"] = True
+    return cfg, ""
+
+
 def main(argv):
+    if argv[:1] == ["--server-config"]:
+        # hermes-catalog.py --server-config <manifest> <name> → one JSON line
+        if len(argv) != 3:
+            print("usage: hermes-catalog.py --server-config <manifest> <name>", file=sys.stderr)
+            return 2
+        cfg, err = server_config(argv[1], argv[2], os.path.join(H.hermes_home(), ".env"))
+        if cfg is None:
+            print("%s: %s" % (argv[2], err), file=sys.stderr)
+            return 1
+        print(json.dumps(cfg, separators=(",", ":")))
+        return 0
     cat = catalog()
     if "--json" in argv:
         json.dump(cat, sys.stdout, indent=1)

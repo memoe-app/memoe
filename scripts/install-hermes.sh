@@ -39,6 +39,7 @@
 #                  (the seed's set: stage-hermes-seed.sh SEED_EXTRAS)
 #   UV_PYTHON_INSTALL_DIR / UV_CACHE_DIR  passed through to uv (for tests)
 set -euo pipefail
+unset CDPATH   # an exported CDPATH makes `cd` print, and $(cd … && pwd) then reads two paths
 
 MOE_HOME="${MOE_HOME:-$HOME/.moe}"
 HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
@@ -158,9 +159,42 @@ HERMES_BRANCH="${HERMES_BRANCH:-claude-code-runtime}"
 # background job can be stopped by its id; X-Hermes-No-Memory without a turn
 # origin. Extension 0.2.4. uv.lock and pyproject.toml move, so an installed
 # Mac takes the whole Hermes from the app (reseed-hermes.sh).
+# 3679887803 (on top of 769e0c1793, on memoe/0.3.26): gateway
+# idle_new_conversation_hours — a chat app's conversation quiet that long starts
+# fresh on the next message, said to nobody, the earlier one a session_search
+# away (off unless set; Memoe sets 6). Code only: no lock moves.
+# d9f9ead4d6 (on top of 3679887803, on memoe/v1-step1): step 1 of 4 toward
+# upstream v1.0.0 — upstream up to 775a797e2a^, the last tree before the MCP
+# client moved into tools/mcp/. 634 upstream commits, merged (never rebased);
+# no fork behaviour changed. uv.lock and pyproject.toml move (the dingtalk
+# extra became a plugin, aiohttp/qrcode join the 3.14 base), so an installed
+# Mac takes the whole Hermes from the app (reseed-hermes.sh).
+# ae22d14168 (on top of d9f9ead4d6, on memoe/v1-step2): step 2 of 4 toward
+# upstream v1.0.0 — upstream v0.23.6, merged. The MCP client moved into
+# tools/mcp/, and modules upstream moved without a compat entry are followed
+# by the fork's own imports (lazy-when-cached and the claude-code tool server's
+# external MCP discovery had been failing silently inside try/except).
+# uv.lock and pyproject.toml move (Matrix encryption extras), so an installed
+# Mac takes the whole Hermes from the app (reseed-hermes.sh).
+# 778423d3da (on top of ae22d14168, on memoe/v1-step3): step 3 of 4 toward
+# upstream v1.0.0 — upstream up to 61765a9684^, the last tree before the MCP
+# client became one runtime store: loop became runtime, scope and common
+# became state, schema_cache became schema. The fork's lazy-when-cached
+# import followed it (it had gone silently off again). uv.lock moves (the
+# `ty` checker), so an installed Mac takes the whole Hermes from the app.
+# a95b46d004 (on top of 778423d3da, on memoe/v1-step4): upstream v1.0.0,
+# merged (never rebased). The MCP client is now tools/mcp/{models,manager,
+# runtime,connection,handlers,schema,transport} around one MCPRuntimeStore,
+# and the fork's MCP behaviours were re-implemented on it: alwaysLoad pins,
+# the Composio named tools, accounts and cheap defaults, the server's ttl
+# hint, lazy-when-cached with an eager explicit reconnect, external MCP in
+# the claude-code tool server, and Stop reaching tools. Each has a test that
+# goes red when its call site is removed (tests/tools/mcp/
+# test_fork_mcp_wiring.py). uv.lock and pyproject.toml move (defusedxml on
+# 3.14), so an installed Mac takes the whole Hermes from the app.
 # Moving it? Append the new sha to HERMES_PIN_ORDER in scripts/reseed-hermes.sh
 # too, or an update that changes a lock file needs the network again.
-HERMES_COMMIT="${HERMES_COMMIT-769e0c1793fa902a691eec2eac07f621a03f4445}"
+HERMES_COMMIT="${HERMES_COMMIT-a95b46d004c329a34f8fcfd6aad10f6c6e26185c}"
 # The same set the seed is built with (stage-hermes-seed.sh SEED_EXTRAS). Since
 # the 3.14 line Hermes no longer installs an extra on first use here — lazy
 # installs are off — so what is not synced now is a feature that is refused.
@@ -586,6 +620,15 @@ elif [ -e "$AGENT_DIR" ]; then
   if [ -n "$BUNDLE_SEED" ] && [ -x "$RESEED" ] && \
      [ "$(tr -d '[:space:]' < "$BUNDLE_SEED/hermes-agent/.moe-seed-commit" 2>/dev/null)" = "$HERMES_COMMIT" ]; then
     bundle_at_pin=1
+  else
+    # Said, because silence here is what made 2026-12-09 unreadable: the run
+    # went straight to the refresh, the refresh refused a lock-file change,
+    # and nothing in either log said the bundle had never been considered.
+    if [ -z "$BUNDLE_SEED" ]; then why_not="no bundled seed was named (MOE_HERMES_SEED_BUNDLE is unset)"
+    elif [ ! -x "$RESEED" ]; then why_not="$RESEED is missing or not executable"
+    else why_not="the bundled seed at $BUNDLE_SEED is $(tr -d '[:space:]' < "$BUNDLE_SEED/hermes-agent/.moe-seed-commit" 2>/dev/null | cut -c1-10 || true), not the pin ${HERMES_COMMIT:0:10}"
+    fi
+    say "not laying a bundled seed: $why_not — refreshing instead"
   fi
   # Ask the bundle first: a seed on another Python, one with no tool store, or
   # one whose lock files differ from the pin's cannot be refreshed into this
@@ -602,6 +645,7 @@ elif [ -e "$AGENT_DIR" ]; then
     "$REFRESH" "$AGENT_DIR" --to "$HERMES_COMMIT" --installer "$0" || refresh_rc=$?
   fi
   if [ "$refresh_rc" = 3 ] && [ "$bundle_at_pin" = 1 ]; then
+    LAID_BUNDLE=1
     if ! "$RESEED" "$BUNDLE_SEED" --home "$HERMES_HOME" --to "$HERMES_COMMIT"; then
       fail "hermes-agent: the seed this Memoe carries could not be laid over $AGENT_DIR (the reason is above).
   The Hermes you had is back in place and still works. Do NOT move it aside."
@@ -667,7 +711,9 @@ if [ "$IS_SEED" = 1 ]; then
   # refresh-hermes-seed.sh has already refused any commit that moves uv.lock,
   # pyproject.toml or .python-version, so a refreshed seed's venv is correct for
   # the commit it now carries. What is left is to check that it still starts.
-  if [ -x "$AGENT_DIR/.venv/bin/hermes" ]; then
+  if [ -x "$AGENT_DIR/.venv/bin/hermes" ] && [ "${LAID_BUNDLE:-0}" = 1 ]; then
+    ok "venv is the one this Memoe carries (built and signed with the release; nothing rebuilt here)"
+  elif [ -x "$AGENT_DIR/.venv/bin/hermes" ]; then
     ok "venv left as it is (a seed's venv; the refresh refuses any commit that would change it)"
   else
     fail "venv: $AGENT_DIR/.venv/bin/hermes is not runnable, and this is a seed — there is no

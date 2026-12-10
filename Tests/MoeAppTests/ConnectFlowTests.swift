@@ -343,6 +343,45 @@ struct MoeEmailRowTests {
     }
 }
 
+/// The WhatsApp agent row (WhatsApp's consumer agents): one key, pasted, that
+/// goes to connect.sh on stdin and never on its command line, where any
+/// process on the Mac could read it.
+@MainActor
+struct WhatsAppAgentRowTests {
+    final class Seen: @unchecked Sendable {
+        private let lock = NSLock()
+        private var got: [([String], [String: String]?)] = []
+        var all: [([String], [String: String]?)] { lock.lock(); defer { lock.unlock() }; return got }
+        func add(_ argv: [String], _ answers: [String: String]?) {
+            lock.lock(); got.append((argv, answers)); lock.unlock()
+        }
+    }
+
+    @Test func thePastedKeyGoesOnStdinNeverArgv() async {
+        let flow = ConnectFlow()
+        let seen = Seen()
+        flow.locateScript = { "/nonexistent/moe-app-tests/\($0)" }
+        flow.launchScript = { script, args, answers, _, _, _, _, _ in
+            seen.add([script] + args, answers)
+            return ScriptRunner.Result(status: 0, output: "", timedOut: false)
+        }
+        flow.checkConnected = { _ in false }
+        let agent = Connection(
+            id: "platform/whatsapp_agent", kind: .platform, name: "whatsapp_agent",
+            label: "WhatsApp agent", blurb: "", authKind: .apiKey, state: .notConnected, detail: "",
+            envKeys: ["WHATSAPP_AGENT_API_KEY"], allowedUsersKey: "", prompts: [:], docs: "",
+            connectName: "platform/whatsapp_agent", setupScript: "")
+        flow.start(agent)
+        flow.values["WHATSAPP_AGENT_API_KEY"] = "agent-key-not-real"
+        flow.submitKeys()
+        #expect(await eventually { !seen.all.isEmpty })
+        guard let (argv, answers) = seen.all.first else { return }
+        #expect(argv == ["/nonexistent/moe-app-tests/connect.sh", "platform/whatsapp_agent"])
+        #expect(!argv.contains { $0.contains("agent-key-not-real") })
+        #expect(answers?["WHATSAPP_AGENT_API_KEY"] == "agent-key-not-real")
+    }
+}
+
 /// A certificate failure reaches the sheet as one plain sentence and advice
 /// that fits it — never the raw SSL line, never a traceback's neighbour, and
 /// never "check the key was copied whole". Measured 2026-11-12: a python.org
@@ -521,5 +560,88 @@ struct GoogleAccountStepsTests {
         #expect(ConnectFlow.accountFailureWords(URLError(.notConnectedToInternet), at: .settingUp) == ConnectFlow.unreachable)
         #expect(ConnectFlow.accountFailureWords(NSError(domain: "x", code: 1), at: .signingIn)
                 == ConnectFlow.AccountStep.signingIn.failed)
+    }
+}
+
+/// 2026-12-09: the Memoe account's Google sign-in sat on "Signing you in
+/// with Google" after the browser said "Signed in", with no limit and
+/// nothing re-checked when Moe came back to the front.
+@MainActor
+struct GoogleSignInHangTests {
+    private func gmail() -> Connection {
+        Connection(id: "composio/gmail", kind: .composio, name: "gmail", label: "Gmail", blurb: "",
+                   authKind: .oauth, state: .notConnected, detail: "", envKeys: [], allowedUsersKey: "",
+                   prompts: [:], docs: "", connectName: "composio/gmail", setupScript: "")
+    }
+
+    /// Google answers, then a step never returns: the limit ends it with a
+    /// failure that offers Try again, and nothing is launched.
+    ///
+    /// **To watch it go red:** remove the `startAccountClock` calls in
+    /// `ConnectFlow.runAccount`.
+    @Test func aStepThatNeverReturnsTimesOutAfterGooglesAnswer() async {
+        let (flow, launches) = isolatedFlow()
+        flow.accountLimit = 0.3
+        flow.needsAccount = { true }
+        flow.signInToAccount = { step in
+            await step(.confirmed)
+            try await Task.sleep(nanoseconds: 3_600_000_000_000)   // never, in this test
+            return ""
+        }
+        flow.start(gmail())
+        #expect(await eventually { flow.phase == .working(ConnectFlow.AccountStep.confirmed.label) })
+        #expect(await eventually { flow.phase == .failed(ConnectFlow.accountTimedOut) })
+        #expect(flow.canRetryAccount)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        #expect(launches.calls.isEmpty, "a timed-out sign-in still launched \(launches.calls)")
+    }
+
+    /// The limit is for what follows Google's answer, never the browser page
+    /// a person is still reading.
+    @Test func theBrowserPageItselfIsNotOnTheClock() async {
+        let (flow, _) = isolatedFlow()
+        flow.accountLimit = 0.2
+        flow.needsAccount = { true }
+        flow.signInToAccount = { _ in
+            try await Task.sleep(nanoseconds: 3_600_000_000_000)
+            return ""
+        }
+        flow.start(gmail())
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        #expect(flow.phase == .working(ConnectFlow.AccountStep.signingIn.label))
+        flow.close()
+    }
+
+    /// Moe comes back to the front while the sheet still waits, and this Mac
+    /// already reads signed in: the sheet moves on — the rest of the account
+    /// steps, then the connect itself.
+    ///
+    /// **To watch it go red:** make `appBecameActive` return at once.
+    @Test func anAlreadyEnrolledMacOnActivationMovesOn() async {
+        let (flow, launches) = isolatedFlow()
+        final class Box: @unchecked Sendable { var enrolled = false; var finished = false }
+        let box = Box()
+        flow.needsAccount = { !box.enrolled }
+        flow.signInToAccount = { step in
+            await step(.confirmed)
+            try await Task.sleep(nanoseconds: 3_600_000_000_000)
+            return ""
+        }
+        flow.finishAccount = { step in
+            await step(.settingUp)
+            box.finished = true
+        }
+        flow.start(gmail())
+        #expect(await eventually { flow.phase == .working(ConnectFlow.AccountStep.confirmed.label) })
+
+        // Not signed in yet: coming to the front changes nothing.
+        flow.appBecameActive()
+        #expect(flow.phase == .working(ConnectFlow.AccountStep.confirmed.label))
+
+        box.enrolled = true
+        flow.appBecameActive()
+        #expect(await eventually { box.finished })
+        #expect(await eventually { !launches.calls.isEmpty }, "the connect never started")
+        #expect(!flow.canRetryAccount)
     }
 }

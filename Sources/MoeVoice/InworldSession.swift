@@ -110,6 +110,15 @@ public enum InworldWire {
     /// own integrations run about 0.8 for a steadier assistant.
     public static let temperature = 0.8
 
+    /// Inworld's Premium default, and what an Inworld socket speaks with when
+    /// the saved voice is one of AssemblyAI's (an account whose BAA ended):
+    /// Inworld would refuse that name, and a refused name is no voice at all.
+    public static let defaultVoice = "Clive"
+
+    public static func voice(forCloudVoice voice: String) -> String {
+        AssemblyAITtsWire.isAssemblyAIVoice(voice) ? defaultVoice : voice
+    }
+
     public static func create(contextId: String, voice: String, model: String,
                               sampleRate: Int) -> String {
         json([
@@ -380,7 +389,8 @@ public actor InworldSession {
     /// One sentence's audio as it arrives. Finishes on `flushCompleted`,
     /// early on `cancel()`, and throws `InworldError` when the connection
     /// or the server fails it.
-    public func stream(_ text: String, voice: String) async throws -> AsyncThrowingStream<[Float], Error> {
+    public func stream(_ text: String, voice chosen: String) async throws -> AsyncThrowingStream<[Float], Error> {
+        let voice = InworldWire.voice(forCloudVoice: chosen)
         // One at a time: a render nobody finished consuming is over.
         if let stale = current {
             stale.continuation.finish()

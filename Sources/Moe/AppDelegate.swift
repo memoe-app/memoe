@@ -205,6 +205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         watchConnectAnAI()
 
         conductor.startUp()
+        SharedMeetingWatch.start(conductor)
         // A payment page that launched Moe: said now that the starter runs.
         let urls = pendingURLs
         pendingURLs = []
@@ -238,6 +239,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             gatewayUp: { [weak self] done in
                 guard let self else { done(false, "Moe is gone"); return }
                 self.conductor.whenOwnGatewayUp(done)
+            },
+            // Moving Hermes replaces the files the gateway imports from and
+            // then restarts it, so it waits while a turn is being answered.
+            // Not `.listening`: hands-free can hold it open for long stretches,
+            // and a move that waited on it might never start.
+            busy: { [weak self] in
+                guard let c = self?.conductor else { return false }
+                return c.isWorking || c.mode == .speaking
             },
             reload: { [weak self] reason in self?.conductor.reloadGateway(reason: reason) })
         conductor.debugEnterFakeMeeting()
@@ -434,7 +443,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// not run there.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if quitWithoutAsking { return .terminateNow }
-        guard let conductor, case .ask(let question) = QuitDuringMeeting.decide(meeting: conductor.meeting) else {
+        guard let conductor, case .ask(let question) = QuitDuringMeeting.decide(meeting: conductor.meetingQuitState) else {
             return .terminateNow
         }
         endQuitWait()
@@ -470,7 +479,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self, weak conductor] _ in
             MainActor.assumeIsolated {
                 guard let self, let conductor, self.quitAfterNotes != nil else { return }
-                switch QuitDuringMeeting.next(meeting: conductor.meeting,
+                switch QuitDuringMeeting.next(meeting: conductor.meetingQuitState,
                                               delivering: conductor.meetingDeliveryInFlight,
                                               waiting: &waiting) {
                 case .wait(let what):
@@ -773,9 +782,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.pushToTalk = ptt
                 Log.write("push-to-talk armed once Accessibility arrived — no relaunch needed")
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                self.promptForAccessibility()
-            }
+            // No ask here. This used to open the main window and a notice two
+            // seconds into every launch without the grant — after an update,
+            // at login, the morning after setup — which is the "it asked me
+            // at a random time after the app was set up" the owner reported
+            // (2026-12-08). The welcome asks at its own step; after that the
+            // island and the chat show what the key needs with a Fix button
+            // (`AccessibilityWatch.problem`), where the person is when the
+            // key does not work.
         }
 
         // The key combination stays registered as a fallback that needs no
@@ -815,10 +829,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// they need a window: the confirmation sheet, the denial alert with
     /// its deep link, the menu titles, the status-bar icon.
     private func wireMeetings(config: Config) {
-        conductor.onMeetingConsent = { [weak self] proceed in
-            guard let self else { proceed(false); return }
-            self.confirmMeeting(proceed)
-        }
         conductor.onMeetingProblem = { [weak self] message, permission in
             self?.showMeetingProblem(message, permission: permission)
         }
@@ -875,37 +885,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // while it is unanswered.
         conductor.$meetingOffer.map { $0 != nil }.removeDuplicates()
             .merge(with: conductor.$meetingEndOffer.map { $0 != nil }.removeDuplicates())
+            .merge(with: conductor.$meetingStartAsk.map { $0 != nil }.removeDuplicates())
             .filter { $0 }
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.island.revealOffer() }
             .store(in: &meetingObservers)
-    }
-
-    /// The consent sheet. Nothing records until the answer comes back.
-    ///
-    /// A designed sheet rather than the `NSAlert` this used to be — see
-    /// MeetingConsentSheet for why the copy matters more than the styling.
-    /// The window is raised first so the sheet always has a parent to hang
-    /// from; the alert remains only as the belt-and-braces path for the case
-    /// where there is somehow still no window.
-    private func confirmMeeting(_ answer: @escaping (Bool) -> Void) {
-        showWindow()
-        guard let window else {
-            let alert = NSAlert()
-            alert.messageText = "Record this meeting?"
-            alert.informativeText = """
-            Moe will listen to your microphone and this call's audio, and write notes when it ends. \
-            Everything stays on this Mac.
-
-            Moe can't tell the other people on this call that it's listening — please do that yourself.
-            """
-            alert.addButton(withTitle: "Start")
-            alert.addButton(withTitle: "Not now")
-            NSApp.activate(ignoringOtherApps: true)
-            answer(alert.runModal() == .alertFirstButtonReturn)
-            return
-        }
-        MeetingConsent.ask(over: window, answer: answer)
     }
 
     private func showMeetingProblem(_ message: String, permission: Bool) {
@@ -952,14 +936,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard meetingHotKey == nil else { return }
         meetingHotKey = HotKey(keyCode: UInt32(kVK_ANSI_M), modifiers: 6144) { [weak self] in
             Log.write("meeting hotkey fired")
-            self?.conductor.requestMeeting()
+            self?.conductor.requestMeeting(from: .hotkey)
         }
         Log.write(meetingHotKey == nil ? "MEETING HOTKEY REGISTRATION FAILED — another app owns ⌃⌥M"
                                        : "meeting hotkey registered: ⌃⌥M")
     }
 
     @objc private func toggleMeeting() {
-        conductor.requestMeeting()
+        conductor.requestMeeting(from: .menu)
     }
 
     @objc private func toggleMeetingPause() {
@@ -1013,28 +997,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         conductor.setAlwaysListening(on)
         listeningItem?.state = on ? .on : .off
         if on { island.reveal() }
-    }
-
-    /// The one permission Moe asks for outside a screen the user opened, and
-    /// only ever once per launch. Its words come from PermissionGuide so they
-    /// match Settings › Permissions and the onboarding screen exactly.
-    ///
-    /// Never during onboarding: screen 4 already explains this in place, and
-    /// a modal over the welcome window is the opposite of one thing at a time
-    /// (PRODUCT.md §8.4).
-    private func promptForAccessibility() {
-        guard Onboarding.done else { return }
-        let g = PermissionGuide.accessibility
-        showWindow()
-        Notice.show(over: window,
-                    title: "Let Moe notice the talk key",
-                    body: "\(g.what)\n\n\(g.ifDeclined)",
-                    detail: g.steps,
-                    confirm: "Open Accessibility settings") { confirmed in
-            guard confirmed else { return }
-            PushToTalk.requestAccessibility()
-            if let url = g.settingsURL { NSWorkspace.shared.open(url) }
-        }
     }
 
     /// The About box, in the words the rest of the app uses. It names the

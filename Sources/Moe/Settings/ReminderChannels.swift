@@ -193,6 +193,10 @@ enum ReminderChannels {
         /// What it is about (docs/INBOX-QUIET.md decision 8): one open card
         /// per subject, updated in place. "" when the writer named none.
         var subject: String = ""
+        /// The card's button (`buy`, `buy_title`): `"upgrade"` opens the
+        /// pane that sells plans — the limit card the edge raises.
+        var buy: String = ""
+        var buyTitle: String = ""
         /// The file's `source`: who wrote it (`reach_owner`, `confirm`,
         /// `cron`). Not the by-line (`source_label`, above). The inbox's bar
         /// reads it (`InboxGate`): the brain reaching for the person on
@@ -332,6 +336,8 @@ enum ReminderChannels {
                            options: (obj["options"] as? [String] ?? []).filter { !$0.isEmpty },
                            source: obj["source_label"] as? String ?? "",
                            subject: obj["subject"] as? String ?? "",
+                           buy: obj["buy"] as? String ?? "",
+                           buyTitle: obj["buy_title"] as? String ?? "",
                            writer: (obj["source"] as? String ?? "")
                                .trimmingCharacters(in: .whitespacesAndNewlines),
                            timeCritical: (obj["time_critical"] as? NSNumber).map {

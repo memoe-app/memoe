@@ -825,6 +825,15 @@ struct ConnectionsView: View {
                 flow.setConsent(c, on: true)
             }
         case .macPermission:
+            // Never asked: Memoe's card says what it is for, then macOS asks
+            // once, for this source alone (MacAccessAsk).
+            if c.askFirst {
+                MacAccessAsk.ask(c.name, label: c.label, over: NSApp.keyWindow) { _ in
+                    flow.awaitPermission(c)
+                    model.reload()
+                }
+                return
+            }
             flow.awaitPermission(c)
             if c.needsFullDiskAccess { fullDiskRow = c }
             else if let url = c.settingsPaneURL { NSWorkspace.shared.open(url) }
@@ -1341,6 +1350,7 @@ struct ConnectionDetail: View {
     static func primaryTitle(_ c: Connection) -> String? {
         switch (c.authKind, c.state) {
         case (.macPermission, .needsAttention): return c.settingsPaneURL == nil ? nil : "Show me how"
+        case (.macPermission, .notConnected) where c.askFirst: return "Turn on"
         case (.macPermission, _): return nil
         case (.terminal, .unavailable): return nil
         case (.terminal, _): return c.name == "whatsapp" ? "Link my phone…" : "Connect"
@@ -1359,7 +1369,8 @@ struct ConnectionDetail: View {
         // a workspace. The button says which.
         case (.oneClick, _):
             return c.name == "slack" ? "Add to Slack"
-                : c.name == "moemail" ? "Choose my address" : "Create my Telegram bot"
+                : c.name == "moemail" ? "Choose my address"
+                : c.name == "moesms" ? "Add my phone" : "Create my Telegram bot"
         case (.appPassword, .needsAttention): return "Enter a new app password"
         case (.appPassword, _): return "Add a mailbox"
         case (_, .needsAttention): return "Reconnect"
@@ -1467,6 +1478,15 @@ struct ConnectionDetail: View {
                     // .connected` block returns before it. The button
                     // existed in the title logic and nowhere on screen.
                     ConnectPressButton(title: "Add to Slack", pressed: pressed, action: action)
+                } else if c.name == "moesms" {
+                    // Text Moe: the number is what a person wants from this
+                    // row -- to save as a contact -- and a phone can be changed.
+                    PaneButton(title: "Copy number", large: true) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(c.address, forType: .string)
+                    }
+                    .disabled(c.address.isEmpty)
+                    ConnectPressButton(title: "Change phone…", pressed: pressed, action: action)
                 } else if c.name == "moemail" {
                     // Moe's own email address (slice G3): the address is the
                     // thing a person wants from this row -- to put in their
@@ -1711,6 +1731,7 @@ struct ConnectionRow: View {
     private var buttonTitle: String? {
         switch (connection.authKind, connection.state) {
         case (.macPermission, .needsAttention): return connection.settingsPaneURL == nil ? nil : "Show me how"
+        case (.macPermission, .notConnected) where connection.askFirst: return "Turn on"
         case (.macPermission, _): return nil
         case (.terminal, .unavailable): return nil
         case (.terminal, _): return connection.name == "whatsapp" ? "Link my phone…" : "Connect"
@@ -1722,7 +1743,8 @@ struct ConnectionRow: View {
         // a workspace. The button says which.
         case (.oneClick, _):
             return connection.name == "slack" ? "Add to Slack"
-                : connection.name == "moemail" ? "Choose my address" : "Create my Telegram bot"
+                : connection.name == "moemail" ? "Choose my address"
+                : connection.name == "moesms" ? "Add my phone" : "Create my Telegram bot"
         case (.appPassword, .needsAttention): return "Enter a new app password"
         case (.appPassword, _): return "Add a mailbox"
         case (_, .needsAttention): return "Reconnect"
@@ -1856,6 +1878,11 @@ final class ConnectFlow: ObservableObject {
     enum AccountStep: Equatable, Sendable {
         /// Google's page, in the browser.
         case signingIn
+        /// Google has sent the browser back: the code is exchanged and this
+        /// Mac joins its account. Its own label since 2026-12-09 — the
+        /// browser already says "Signed in" here, and the sheet went on
+        /// saying "finish in your browser" through a hang.
+        case confirmed
         /// The account and its connections project, on Moe's service.
         case settingUp
         /// Moe's brain picking up the new key.
@@ -1864,15 +1891,21 @@ final class ConnectFlow: ObservableObject {
         var label: String {
             switch self {
             case .signingIn: return "Signing you in with Google — finish in your browser…"
+            case .confirmed: return "Google confirmed it's you — setting up your account…"
             case .settingUp: return "Setting up your connections account…"
             case .finishing: return "Getting Moe ready to use your connections…"
             }
         }
 
+        /// Google has answered: from here on the sheet is waiting on Moe, not
+        /// on the person, and `accountLimit` runs.
+        var afterRedirect: Bool { self != .signingIn }
+
         /// A failure nothing more specific explains, in plain words.
         var failed: String {
             switch self {
             case .signingIn: return "Couldn't sign you in with Google. Nothing was connected; try again."
+            case .confirmed: return "Google confirmed it's you, but Moe couldn't finish signing you in. Nothing was connected; try again."
             case .settingUp: return "You're signed in, but Moe couldn't set up your connections account. Nothing was connected; try again in a minute."
             case .finishing: return "You're signed in, but Moe couldn't finish getting ready to use your connections. Try again."
             }
@@ -1884,6 +1917,10 @@ final class ConnectFlow: ObservableObject {
     struct AccountFailure: Error, Equatable { let sentence: String }
 
     static let unreachable = "Couldn't reach the sign-in service. Check your internet connection, then try again."
+
+    /// What the sheet says when everything after Google's answer took longer
+    /// than `accountLimit`.
+    static let accountTimedOut = "Signing in took too long, so Moe stopped waiting. Nothing was connected; try again."
 
     /// What the sheet says when the account step fails. Never the error's
     /// own text: that is written for a log (it went to moe.log), and it
@@ -1924,7 +1961,28 @@ final class ConnectFlow: ObservableObject {
 
     private var child: ScriptRunner.Child?
     /// Which account step is running, for the failure's words.
-    private var accountStep: AccountStep = .signingIn
+    private(set) var accountStep: AccountStep = .signingIn
+    /// One limit over everything after Google's answer (the code exchange,
+    /// joining the account, its connections project, the brain's reload).
+    /// None of it waits on the person, and on 2026-12-09 the sheet sat on
+    /// "Signing you in with Google" with nothing to show for it. A test
+    /// shortens it.
+    var accountLimit: TimeInterval = 90
+    /// The rest of the account steps once this Mac is signed in (its
+    /// connections project, the brain's reload), for when the sign-in is
+    /// found finished without its answer having come back
+    /// (`appBecameActive`). Set by the screen beside `signInToAccount`.
+    var finishAccount: ((@escaping @MainActor (AccountStep) -> Void) async throws -> Void)?
+    /// The account attempt running now, if any. An answer from an attempt
+    /// that is no longer this one (timed out, or overtaken on activation)
+    /// is ignored.
+    private var accountAttempt = 0
+    private var activeAccount: Int?
+    private var accountTask: Task<Void, Never>?
+    private var pendingAccount: (connection: Connection, then: () -> Void)?
+    private var activationObserver: NSObjectProtocol?
+    /// A failed account step offers Try again in the sheet.
+    @Published private(set) var canRetryAccount = false
     private var pollTask: Task<Void, Never>?
     private var needsRestart = false
 
@@ -2010,6 +2068,7 @@ final class ConnectFlow: ObservableObject {
         gatewayConfirmed = false
         pairingQuiet = false
         changed = false
+        canRetryAccount = false
         presented = true
         if c.kind == .mac {
             startMac(c)
@@ -2076,24 +2135,112 @@ final class ConnectFlow: ObservableObject {
     /// thing is done at once.
     private func withAccount(_ c: Connection, then: @escaping () -> Void) {
         guard needsAccount?() == true, let signInToAccount else { then(); return }
-        accountStep = .signingIn
-        phase = .working(AccountStep.signingIn.label)
-        Task { @MainActor [weak self] in
+        pendingAccount = (c, then)
+        watchActivation()
+        runAccount(from: .signingIn, then: then) { step in
+            let address = try await signInToAccount(step)
+            Log.write("connect: signed in (\(address.isEmpty ? "no address" : "an address")); on to \(c.name)")
+        }
+    }
+
+    /// One account attempt: its steps logged as each starts and ends, the
+    /// limit started once Google has answered, and its outcome ignored when
+    /// it is no longer the attempt running.
+    private func runAccount(from first: AccountStep, then: @escaping () -> Void,
+                            _ work: @escaping (@escaping @MainActor (AccountStep) -> Void) async throws -> Void) {
+        accountTask?.cancel()
+        accountAttempt += 1
+        let attempt = accountAttempt
+        activeAccount = attempt
+        canRetryAccount = false
+        accountStep = first
+        phase = .working(first.label)
+        Log.write("connect: account step '\(first)' started")
+        if first.afterRedirect { startAccountClock(attempt) }
+        accountTask = Task { @MainActor [weak self] in
             do {
-                let address = try await signInToAccount { step in
-                    guard let self, self.presented else { return }
+                try await work { step in
+                    guard let self, self.presented, self.activeAccount == attempt else { return }
+                    Log.write("connect: account step '\(self.accountStep)' ended; '\(step)' started")
+                    let clockWasOff = !self.accountStep.afterRedirect
                     self.accountStep = step
                     self.phase = .working(step.label)
+                    if step.afterRedirect, clockWasOff { self.startAccountClock(attempt) }
                 }
-                Log.write("connect: signed in (\(address.isEmpty ? "no address" : "an address")); on to \(c.name)")
-                guard self?.presented == true else { return }
+                guard let self, self.activeAccount == attempt else { return }
+                Log.write("connect: account step '\(self.accountStep)' ended; the account is ready")
+                self.endAccount()
+                guard self.presented else { return }
                 then()
             } catch {
-                let step = self?.accountStep ?? .signingIn
+                guard let self, self.activeAccount == attempt else { return }
+                let step = self.accountStep
                 Log.write("connect: the account step '\(step)' failed: \(BrainTrouble.redacted("\(error)"))")
-                self?.phase = .failed(Self.accountFailureWords(error, at: step))
+                self.endAccount()
+                self.canRetryAccount = true
+                self.phase = .failed(Self.accountFailureWords(error, at: step))
             }
         }
+    }
+
+    /// `accountLimit` from Google's answer. When it runs out on the same
+    /// attempt, the attempt is abandoned and the sheet says so, with Try again.
+    private func startAccountClock(_ attempt: Int) {
+        let limit = accountLimit
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0, limit) * 1_000_000_000))
+            guard let self, self.activeAccount == attempt else { return }
+            Log.write("connect: account step '\(self.accountStep)' still running after \(Int(limit)) s "
+                      + "from Google's answer; stopped waiting")
+            self.accountTask?.cancel()
+            self.endAccount()
+            guard self.presented else { return }
+            self.canRetryAccount = true
+            self.phase = .failed(Self.accountTimedOut)
+        }
+    }
+
+    private func endAccount() {
+        activeAccount = nil
+        accountTask = nil
+        pendingAccount = nil
+    }
+
+    private func watchActivation() {
+        guard activationObserver == nil else { return }
+        activationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.appBecameActive() }
+        }
+    }
+
+    /// Moe came back to the front — usually from the browser, after Google's
+    /// page. If the sheet is still on the sign-in while this Mac already
+    /// reads signed in (the answer was lost, or something after it is
+    /// stuck), the waiting attempt is dropped and the rest is done from
+    /// where the account actually is.
+    func appBecameActive() {
+        guard presented, let attempt = activeAccount, let pending = pendingAccount,
+              accountStep == .signingIn || accountStep == .confirmed,
+              needsAccount?() == false else { return }
+        Log.write("connect: Moe is in front and this Mac is signed in, but the sheet was still on "
+                  + "'\(accountStep)' (attempt \(attempt)); moving on")
+        let finish = finishAccount
+        let name = pending.connection.name
+        runAccount(from: finish == nil ? .confirmed : .settingUp, then: pending.then) { step in
+            try await finish?(step)
+            Log.write("connect: signed in (found on activation); on to \(name)")
+        }
+    }
+
+    /// The failed sheet's Try again, after an account step failed.
+    func retryAccount() {
+        guard let c = connection else { return }
+        start(c)
+    }
+
+    deinit {
+        if let activationObserver { NotificationCenter.default.removeObserver(activationObserver) }
     }
 
     /// Ask Composio's record of the service what it wants pasted — its own
@@ -2126,6 +2273,8 @@ final class ConnectFlow: ObservableObject {
     }
 
     func cancel() {
+        accountTask?.cancel()
+        endAccount()
         child?.cancel()
         child = nil
         pollTask?.cancel()
@@ -2134,6 +2283,8 @@ final class ConnectFlow: ObservableObject {
     }
 
     func close() {
+        accountTask?.cancel()
+        endAccount()
         pollTask?.cancel()
         pollTask = nil
         child?.cancel()      // done or failed: nothing left to wait for
@@ -2205,6 +2356,7 @@ final class ConnectFlow: ObservableObject {
     /// later ones answer a script that is already waiting.
     func continueField() {
         if child == nil, connection?.name == "moemail" { chooseEmailName(); return }
+        if child == nil, connection?.name == "moesms" { startTextMoe(); return }
         if child == nil, connection?.kind == .mac { submitMac() } else { submitField() }
     }
 
@@ -2213,6 +2365,12 @@ final class ConnectFlow: ObservableObject {
         guard case .field(let f) = phase else { return "" }
         if f == "moemail_name" {
             return "A name for your address. Mail to it at @in.moebot.app reaches your Moe."
+        }
+        if f == "moesms_phone" {
+            return "Your mobile number. Memoe texts it a 6-digit code."
+        }
+        if f == "code", connection?.name == "moesms" {
+            return "The 6-digit code Memoe just texted you"
         }
         return Connection.promptLabel(field: f, brand: brand)
     }
@@ -2237,6 +2395,8 @@ final class ConnectFlow: ObservableObject {
             return "Try again — the page can time out if it is left open. If \(c.label) says Moe isn't allowed, whoever runs your \(c.label) account may have to approve it."
         case .apiKey:
             return "Check the key was copied whole, with no spaces at either end, and that it is a key for the right account. Then try again."
+        case .oneClick where c.name == "moesms":
+            return "Check the number — include the country code if it's outside the US or Canada. If no code arrives in a minute, ask for another. If you once replied STOP to Memoe, text START to its number first."
         case .oneClick where c.name == "moemail":
             return "Try another name. A name is 3 to 31 letters, digits, dots, hyphens or underscores, and a name somebody gave up in the last thirty days can't be taken yet."
         case .oneClick:
@@ -2448,6 +2608,13 @@ final class ConnectFlow: ObservableObject {
             phase = .field("moemail_name")
             return
         }
+        // Text Moe: the phone number first, then `connect.sh platform/moesms
+        // <phone>` texts it a code and asks for it back (NEED=code).
+        if c.name == "moesms" {
+            fieldValue = ""
+            phase = .field("moesms_phone")
+            return
+        }
         phase = .working(c.name == "slack" ? "Opening Slack…" : "Creating your Telegram bot…")
         guard let script = locateScript("connect.sh") else { phase = .failed(Self.missingConnect); return }
         // connect.sh's dispatch: a bare `telegram` is the Mac-side chats
@@ -2471,6 +2638,20 @@ final class ConnectFlow: ObservableObject {
         phase = .working("Choosing \(name)@in.moebot.app…")
         drive(script: script, args: ["platform/moemail", name], answers: [:], keepStdinOpen: false,
               statusName: "platform/moemail", brand: "Email", timeout: 60)
+    }
+
+    /// Text Moe: the phone typed in the first step, handed to `connect.sh
+    /// platform/moesms <phone>`, which asks Moe's cloud to text it a code and
+    /// then waits on stdin for it (NEED=code); success is the row reading
+    /// connected (`--status platform/moesms`).
+    private func startTextMoe() {
+        let phone = fieldValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !phone.isEmpty else { return }
+        guard let script = locateScript("connect.sh") else { phase = .failed(Self.missingConnect); return }
+        fieldValue = ""
+        phase = .working("Texting a code to \(phone)…")
+        drive(script: script, args: ["platform/moesms", phone], answers: [:], keepStdinOpen: true,
+              statusName: "platform/moesms", brand: "Text Moe", timeout: 15 * 60)
     }
 
     /// The one-click flow didn't work out: paste the key from BotFather instead.
@@ -3061,6 +3242,9 @@ struct ConnectSheet: View {
                         if flow.offerKeys { Button("Make the bot yourself instead…") { flow.fallBackToKeys() } }
                         Spacer()
                         Button("Close") { flow.close() }.keyboardShortcut(.cancelAction)
+                        if flow.canRetryAccount {
+                            Button("Try again") { flow.retryAccount() }.keyboardShortcut(.defaultAction)
+                        }
                     }
                 }
             }

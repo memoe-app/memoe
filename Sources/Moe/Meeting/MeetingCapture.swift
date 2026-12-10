@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import CoreMedia
 import Foundation
+import ImageIO
 import MoeMeeting
 import ScreenCaptureKit
 
@@ -41,6 +42,11 @@ enum ScreenPermission {
 
 // MARK: - Where to look
 
+/// An automatic picture found no call window on screen, and is not taken.
+struct NoCallWindow: Error, CustomStringConvertible {
+    var description: String { "no call window on screen; an automatic picture takes only the call window" }
+}
+
 /// The content filter for a scope, built fresh for each capture because the
 /// meeting window moves and displays come and go.
 @MainActor
@@ -60,7 +66,11 @@ enum CaptureTarget {
     /// window scope picks that app's biggest on-screen window; with no
     /// known app, the biggest window of any known call app; failing that
     /// the frontmost app's biggest window — and says so in `note`.
-    static func resolve(scope: CaptureScope, region: CaptureRegion?, preferredApps: [String]) async throws -> Resolved {
+    /// `callWindowOnly` (an automatic picture, `CaptureTrigger.needsCallWindow`):
+    /// the call's window or nothing — no front window, no whole screen.
+    /// Throws `NoCallWindow` when there is none.
+    static func resolve(scope: CaptureScope, region: CaptureRegion?, preferredApps: [String],
+                        callWindowOnly: Bool = false) async throws -> Resolved {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         // No displays at all — the screen asleep, a display reconfiguration
         // in flight — is a "not now", never a crash: `displayUnderMouse`
@@ -78,11 +88,12 @@ enum CaptureTarget {
 
         switch scope {
         case .window:
-            if let w = meetingWindow(in: content.windows, preferredApps: preferredApps) {
+            if let w = meetingWindow(in: content.windows, preferredApps: preferredApps, strict: callWindowOnly) {
                 let filter = SCContentFilter(desktopIndependentWindow: w.window)
                 return Resolved(filter: filter, frame: w.window.frame, backingScale: scale(for: w.window.frame, content),
                                 sourceRect: nil, note: w.note)
             }
+            if callWindowOnly { throw NoCallWindow() }
             fallthrough
         case .display:
             let display = displayUnderMouse(content.displays)
@@ -118,23 +129,25 @@ enum CaptureTarget {
         }
     }
 
-    private static func meetingWindow(in windows: [SCWindow], preferredApps: [String]) -> (window: SCWindow, note: String)? {
-        func biggest(_ ws: [SCWindow]) -> SCWindow? {
-            ws.filter { $0.isOnScreen && $0.frame.width >= 200 && $0.frame.height >= 150 && $0.windowLayer == 0 }
-              .max { $0.frame.area < $1.frame.area }
+    /// The call's window (`CallWindowPick`, where the rule is tested); with
+    /// `strict` off and no call window, the front app's biggest window, and
+    /// `note` says so.
+    private static func meetingWindow(in windows: [SCWindow], preferredApps: [String],
+                                      strict: Bool) -> (window: SCWindow, note: String)? {
+        let described = windows.map {
+            CaptureWindow(bundleID: $0.owningApplication?.bundleIdentifier, title: $0.title,
+                          width: Double($0.frame.width), height: Double($0.frame.height),
+                          layer: $0.windowLayer, onScreen: $0.isOnScreen)
         }
-        let preferred = Set(preferredApps)
-        if !preferred.isEmpty, let w = biggest(windows.filter {
-            guard let b = $0.owningApplication?.bundleIdentifier else { return false }
-            return preferred.contains(b) || CallApps.match(bundleID: b).map { preferred.contains($0.bundleID) } == true
-        }) { return (w, "") }
-        // Any native call app; browsers are too ambiguous to guess a window of.
-        if let w = biggest(windows.filter {
-            guard let b = $0.owningApplication?.bundleIdentifier, let app = CallApps.match(bundleID: b) else { return false }
-            return app.kind == .call
-        }) { return (w, "") }
+        if let i = CallWindowPick.index(described, preferredApps: preferredApps, strict: strict) {
+            return (windows[i], "")
+        }
+        guard !strict else { return nil }
         if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != getpid(),
-           let w = biggest(windows.filter { $0.owningApplication?.processID == front.processIdentifier }) {
+           let w = windows.filter({
+               $0.owningApplication?.processID == front.processIdentifier && $0.isOnScreen
+                   && $0.frame.width >= 200 && $0.frame.height >= 150 && $0.windowLayer == 0
+           }).max(by: { $0.frame.area < $1.frame.area }) {
             return (w, "no meeting window found; the front window (\(front.localizedName ?? "?"))")
         }
         return nil
@@ -174,8 +187,10 @@ enum MeetingScreenshot {
     }
 
     @MainActor
-    static func take(scope: CaptureScope, region: CaptureRegion?, preferredApps: [String]) async throws -> Result {
-        let target = try await CaptureTarget.resolve(scope: scope, region: region, preferredApps: preferredApps)
+    static func take(scope: CaptureScope, region: CaptureRegion?, preferredApps: [String],
+                     callWindowOnly: Bool = false) async throws -> Result {
+        let target = try await CaptureTarget.resolve(scope: scope, region: region, preferredApps: preferredApps,
+                                                     callWindowOnly: callWindowOnly)
         let cfg = SCStreamConfiguration()
         let src = target.sourceRect ?? CGRect(origin: .zero, size: target.frame.size)
         if let rect = target.sourceRect { cfg.sourceRect = rect }
@@ -203,6 +218,28 @@ enum MeetingScreenshot {
             cg = scaled
         }
         return NSBitmapImageRep(cgImage: cg).representation(using: .jpeg, properties: [.compressionFactor: quality])
+    }
+
+    /// The still's layout signature (`FrameSignature`): a 17×16 greyscale
+    /// thumbnail, compared pixel to neighbour. Nil only if drawing fails.
+    nonisolated static func signature(_ image: CGImage) -> FrameSignature? {
+        let w = FrameSignature.width, h = FrameSignature.height
+        var px = [UInt8](repeating: 0, count: w * h)
+        let drawn = px.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                      bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(),
+                                      bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            ctx.interpolationQuality = .medium
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        return drawn ? FrameSignature(gray: px) : nil
+    }
+
+    /// A still back off disk, for captioning it after the fact.
+    nonisolated static func load(_ url: URL) -> CGImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(src, 0, nil)
     }
 
     nonisolated static func fit(_ w: Int, _ h: Int, maxSide: Int) -> (Int, Int) {
@@ -252,9 +289,11 @@ final class MeetingClipRecorder {
 
     var isRunning: Bool { stream != nil }
 
-    func start(to url: URL, scope: CaptureScope, region: CaptureRegion?, preferredApps: [String]) async throws {
+    func start(to url: URL, scope: CaptureScope, region: CaptureRegion?, preferredApps: [String],
+               callWindowOnly: Bool = false) async throws {
         guard stream == nil else { return }
-        let target = try await CaptureTarget.resolve(scope: scope, region: region, preferredApps: preferredApps)
+        let target = try await CaptureTarget.resolve(scope: scope, region: region, preferredApps: preferredApps,
+                                                     callWindowOnly: callWindowOnly)
         note = target.note
         let cfg = SCStreamConfiguration()
         let src = target.sourceRect ?? CGRect(origin: .zero, size: target.frame.size)

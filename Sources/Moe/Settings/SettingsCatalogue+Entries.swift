@@ -287,6 +287,14 @@ extension SettingsCatalogue {
                       "it keeps asking whether to stop", "the recording didn't stop", "don't stop on its own"],
                who: .moe,
                get: { $0.config.meetingAutoStopOnCallEnd }, set: { $0.setMeetingAutoStopOnCallEnd($1) }),
+        pick("meetingOffDevice", "When it isn't a call on this Mac", .meetingCapture,
+             does: "What Moe does when it hears a conversation only through the microphone — people in the room, or a phone call on your phone: ask, or always treat it as one of the two.",
+             says: ["I'm recording people in the room", "I'm on my phone", "record a phone call",
+                    "it's an in-person meeting", "stop asking if it's a phone call", "recording a call on my iPhone"],
+             who: .person,
+             options: OffDevicePolicy.allCases.map { ($0.rawValue, $0.label) },
+             get: { $0.config.meetingOffDevice.rawValue },
+             set: { c, v in if let p = OffDevicePolicy(rawValue: v) { c.setMeetingOffDevice(p) } }),
         // id: nested at meetingCapture.screenshots in config.json.
         pick("meetingCapture.screenshots", "Screenshots", .meetingCapture,
              does: "Whether Moe takes pictures of the screen during a meeting: never, only when you ask, or by itself when something is shown.",
@@ -306,8 +314,8 @@ extension SettingsCatalogue {
              get: { $0.config.meetingCapture.recording.rawValue },
              set: { c, v in if let m = CaptureMode(rawValue: v) { c.setMeetingCapture { $0.recording = m } } }),
         // id: nested at meetingCapture.scope in config.json.
-        pick("meetingCapture.scope", "What the pictures show", .meetingCapture,
-             does: "What meeting pictures cover: the whole screen, just the meeting window, or an area you choose.",
+        pick("meetingCapture.scope", "What the pictures you take show", .meetingCapture,
+             does: "What the meeting pictures you ask for cover: the whole screen, just the meeting window, or an area you choose. Pictures taken by themselves always show only the call window.",
              says: ["it captured my whole screen", "only the meeting window", "it saw my other windows",
                     "just capture the shared screen", "too much in the screenshots"],
              who: .person,
@@ -327,9 +335,9 @@ extension SettingsCatalogue {
                set: { c, on in c.setMeetingCapture { $0.caption = on } }),
         // Show-only: the area is drawn on screen with the picker, so Moe can
         // say what it is and open the row, never set it. Shown while "What
-        // the pictures show" is an area of the screen.
+        // the pictures you take show" is an area of the screen.
         Entry(id: "meetingCapture.region", title: "The area", page: .meetingCapture,
-              under: "What the pictures show",
+              under: "What the pictures you take show",
               does: "The part of the screen meeting pictures take, when they take an area rather than a window or the whole screen.",
               says: ["the screenshots cut off", "it captured the wrong part of the screen", "change the capture area",
                      "the pictures miss the slides", "only capture part of my screen"],
@@ -398,6 +406,15 @@ extension SettingsCatalogue {
                       "quiet at night", "messages in the middle of the night", "do not disturb"],
                who: .moe,
                get: { $0.config.quietHours }, set: { $0.setQuietHours($1) }),
+
+        // Reminders
+        toggle("reminderNotifications", "Show reminders as Mac notifications", .background,
+               under: "Where reminders reach you",
+               does: "A reminder you set also appears as a Mac notification with a sound when it comes due, besides the glow on the island. Click it to open the reminder.",
+               says: ["I missed my reminder", "reminders don't make a sound", "show reminders in notification center",
+                      "stop the reminder banners", "no notification for reminders", "reminder notifications"],
+               who: .person,
+               get: { $0.config.reminderNotifications }, set: { $0.setReminderNotifications($1) }),
 
         // Keeping up
         toggle("backgroundThinking", "Let Moe think on its own, on my AI plan", .background, under: "Keeping up",

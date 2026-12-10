@@ -930,8 +930,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
        company's, and the name here is the same one the Terms of Service
        name as the other party — moebot.app/terms. -->
   <key>NSHumanReadableCopyright</key>  <string>Copyright © 2026 Yisrael Gottlieb. All rights reserved.</string>
-  <key>CFBundleShortVersionString</key><string>0.3.26</string>
-  <key>CFBundleVersion</key>           <string>33</string>
+  <key>CFBundleShortVersionString</key><string>0.3.27</string>
+  <key>CFBundleVersion</key>           <string>34</string>
   <!-- Which tree this binary came from. Without it CFBundleVersion is the
        only thing telling two builds apart, so an app built before a merge
        and one built after are both "16" — which is exactly how a missing

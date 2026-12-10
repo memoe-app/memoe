@@ -55,11 +55,13 @@ def says_lib(mac):
 
 
 def write_say(mac, *, text=SENTENCE, runtime="mac", reason="no-channels",
-              expires_in=3600, device=MACHINE, key=None, thread=THREAD):
+              expires_in=3600, device=MACHINE, key=None, thread=THREAD, channel=""):
     """One `say`, on the MACHINE's chain — the away machine wrote it."""
     sy = says_lib(mac)
-    body = sy.say_body(thread, runtime, reason, {"text": text, "source": "cron",
-                                                 "job": "moe-proactive"},
+    payload = {"text": text, "source": "cron", "job": "moe-proactive"}
+    if channel:
+        payload["channel"] = channel
+    body = sy.say_body(thread, runtime, reason, payload,
                        key if key is not None else mac.key,
                        expires=sy.expiry(ttl=expires_in))
     return mac.append("say", body, device=device)
@@ -205,3 +207,34 @@ def test_a_say_from_a_revoked_machine_is_never_spoken(mac):
     assert report.says_untrusted == 1 and report.says_spoken == 0
     assert inbox(mac) == []
     assert "say.attempt" not in kinds(mac)
+
+
+def test_a_held_reminder_asked_in_telegram_is_finished_in_telegram(mac):
+    """2026-12-08: "remind me in 10 minutes to pack", asked in Telegram, fired
+    on the away machine, whose Telegram send failed. The Mac finishes the
+    delivery on the app it was asked on, not only on an island the person may
+    not be at."""
+    write_say(mac, channel="telegram")
+    calls = []
+    deliver = mac.deliver
+    original = deliver.deliver
+    try:
+        deliver.deliver = lambda text, **kw: (calls.append((text, kw.get("chat_id"))), (True, ""))[1]
+        report = run(mac, Sender())
+    finally:
+        deliver.deliver = original
+    assert report.says_spoken == 1
+    assert calls == [(SENTENCE, "telegram")]
+
+
+def test_a_held_sentence_with_no_channel_goes_where_it_always_did(mac):
+    write_say(mac)
+    calls = []
+    deliver = mac.deliver
+    original = deliver.deliver
+    try:
+        deliver.deliver = lambda text, **kw: (calls.append(kw.get("chat_id")), (True, ""))[1]
+        run(mac, Sender())
+    finally:
+        deliver.deliver = original
+    assert calls == [None]

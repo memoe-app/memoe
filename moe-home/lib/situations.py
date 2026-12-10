@@ -470,7 +470,14 @@ def run_adapter(argv: Sequence[str], cursor: str, timeout: float = 120.0,
         _kill_group(proc)
         return [], None, "TimeoutExpired: the read took longer than %ds" % int(timeout)
     if proc.returncode != 0:
-        return [], None, (err or "exit %d" % proc.returncode).strip()[:300]
+        text = (err or "exit %d" % proc.returncode).strip()
+        short = text[:300]
+        # The edge's limit marker ends its sentence, well past 300 characters:
+        # it is kept, so the engine knows the allowance is spent and until when.
+        mark = _LIMIT.search(text)
+        if mark and mark.group(0) not in short:
+            short += " … (" + mark.group(0) + ")"
+        return [], None, short
     raws, new_cursor = [], None
     for line in (out or "").splitlines():
         line = line.strip()
@@ -1317,8 +1324,24 @@ POISON_TRIES = 3                 # a thread whose question failed this often is 
 #     tick: a message is news within five minutes.
 PARK_RECHECK_S = 1800.0
 QUIET_STEP_S = 300.0
-QUIET_MAX_S = 900.0
+# 2026-12-08: at a 15-minute ceiling the three Composio reads the owner had
+# (Gmail, Calendar, GitHub) still came to 12 actions an hour and spent the
+# whole 200-a-day allowance by 16:46 ET, almost all of them finding nothing.
+# A quiet read now DOUBLES its wait — 10, 20, then 30 min — and is back to
+# every tick the moment it finds something.
+QUIET_MAX_S = 1800.0
 PACE_SLACK_S = 60.0              # ticks drift; a 5-minute wait must not become 10
+#: Where the whole of Composio waits when the edge says the allowance this
+#: tick would spend is used up (its `moe-limit composio:…` marker): until
+#: the `resets=` instant it names, or this long when it names none.
+SPENT_KEY = "composio:spent"
+SPENT_DEFAULT_S = 3600.0
+#: The job both sides run, and the bucket it is claimed by on the machine
+#: (moe-claim.py, "every 5m"): on a Mac, an occurrence the machine already
+#: ran is not read again here — a Mac waking mid-window must not repeat the
+#: machine's Composio reads of the same five minutes.
+SITUATIONS_JOB = "moe-situations"
+SITUATIONS_EVERY_S = 300
 
 _DEADLINE = [float("inf")]
 
@@ -1427,10 +1450,65 @@ def paced_out(name: str, entry: Any, now: float, sig: List[float]) -> Optional[s
         return None
     if name.startswith("composio/"):
         quiet = int(entry.get("quiet") or 0)
-        wait = min(QUIET_MAX_S, QUIET_STEP_S * quiet)
+        wait = quiet_wait(quiet)
         if quiet and now - float(entry.get("read") or 0) < wait - PACE_SLACK_S:
             return "quiet"
     return None
+
+
+def quiet_wait(quiet: int) -> float:
+    """How long a Composio read that found nothing `quiet` times in a row
+    waits: none at 0, then doubling from 10 minutes, never past QUIET_MAX_S."""
+    if quiet <= 0:
+        return 0.0
+    return min(QUIET_MAX_S, QUIET_STEP_S * (2 ** min(quiet, 8)))
+
+
+_LIMIT = re.compile(r"moe-limit (composio:[a-z_]+) resets=(\S+)")
+
+
+def spent_until(err: str, now: float) -> Optional[float]:
+    """When the edge refused a Composio read because an allowance is used
+    up, the instant it comes back (its `resets=`), or an hour from now when
+    it named none. None for any other failure."""
+    text = err or ""
+    m = _LIMIT.search(text)
+    if m:
+        stamp = m.group(2).rstrip(")")
+        try:
+            return datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            return now + SPENT_DEFAULT_S
+    if "a limit, not a fault" in text or "allowance_spent" in text or "Composio actions a day are used" in text \
+            or "Composio actions an hour are used" in text:
+        return now + SPENT_DEFAULT_S
+    return None
+
+
+def no_model(err: str) -> bool:
+    """A read that could not run because no model could be reached from a
+    background job (Hermes's AuxiliaryClientUnavailable: the plan a Composio
+    read needs is written by the person's cheapest model). Parked like a
+    source that is not signed in — asked again when something changes, or
+    after PARK_RECHECK_S — instead of trying, and failing, every tick."""
+    return "AuxiliaryClientUnavailable" in (err or "")
+
+
+def machine_ran(now: float, seen_file: Optional[str] = None) -> bool:
+    """On a Mac: True when the edge said (``cloud/ran-seen.json``, which the
+    app pulls on wake) that ANOTHER device ran this five-minute occurrence of
+    the situations job, or the one before it. Its Composio reads of that
+    window are done; reading them again here spends the allowance twice."""
+    path = seen_file or os.path.join(moe_home(), "cloud", "ran-seen.json")
+    data = _read_json(path, {})
+    rows = data.get("ran") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return False
+    bucket = math.floor(now / SITUATIONS_EVERY_S) * SITUATIONS_EVERY_S
+    wanted = {datetime.fromtimestamp(b, timezone.utc).isoformat()
+              for b in (bucket, bucket - SITUATIONS_EVERY_S)}
+    return any(isinstance(r, dict) and r.get("job") == SITUATIONS_JOB
+               and r.get("occurrence") in wanted and r.get("runtime") != "mac" for r in rows)
 
 
 def tick(*, call: Callable[[List[Dict[str, str]]], Any] = None,
@@ -1487,8 +1565,21 @@ def tick(*, call: Callable[[List[Dict[str, str]]], Any] = None,
             forget_source(name)
             monitor({"event": "forgotten", "source": name, "why": "the person revoked it"}, now)
 
+    spent = paces.get(SPENT_KEY) if isinstance(paces.get(SPENT_KEY), dict) else {}
+    spent_at = float(spent.get("until") or 0)
+    if spent_at and now >= spent_at:
+        paces.pop(SPENT_KEY, None)
+        spent_at = 0.0
+    # The machine ran this window's reads already (the Mac woke mid-window):
+    # Composio is not read twice. Local sources are free and still read.
+    covered = pace and on_mac() and machine_ran(now)
+    if covered:
+        monitor({"event": "composio-covered", "why": "the cloud computer read this window"}, now)
     for name, exe in (item_sources() if sources is None else sources):
         if not consent(name):
+            continue
+        if name.startswith("composio/") and (spent_at or covered):
+            summary["paced"] = summary.get("paced", 0) + 1
             continue
         if time_left() < 20:
             monitor({"event": "read-deferred", "source": name, "why": "the tick's time is spent"}, now)
@@ -1501,7 +1592,17 @@ def tick(*, call: Callable[[List[Dict[str, str]]], Any] = None,
                                             timeout=max(5.0, min(ADAPTER_TIMEOUT, time_left() - 10)),
                                             env={} if think else {"MOE_NO_THINK": "1"})
         if new_cursor is None:
-            if pace and not_connected(err):
+            until = spent_until(err, now) if name.startswith("composio/") else None
+            if until is not None:
+                # The allowance is used up: no Composio read is tried again
+                # until it comes back — not every source, every 5 minutes.
+                paces[SPENT_KEY] = {"until": until, "why": err[:200]}
+                spent_at = until
+                summary["errors"] += 1
+                monitor({"event": "read-failed", "source": name, "error": err,
+                         "parked": "until %s" % _iso(until)}, now)
+                continue
+            if pace and (not_connected(err) or no_model(err)):
                 was = (paces.get(name) or {}).get("parked") if isinstance(paces.get(name), dict) else None
                 paces[name] = {"parked": {"why": err[:200], "at": now, "sig": sig}}
                 if isinstance(was, dict) and was.get("why") == err[:200]:

@@ -26,6 +26,7 @@ struct MeetingCapturePane: View {
                 VStack(alignment: .leading, spacing: 30) {
                     noticing
                     pictures
+                    MeetingSharingSettings(conductor: conductor)
                 }
                 .padding(.horizontal, 36)
                 .padding(.vertical, 28)
@@ -44,7 +45,9 @@ struct MeetingCapturePane: View {
         return SettingGroup(title: "Noticing calls") {
             SettingRow(
                 title: "When a call starts",
-                detail: "Zoom, Teams, FaceTime, Slack or Meet. Moe never listens to decide — it asks which app has the microphone."
+                detail: conductor.config.meetingAutoDetect == .auto && conductor.config.meetingAskBeforeStart
+                    ? MeetingStart.countdownOverridden
+                    : "Zoom, Teams, FaceTime, Slack or Meet. Moe never listens to decide — it asks which app has the microphone."
             ) {
                 SettingMenu(value: conductor.config.meetingAutoDetect.label) {
                     Picker("", selection: Binding(
@@ -62,12 +65,28 @@ struct MeetingCapturePane: View {
             // silence and the panel sat there wanting an answer.
             SettingRow(
                 title: "When the call ends",
-                detail: "Stop, save, and write the notes without asking. Off, Moe offers to stop and waits.",
-                last: ignored.isEmpty
+                detail: "Stop, save, and write the notes without asking. Off, Moe offers to stop and waits."
             ) {
                 VoicePane.lever(Binding(
                     get: { conductor.config.meetingAutoStopOnCallEnd },
                     set: { conductor.setMeetingAutoStopOnCallEnd($0) }))
+            }
+            // People in the room, or a phone call on the person's phone:
+            // Moe can only hear it through the microphone, and asks once
+            // what it is so it can tell the voices apart and say so.
+            SettingRow(
+                title: "When it isn't a call on this Mac",
+                detail: "People in the room, or a phone call on your phone. Moe hears it through the microphone and tells the voices apart.",
+                last: ignored.isEmpty
+            ) {
+                SettingMenu(value: conductor.config.meetingOffDevice.label) {
+                    Picker("", selection: Binding(
+                        get: { conductor.config.meetingOffDevice },
+                        set: { conductor.setMeetingOffDevice($0) })) {
+                        ForEach(OffDevicePolicy.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    .labelsHidden().pickerStyle(.inline)
+                }
             }
             ForEach(Array(ignored.enumerated()), id: \.element) { i, id in
                 SettingRow(title: "Never for \(CallApps.match(bundleID: id)?.name ?? id)",
@@ -102,7 +121,12 @@ struct MeetingCapturePane: View {
             ) {
                 modeMenu(policy.recording) { v in conductor.setMeetingCapture { $0.recording = v } }
             }
-            SettingRow(title: "What the pictures show", last: policy.scope != .region) {
+            // The scope is for pictures you take; an automatic one is always
+            // the call window (`CaptureTrigger.scope(chosen:)`), and the row
+            // says so rather than letting "Whole screen" read as covering both.
+            SettingRow(title: "What the pictures you take show",
+                       detail: MeetingCaptureCopy.scopeDetail,
+                       last: policy.scope != .region) {
                 SettingMenu(value: policy.scope.label) {
                     Picker("", selection: Binding(
                         get: { policy.scope },
@@ -208,4 +232,10 @@ struct CaptureCuesSheet: View {
         .frame(width: 560)
         .background(Theme.raised)
     }
+}
+
+/// Words on the Meeting Capture page that a test reads.
+enum MeetingCaptureCopy {
+    static let scopeDetail = "For screenshots and recordings you ask for. Pictures taken by themselves show only "
+        + "the call window, and are skipped when it isn't on screen."
 }

@@ -40,6 +40,8 @@ import os
 import re
 import subprocess
 import sys
+import time
+from datetime import datetime, timezone
 
 
 def moe_home():
@@ -133,6 +135,100 @@ def read_connection(recipe, hermes_pair=None):
                               hermes_pair=hermes_pair, task="moe-watch")
 
 
+# ── what a watch on Composio spends (2026-12-08) ────────────────────────────
+#
+# A watch over a connection read through Moe's Composio proxy spends the
+# person's daily allowance on every tick, and most ticks find what the last
+# one found. So, for those only (another MCP server spends nothing of ours):
+#
+#   * a read whose answer did not change doubles the wait before the next —
+#     10, 20, then 30 minutes — and one that changed is back to every tick;
+#   * once the edge has said the background allowance is used up
+#     (lib/mcp_read.py `spent_until`), nothing is read until it comes back;
+#   * on a Mac, a watch the cloud computer read in the last ten minutes is
+#     not read again here — a Mac waking mid-window does not repeat it.
+#
+# Each of those prints the LAST answer again, byte for byte: Hermes hashes
+# what this prints, so the same bytes mean "nothing new" and no agent runs.
+
+QUIET_STEP_S = 300.0
+QUIET_MAX_S = 1800.0
+PACE_SLACK_S = 60.0
+OTHER_SIDE_S = 600.0
+JOB_PREFIX = "moe-watch-"
+SPENDING = frozenset(("composio",))
+
+
+def quiet_wait(quiet):
+    return 0.0 if quiet <= 0 else min(QUIET_MAX_S, QUIET_STEP_S * (2 ** min(int(quiet), 8)))
+
+
+def pace_path(connector):
+    return os.path.join(moe_home(), "watch", "%s.pace.json" % connector)
+
+
+def load_pace(connector):
+    try:
+        with open(pace_path(connector), encoding="utf-8") as f:
+            doc = json.load(f)
+        return doc if isinstance(doc, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_pace(connector, doc):
+    path = pace_path(connector)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def on_mac():
+    return (os.environ.get("MOE_RUNS_IN") or ("mac" if sys.platform == "darwin" else "cloud")) == "mac"
+
+
+def other_side_read(connector, now):
+    """On a Mac: the cloud computer ran this watch within OTHER_SIDE_S
+    (``cloud/ran-seen.json``, which the app pulls on wake)."""
+    try:
+        with open(os.path.join(moe_home(), "cloud", "ran-seen.json"), encoding="utf-8") as f:
+            rows = json.load(f).get("ran")
+    except (OSError, ValueError, AttributeError):
+        return False
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or row.get("job") != JOB_PREFIX + connector \
+                or row.get("runtime") == "mac":
+            continue
+        try:
+            at = datetime.strptime(str(row.get("at"))[:19], "%Y-%m-%dT%H:%M:%S").replace(
+                tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            continue
+        if 0 <= now - at < OTHER_SIDE_S:
+            return True
+    return False
+
+
+def held_back(connector, lib, pace, now):
+    """Why this tick reads nothing and repeats the last answer, or None."""
+    if not isinstance(pace.get("out"), str):
+        return None                       # nothing to repeat: read
+    if lib.spent_until(now):
+        return "allowance"
+    quiet = int(pace.get("quiet") or 0)
+    if quiet and now - float(pace.get("read") or 0) < quiet_wait(quiet) - PACE_SLACK_S:
+        return "quiet"
+    if on_mac() and other_side_read(connector, now):
+        return "other-side"
+    return None
+
+
 def main():
     connector = (os.environ.get("MOE_WATCH_CONNECTOR") or (sys.argv[1] if len(sys.argv) > 1 else "")).strip()
     if not re.match(r"^[a-z][a-z0-9_-]{0,31}$", connector):
@@ -146,11 +242,31 @@ def main():
     except (OSError, ValueError) as e:
         print("moe-watch: %s" % e, file=sys.stderr)
         return 1
+    spends = str(recipe.get("connector") or connector) in SPENDING
+    if not spends:
+        try:
+            sys.stdout.write(read_connection(recipe))
+        except Exception as e:  # a failed read is an error, never a change
+            print("moe-watch: %s" % e, file=sys.stderr)
+            return 1
+        return 0
+    now = time.time()
+    lib = _lib()
+    pace = load_pace(connector)
+    if held_back(connector, lib, pace, now):
+        sys.stdout.write(pace["out"])
+        return 0
     try:
-        sys.stdout.write(read_connection(recipe))
+        out = read_connection(recipe)
     except Exception as e:  # a failed read is an error, never a change
+        if isinstance(pace.get("out"), str) and isinstance(e, getattr(lib, "AllowanceSpent", ())):
+            sys.stdout.write(pace["out"])
+            return 0
         print("moe-watch: %s" % e, file=sys.stderr)
         return 1
+    quiet = 0 if out != pace.get("out") else int(pace.get("quiet") or 0) + 1
+    save_pace(connector, {"out": out, "quiet": quiet, "read": now})
+    sys.stdout.write(out)
     return 0
 
 

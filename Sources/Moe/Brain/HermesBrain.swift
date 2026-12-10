@@ -90,6 +90,13 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
         /// difference: abandonLocked(), stop() and a failed start all empty
         /// `pending`, and a turn dropped there is never delivered.
         var onDelivered: (() -> Void)? = nil
+        /// Moe's own "Respond with only the word: ready" — the one silent
+        /// turn that yields to a person (`FirstAnswer.queueVerdict`). A
+        /// thread's priming is silent too and does not.
+        var warmUp = false
+        /// Already sent again once because the model said nothing at all
+        /// (`FirstAnswer.shouldRetry`). Never twice.
+        var retried = false
     }
 
     /// The request in flight, and what it has produced so far.
@@ -114,10 +121,21 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
         var progress: TurnProgress
         /// Steps Hermes said are running and has not said are done.
         var openSteps: Set<String> = []
+        /// When this request went out — the clock `FirstAnswer.shouldRetry`
+        /// reads. A status frame resets `progress`; it does not reset this.
+        let startedAt: Date
+        /// Something from the MODEL has arrived: a word, a thought, a step.
+        /// The opening role chunk and Hermes's own status lines are not it.
+        var heardModel = false
         init(task: URLSessionDataTask, turn: Turn, now: Date = Date()) {
             self.task = task; self.turn = turn; self.progress = TurnProgress(start: now)
+            self.startedAt = now
         }
     }
+
+    /// When the person's turn at the head of `pending` began waiting behind
+    /// a silent one in flight. Nil when nobody is waiting behind one.
+    private var personWaitingSince: Date?
 
     private var urlSession: URLSession!
     private var running = false
@@ -558,6 +576,7 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
             }
         }
         pending.removeAll()
+        personWaitingSince = nil
     }
 
     /// The Mac is going to sleep. Nothing is cancelled — a short sleep may
@@ -686,8 +705,17 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
     }
 
     private func warmUpLocked() {
-        sendLocked("Respond with only the word: ready", silent: true, starter: .background)
+        // Only where there is a process to start (`hasChildToWarm`). On any
+        // other brain this was a full model call that warmed nothing and
+        // that the person's first turn queued behind (`FirstAnswer`).
+        guard brain.provider.hasChildToWarm else {
+            Log.write("hermes: no warm-up turn — \(brain.provider.rawValue) has no child process to start")
+            return
+        }
+        sendLocked(Self.warmUpText, silent: true, starter: .background, warmUp: true)
     }
+
+    static let warmUpText = "Respond with only the word: ready"
 
     func send(_ text: String, images: [ImageAttachment], silent: Bool, logAs: String?,
               starter: TurnStarter) {
@@ -704,7 +732,7 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
 
     private func sendLocked(_ text: String, images: [ImageAttachment] = [], silent: Bool,
                             logAs: String? = nil, starter: TurnStarter, spoken: Bool = false,
-                            onDelivered: (() -> Void)? = nil) {
+                            onDelivered: (() -> Void)? = nil, warmUp: Bool = false) {
         // A launch that failed is not the end of this brain. The person
         // asking again is the best reason there is to try again, and it is
         // what the failure told them to expect; the turn queues behind the
@@ -719,6 +747,15 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
             emit(.error("Moe isn't connected."))
             return
         }
+        var turn = turnLocked(text, images: images, silent: silent, logAs: logAs,
+                              starter: starter, spoken: spoken, onDelivered: onDelivered)
+        turn.warmUp = warmUp && silent
+        enqueueLocked(turn)
+    }
+
+    /// Into the queue, and out of it if nothing is in flight.
+    private func enqueueLocked(_ turn: Turn) {
+        let silent = turn.silent
         // One turn at a time on a session. The CLI brains get this for free
         // from a stdin pipe; here two concurrent requests with the same
         // session id would race each other in Hermes's transcript.
@@ -726,12 +763,21 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
         // a thread's priming — is waiting for the brain's process to start:
         // the same six seconds as a respawn, by another road, and until now
         // just as invisible in the log.
-        if !silent, starter == .person, let ahead = current?.turn ?? pending.first, ahead.silent {
-            Log.write("hermes: this turn is waiting behind a silent one (the brain is still starting)")
+        if !silent, turn.starter == .person {
+            // A warm-up that has not gone yet is worth nothing once a person
+            // has asked: their turn starts the same process, and answers.
+            let before = pending.count
+            pending.removeAll { $0.warmUp }
+            if pending.count < before {
+                Log.write("hermes: dropped a warm-up that had not gone yet — a person asked first")
+            }
+            if let ahead = current?.turn ?? pending.first, ahead.silent {
+                Log.write("hermes: this turn is waiting behind a silent one (the brain is still starting)")
+                if personWaitingSince == nil { personWaitingSince = Date() }
+            }
         }
-        pending.append(turnLocked(text, images: images, silent: silent, logAs: logAs,
-                                  starter: starter, spoken: spoken, onDelivered: onDelivered))
-        if !silent { Log.write("→ \(LoggedWords.show(logAs ?? text, hide: forgetting))") }
+        pending.append(turn)
+        if !silent { Log.write("→ \(LoggedWords.show(turn.logAs ?? turn.text, hide: turn.forget))") }
         pumpLocked()
     }
 
@@ -801,6 +847,11 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
         noteSignatureLocked(of: req)
         let task = urlSession.dataTask(with: req)
         current = InFlight(task: task, turn: turn)
+        if !turn.silent, let since = personWaitingSince {
+            personWaitingSince = nil
+            Log.write(FirstAnswer.reportLine(provider: brain.provider.rawValue, wait: "behind-silent-turn",
+                                             seconds: Date().timeIntervalSince(since), outcome: "sent"))
+        }
         // Debug-only, for scripts/test-turn-keeper.sh: pretend the Mac slept
         // during every turn, so the fake's dropped stream takes the resume
         // path. Compiled out of a release build (`TestHooks.env`).
@@ -832,6 +883,8 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
 
     private func stallCheckLocked(now: Date) {
         guard let c = current, !c.finished, !c.cancelled else { return }
+        if yieldWarmUpLocked(c, now: now) { return }
+        if retryUnansweredLocked(c, now: now) { return }
         // Debug-only (`TestHooks.env`): a stall in seconds rather than minutes.
         let end = TestHooks.env("MOE_HERMES_STALL_AFTER").flatMap(Double.init)
         guard case .stalled(let quiet) = c.progress.verdict(now: now, stepOpen: !c.openSteps.isEmpty,
@@ -866,6 +919,58 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
         }
         finishTurn(c, error: c.consequential ? Self.stalledAfterActingNote : Self.stalledNote, end: .failed)
         pumpLocked()
+    }
+
+    /// A warm-up still in flight while a person's turn has waited behind it
+    /// for `FirstAnswer.warmUpYield`: drop the warm-up, send the person's
+    /// turn. Closing the stream is how Hermes is told to stop it. Silent:
+    /// nobody asked for the warm-up, so nobody is told it went.
+    private func yieldWarmUpLocked(_ c: InFlight, now: Date) -> Bool {
+        guard c.turn.warmUp, let since = personWaitingSince,
+              pending.contains(where: { !$0.silent }) else { return false }
+        let yield = TestHooks.env("MOE_HERMES_WARMUP_YIELD").flatMap(Double.init) ?? FirstAnswer.warmUpYield
+        let waited = now.timeIntervalSince(since)
+        guard FirstAnswer.queueVerdict(aheadIsWarmUp: true, waitedBehind: waited, yield: yield) == .cut
+        else { return false }
+        Log.write(FirstAnswer.reportLine(provider: brain.provider.rawValue, wait: "behind-warm-up",
+                                         seconds: waited, outcome: "warm-up dropped"))
+        c.cancelled = true
+        c.task.cancel()
+        current = nil
+        pumpLocked()
+        return true
+    }
+
+    /// A person's turn that has heard nothing from the model — no word, no
+    /// thought, no step — for `FirstAnswer.retryAfter`: close it and send it
+    /// again, once, at the head of the queue, and say so on the status line.
+    /// Same ask on the edge (same task id), same chat; the model is told it
+    /// is seeing it again (`FirstAnswer.retryNote`). Kept for Settings ›
+    /// Activity beside the stalls, without the words.
+    private func retryUnansweredLocked(_ c: InFlight, now: Date) -> Bool {
+        let after = TestHooks.env("MOE_HERMES_RETRY_AFTER").flatMap(Double.init) ?? FirstAnswer.retryAfter
+        let waited = now.timeIntervalSince(c.startedAt)
+        guard FirstAnswer.shouldRetry(sinceStart: waited, heardModel: c.heardModel,
+                                      stepOpen: !c.openSteps.isEmpty, consequential: c.consequential,
+                                      alreadyRetried: c.turn.retried, silent: c.turn.silent, after: after)
+        else { return false }
+        Log.write(FirstAnswer.reportLine(provider: brain.provider.rawValue, wait: "first-answer",
+                                         seconds: waited, outcome: "sent again"))
+        c.cancelled = true
+        c.task.cancel()
+        current = nil
+        TurnStalls.record(.init(at: Date(), quietSeconds: Int(waited), stepOpen: false,
+                                provider: brain.provider.rawValue, partial: false,
+                                thread: threadID, kind: TurnStalls.Entry.retried))
+        let t = c.turn
+        let again = Turn(text: FirstAnswer.retryNote + "\n\n" + t.text, silent: false, images: t.images,
+                         logAs: t.logAs ?? t.text, starter: t.starter, resumed: t.resumed,
+                         task: t.task, spoken: t.spoken, forget: t.forget,
+                         onDelivered: t.onDelivered, warmUp: false, retried: true)
+        pending.insert(again, at: 0)
+        emit(.status(FirstAnswer.retryingStatus))
+        pumpLocked()
+        return true
     }
 
     /// Shown, and said after "I couldn't answer that." for a spoken turn,
@@ -1094,15 +1199,43 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
     /// `bytes` through the real delegate and left in flight — then
     /// `stallCheckForTesting(at:)` runs the real watchdog's check at a
     /// chosen moment. True while the turn is still in flight afterwards.
-    func holdStreamForTesting(_ bytes: Data, startedAt: Date) {
+    func holdStreamForTesting(_ bytes: Data, startedAt: Date, silent: Bool = false,
+                              warmUp: Bool = false, retried: Bool = false,
+                              starter: TurnStarter = .person) {
         queue.sync {
             let task = urlSession.dataTask(with: URL(string: "http://127.0.0.1:9/replay")!)
-            let c = InFlight(task: task, turn: Turn(text: "replay", silent: false), now: startedAt)
+            var turn = Turn(text: silent ? Self.warmUpText : "replay", silent: silent, starter: starter)
+            turn.warmUp = warmUp
+            turn.retried = retried
+            let c = InFlight(task: task, turn: turn, now: startedAt)
             c.status = 200
             current = c
             urlSession(urlSession, dataTask: task, didReceive: bytes)
         }
     }
+
+    /// A turn through the real queueing (`enqueueLocked`) on a brain that was
+    /// never started, so nothing is sent: what is queued, what is dropped and
+    /// who is waiting can be read back. `waitingSince` back-dates the wait a
+    /// person's turn starts behind a silent one.
+    func queueForTesting(_ text: String, starter: TurnStarter, silent: Bool = false,
+                         warmUp: Bool = false, waitingSince: Date? = nil) {
+        queue.sync {
+            var turn = Turn(text: text, silent: silent, starter: starter,
+                            task: silent ? "" : UUID().uuidString.lowercased())
+            turn.warmUp = warmUp && silent
+            enqueueLocked(turn)
+            if let waitingSince, personWaitingSince != nil { personWaitingSince = waitingSince }
+        }
+    }
+
+    /// What is queued, head first: the text, and whether it is a warm-up
+    /// and whether it was sent again.
+    var pendingForTesting: [(text: String, warmUp: Bool, retried: Bool, logAs: String?)] {
+        queue.sync { pending.map { ($0.text, $0.warmUp, $0.retried, $0.logAs) } }
+    }
+
+    var personWaitingForTesting: Bool { queue.sync { personWaitingSince != nil } }
 
     /// Feed more bytes to the held turn, as though they arrived now.
     func feedHeldStreamForTesting(_ bytes: Data) {
@@ -1206,6 +1339,8 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
             // finished minutes ago as the thing happening now. Both halves
             // are used here, and the id is what tells concurrent steps apart
             // — `delegate_task` runs several at once.
+            // A step is the model at work, whoever the turn is for.
+            c.heardModel = true
             guard !c.turn.silent else { return }
             let tool = obj["tool"] as? String ?? "tool"
             let id = obj["toolCallId"] as? String ?? tool
@@ -1259,10 +1394,12 @@ final class HermesBrain: NSObject, BrainProvider, URLSessionDataDelegate {
         if let delta = choice["delta"] as? [String: Any],
            let t = delta["content"] as? String, !t.isEmpty {
             c.text += t
+            c.heardModel = true
             if !c.turn.silent { emit(.textDelta(t)) }
         }
-        if let thinking = Self.reasoning(in: choice), !c.turn.silent {
-            emit(.reasoningDelta(thinking))
+        if let thinking = Self.reasoning(in: choice) {
+            c.heardModel = true
+            if !c.turn.silent { emit(.reasoningDelta(thinking)) }
         }
         if let reason = choice["finish_reason"] as? String {
             switch reason {

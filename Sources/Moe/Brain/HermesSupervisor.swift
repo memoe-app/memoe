@@ -1005,12 +1005,25 @@ final class HermesSupervisor {
         // takes it over. Once per bring-up — a second refusal is a crash.
         if let holder = refusedBy, age < Self.refusalWindow {
             state = .starting
+            let owner = Self.holderKind(pid: holder)
             checkHealth(timeout: 2) { [self] verdict in
                 guard case .starting = state, process == nil else { return }
                 if case .hermes = verdict {
                     Log.write("hermes gateway: refused — pid \(holder) holds Hermes's lock and answers "
                               + "on port \(port); adopting it")
                     becomeReadyLocked(owned: false)
+                } else if case .anotherApp(let label) = owner {
+                    // Another app's own Hermes — the Hermes desktop app's
+                    // background job, on a Mac where both share ~/.hermes
+                    // (ticket #32). `--replace` would stop it, its job would
+                    // start it again, and the two would take the lock from
+                    // each other forever; and its gateway serves nothing Moe
+                    // can talk to. Say what is in the way, once, and keep
+                    // checking quietly: when that app is quit, Moe starts.
+                    Log.write("hermes gateway: refused — pid \(holder) is \(label)'s own gateway on this "
+                              + "Hermes home and nothing answers on port \(port); not replacing it")
+                    failLocked(Self.anotherAppSentence(label))
+                    scheduleQuietRetryLocked()
                 } else if !replaced {
                     Log.write("hermes gateway: refused — pid \(holder) holds Hermes's lock but nothing "
                               + "answers on port \(port); replacing it")
@@ -1078,12 +1091,101 @@ final class HermesSupervisor {
     /// ("Another gateway instance is already running (PID N).") and the
     /// authoritative check in gateway/run.py ("Gateway already running
     /// (PID N).").
+    ///
+    /// A third, from Hermes's host-wide gateway singleton: "A gateway
+    /// already owns this host (PID N)." — what a Mac with the Hermes desktop
+    /// app running printed on every start, which Moe read as a crash and
+    /// retried into "kept stopping" (ticket #32, 2026-12-08).
     static func lockHolder(in stderr: String) -> pid_t? {
-        guard stderr.contains("already running") else { return nil }
-        guard let r = stderr.range(of: #"already running \(PID (\d+)"#, options: .regularExpression)
+        guard let r = stderr.range(of: #"already (running|owns this host) \(PID (\d+)"#,
+                                   options: .regularExpression)
         else { return nil }
-        let digits = stderr[r].drop { !$0.isNumber }
+        let digits = stderr[r].split(separator: "(").last?.filter(\.isNumber) ?? ""
         return pid_t(digits)
+    }
+
+    /// Whose gateway holds Hermes's lock.
+    enum HolderKind: Equatable {
+        /// Moe's own (a stale one), or one started by hand in a terminal:
+        /// Moe takes the lock back with `--replace`, as it always has.
+        case replaceable
+        /// Another app's background Hermes, by its launchd label.
+        case anotherApp(String)
+    }
+
+    /// Decided from what the holder inherited: launchd gives every job its
+    /// label as `XPC_SERVICE_NAME`, and an app's children carry
+    /// `application.<bundle id>.…`. A holder whose parent is launchd and
+    /// whose label is not an app's is some other agent's own gateway; one
+    /// that names Nous Research's Hermes is that app's, whoever its parent.
+    static func classify(parent: pid_t, service: String?) -> HolderKind {
+        let label = (service ?? "").trimmingCharacters(in: .whitespaces)
+        if label.lowercased().contains("nousresearch") { return .anotherApp(label) }
+        if parent == 1, !label.isEmpty, label != "0", !label.hasPrefix("application.") {
+            return .anotherApp(label)
+        }
+        return .replaceable
+    }
+
+    static func holderKind(pid: pid_t) -> HolderKind {
+        classify(parent: parentPID(of: pid) ?? 0,
+                 service: environment(of: pid)["XPC_SERVICE_NAME"])
+    }
+
+    /// What the island says when another app's Hermes is in the way.
+    static func anotherAppSentence(_ label: String) -> String {
+        let who = label.lowercased().contains("nousresearch") ? "The Hermes app" : "Another app"
+        return "\(who) on this Mac is already running its own copy of the part of Moe that thinks, "
+            + "in the same place, so Moe's can't start. Quit that app, then choose New Conversation."
+    }
+
+    static func parentPID(of pid: pid_t) -> pid_t? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        return info.kp_eproc.e_ppid
+    }
+
+    /// Another process's environment, read the way `ps -E` does
+    /// (`KERN_PROCARGS2`). Works for this user's own processes only; empty
+    /// for anything it cannot read.
+    static func environment(of pid: pid_t) -> [String: String] {
+        var mib: [Int32] = [CTL_KERN, KERN_ARGMAX]
+        var argmax: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctl(&mib, 2, &argmax, &size, nil, 0) == 0, argmax > 0 else { return [:] }
+        var buf = [UInt8](repeating: 0, count: Int(argmax))
+        mib = [CTL_KERN, KERN_PROCARGS2, pid]
+        size = buf.count
+        guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return [:] }
+        return parseProcArgs(Array(buf[0..<size]))
+    }
+
+    /// `KERN_PROCARGS2`'s layout: argc, the executable path, padding NULs,
+    /// argc arguments, then the environment, each NUL-terminated.
+    static func parseProcArgs(_ bytes: [UInt8]) -> [String: String] {
+        guard bytes.count > 4 else { return [:] }
+        let argc = bytes.withUnsafeBytes { $0.load(as: Int32.self) }
+        var i = 4
+        while i < bytes.count, bytes[i] != 0 { i += 1 }          // exec path
+        while i < bytes.count, bytes[i] == 0 { i += 1 }          // padding
+        var strings: [String] = []
+        var start = i
+        while i < bytes.count {
+            if bytes[i] == 0 {
+                if i > start { strings.append(String(decoding: bytes[start..<i], as: UTF8.self)) }
+                else if strings.count >= Int(argc) { break }      // the empty string that ends env
+                start = i + 1
+            }
+            i += 1
+        }
+        var env: [String: String] = [:]
+        for s in strings.dropFirst(Int(max(argc, 0))) {
+            guard let eq = s.firstIndex(of: "=") else { continue }
+            env[String(s[..<eq])] = String(s[s.index(after: eq)...])
+        }
+        return env
     }
 
     private func scheduleRestartLocked(after why: String) {

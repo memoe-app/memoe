@@ -176,7 +176,9 @@ last screen and press **Take me to Connections** or **Not now**. To see it
 again at any time, choose **Show Welcome Again** in the Moe menu.
 
 1. **Hi, I'm Moe.** The four things it does: answer out loud, take meeting
-   notes, remember you, reach your things. One line says Memoe is in beta.
+   notes, remember you, reach your things. One line says Memoe is in beta,
+   and one says who the name in macOS's notice is (see
+   [The name macOS shows](#the-name-macos-shows)).
 2. **Can I hear you?** The one permission asked up front. **Turn on the
    microphone** shows macOS's own prompt. Say no and Moe still works; you
    type to it instead. Your voice is turned into words on this Mac and is
@@ -263,6 +265,19 @@ same thing. Moe never switches it back on behind you: it asks macOS once,
 and after that the switch is yours. A copy that opens after *Erase Moe from
 this Mac* adds nothing.
 
+### The name macOS shows
+
+Memoe is published under its founder's name, so wherever macOS names the
+developer it says **YISRAEL GOTTLIEB**. The first time Memoe opens, and
+again when the welcome adds it to Login Items, macOS may show a notice that
+software from “YISRAEL GOTTLIEB” can run in the background. That is Memoe:
+the background item is Memoe starting when you sign in and keeping up with
+what you have connected. System Settings › General › Login Items lists it
+under the same name. The welcome's first screen, the **Start Moe when my
+Mac starts** switch and the **Look at what's connected every 10 minutes**
+row in Settings › Running in the background all say so. The dialog macOS
+shows the first time you open a downloaded copy names no developer.
+
 ### The part of Moe that thinks looks after itself
 
 Moe's thinking part ships inside the app and is laid down on first launch.
@@ -273,6 +288,13 @@ back; you don't have to quit Moe or open it again. When it is back, Moe is
 back with it: the window says *Connected* again and your next question is
 answered. You don't have to wait for the minute either. Asking Moe something
 while it is down makes it try again right then, as New Conversation does.
+
+If the **Hermes app** is also installed on your Mac and running, it keeps
+its own copy of the thinking part in the same place, and Moe's cannot start
+beside it. Moe says so — *The Hermes app on this Mac is already running its
+own copy of the part of Moe that thinks* — rather than *kept stopping*.
+Quit the Hermes app and choose **New Conversation**; Moe also starts by
+itself within a minute of the Hermes app closing.
 
 It can also be running and answering nothing. When an answer does not come
 at all, *Moe is taking too long to answer*, Moe asks its thinking part
@@ -296,6 +318,8 @@ lit green.
   Accessibility; until that is on, Moe says so wherever you look, at the top
   of the open panel and above the chat box,
   each with a **Fix** button, and the warning goes the moment it is on.
+  The welcome asks for it at its own step; after that Memoe never stops
+  what you are doing to ask again.
   **Settings › Voice › Hold a key to talk** changes the key to **right
   ⌘**, **right ⌃** or **fn / 🌐**, and the new key works straight away.
   Right ⌃ is only on some keyboards, and fn works only if macOS is not
@@ -765,6 +789,10 @@ silence to know you have finished, and "Hey Moe" is an English phrase, so
 the shortcut is the reliable way in; a banner at the top of Settings › Voice
 says so. The fast engine hears English and about two dozen European languages;
 other languages use a universal engine that downloads once, about 600 MB.
+Meetings follow the same setting: a meeting in a language outside the fast
+engine's two dozen, such as Hebrew, Arabic, Chinese or Japanese, is
+transcribed by the universal engine, and the notes are written in the
+language the meeting was held in.
 
 Moe answers in the language you set it to, and stays there. A stray foreign
 phrase in a turn, which speech recognition sometimes produces, is treated as
@@ -836,6 +864,15 @@ Each set starts on a voice chosen by ear, and you can change it whenever you
 like: Kokoro begins on **Heart**, PocketTTS on **Peter**, and Premium on
 **Clive**, one of three Premium voices.
 
+On an account with a BAA, Premium comes from a service covered by the BAA
+and has its own voices: the menu's Premium section reads **Premium —
+covered by your BAA** and lists twenty-three of them, each with a few words
+on how it sounds (*Percival — British male, older, resonant*, *Kyla —
+American female, young, energetic*, and so on). Pick one and press **▶** to
+hear it. Until you pick one, Premium on such an account speaks as
+**Cloyd**. If the account's BAA ends, Moe goes back to Clive until you
+choose again.
+
 Premium is given what Moe has to say a passage at a time rather than a
 sentence at a time, so it speaks the way one person reads a paragraph, and
 it no longer starts on half a sentence. Settings › Voice shows the voice you
@@ -899,8 +936,11 @@ decides is the plan, not the switch. Turn it off and, paid or not, your
 voice never leaves your Mac: Moe hears and speaks here. (What you said, as
 text, still goes to the AI provider you think with.) The line under it says which is true right now: *Cloud
 voice: on · 41% of this month used*, *Cloud voice: not part of your plan*,
-*Cloud voice: off*, *this month's allowance is used up · back on* a date, or
-that Moe's cloud could not be reached just now.
+*Cloud voice: off*, *this month's allowance is used up · back on* a date,
+*Cloud voice: on for listening · on this account Moe speaks with the voice
+on this Mac* (an account with a BAA — see [Patient
+information](#patient-information)), or that Moe's cloud could not be
+reached just now.
 
 ### Checking the microphone
 
@@ -1088,11 +1128,17 @@ should Moe use?*, listing every choice in three groups:
 
 - **A plan you already pay for** — **Claude** and **ChatGPT**, both marked
   **Recommended**, equally. Each signs you in through a page in your
-  browser; for ChatGPT, Moe shows you the code the page asks for. Claude
+  browser; for ChatGPT, Moe shows you the code the page asks for. If the
+  code is slow to come, the sheet says it is still getting it; if none has
+  come after a minute, Moe starts the sign-in again by itself, and if that
+  one stalls too it says so and offers **Try again**. Claude
   signs in through Claude Code, Anthropic's own app: if it is not on your
   Mac yet, the sheet says *Getting ready to sign in* and downloads it first
   (about 200 MB, a minute or two), then opens the page. There is nothing to
-  install yourself.
+  install yourself. As soon as the page opens, the sheet shows **Paste the
+  code here** beside a link back to the page: if the page shows a code after
+  you approve, copy it there. If it doesn't, there is nothing to paste and the
+  sheet finishes by itself.
 - **A key you have — you pay by the word** — **Anthropic**, **OpenAI**,
   **OpenRouter**, **Google Gemini**, **DeepSeek**, **xAI (Grok)**, and
   **Anywhere else** with your own key and address. Each takes **Paste your
@@ -1122,10 +1168,11 @@ model name the row does not show.
 - On a **Claude plan**: Opus (*Smartest, slower*), **Sonnet** (*Quick and
   capable*, where a new Moe starts), Haiku (*Fastest*), Fable (*Newest*).
 - On a **ChatGPT plan**: the models your plan actually offers, read from
-  your account when you sign in; a new Moe starts on **GPT-5.6 Sol**. A
-  saved model your plan does not offer is
-  said so plainly, *Your ChatGPT plan doesn't offer that, so questions on it
-  fail*, rather than failing quietly.
+  your account when you sign in; a new Moe starts on **GPT-5.6 Sol**, or on
+  the first model your plan lists if it does not offer that one. If the
+  model you are on is not one your plan offers, Moe moves to one it does
+  and says so — *Your ChatGPT plan doesn't offer that model, so Moe switched
+  to …* — rather than leaving it chosen and every question failing.
 - With a **key**, the provider's current models, from the fastest and
   cheapest to the smartest; OpenRouter's chips are the popular models across
   vendors.
@@ -1576,7 +1623,10 @@ line on the notch and in Chat keeps count of how long it has been since
 anything actually happened: a word of the answer, a step starting or
 finishing. If a minute and a half goes by with nothing, the line turns amber
 and says so, *No progress for 1:40*, with **Stop** and **Try again** under
-it; **Try again** drops that attempt and asks the same thing afresh. If a
+it; **Try again** drops that attempt and asks the same thing afresh. If
+nothing of the answer has started at all by then (not a word, not a step),
+Moe does that for you once: the line says *No answer yet — asking again*
+and your message goes again. If a
 step is still running it is named, *Searching your mail · no progress for
 1:40*, so a long step reads as the step it is. This is shown, never said.
 After five minutes with nothing (twenty while a step is still running), Moe
@@ -2057,6 +2107,11 @@ start; Chrome shows a bar while it does.
   of their own behind yours. Moe never reads, moves, closes or types into a
   tab outside that group — unless you ask, or drag a tab into it — and it
   leaves your focus where it is.
+- **The page you have open.** When you ask Moe to fill in "the form on my
+  screen", it works on that very page, never a fresh copy of it: a copy
+  carries none of what you already typed. Moe asks you to drag the tab
+  into its *Moe* group (drag it out again to take it back), or, if you
+  prefer, does it on your screen.
 - **Only on turns you start.** A scheduled job, a background task or a
   message from your phone uses Moe's own browser, never yours.
 - **The bar.** While Moe is working in a tab, Chrome shows *"Memoe — Moe in your
@@ -2207,6 +2262,10 @@ System Audio Recording (CuaDriver)**, to see the window it is working in.
 When one is *Not allowed*, **Allow…** has macOS ask you. *Can't tell* means
 the helper isn't running just now, not that you said no. If CuaDriver isn't
 on this Mac yet, the page says so, with a button to quit and reopen Memoe.
+When Moe cannot reach your screen, it tells you which of these is the
+reason and where to fix it, and it never tells you something on screen
+changed unless it looked and saw it. If it changed a setting instead, it
+says that, and that it could not check.
 
 The word beside each name is the state: **Allowed**, **Not allowed**, **Not
 asked yet** (nothing is broken; Moe has not needed it yet) or **Can't
@@ -2579,16 +2638,22 @@ Four ways, all explicit:
   the meeting" to finish. Moe recognises the plain ones itself, instantly; a
   wording it does not know goes to its thinking part, which asks Moe to
   start, so a phrasing that has never been seen before still works. Either
-  way the consent sheet still appears and the red ring still comes on.
+  way you are still asked first, and the red ring still comes on.
 - **⌃⌥M**, off by default: a global shortcut that records other people is
   one you switch on yourself, under *Advanced* on the Meetings page.
 - **The Meetings page**: **Start meeting**.
 
-A consent sheet appears first: what is captured, where it goes, and that
-the other people should be told. **Copy a line to tell them** puts a
-one-line announcement on your clipboard to paste into the call's chat;
-Moe cannot tell them itself. **Ask before starting**, on the Meetings page,
-turns the sheet off. While recording, a red ring sits around the notch. Red
+You are asked first, under the notch: *Record this meeting?* with
+**Start** and **Not now**. **Start** starts it right there: no window opens
+over your call and nothing is asked a second time. Once it is recording,
+the island offers **Copy a line to tell them**, a one-line announcement for
+the call's chat; Moe cannot tell the others itself.
+
+**Ask before starting**, on the Meetings page (on by default), covers every
+way a meeting can start: the menu, ⌃⌥M, asking Moe, and calls Moe notices.
+While it is on, nothing records until you have said yes. If the panel
+folds before you answer (a click into your call is enough), the question
+stays beside the notch as *Record this call?*; click it to answer. While recording, a red ring sits around the notch. Red
 means one thing: you are being recorded. It dims while you are off the
 record.
 
@@ -2616,11 +2681,25 @@ the microphone when you actually join the call, not on the preview screen.
   time. Once it is recording, the island says *Recording. Let the others
   know* with **Copy a line to tell them**. **Start recording**: the same
   card counts down five seconds and then starts by itself, with **Start
-  now** and **Don't record** if you would rather not wait. **Don't notice
-  calls** switches the offer off entirely.
+  now** and **Don't record** if you would rather not wait. It counts down
+  only while **Ask before starting** is off; with it on, the card waits for
+  **Record**, and the setting says so. **Don't notice calls** switches the
+  offer off entirely.
 - **A call that starts while notes are being written.** If your next call
-  begins while Moe is still writing the last meeting's notes, the offer for
-  it appears as soon as they are done.
+  begins while Moe is still writing the last meeting's notes, it is offered
+  straight away, the same way as any call, and recorded while those notes
+  finish. They arrive in the conversation and in Meetings when they are
+  done.
+- **One call straight into another.** When the call window in your browser
+  moves from one meeting to another, from a Google Meet to a Teams call or
+  to a different Meet, Moe ends the first meeting there and records the
+  next as a meeting of its own, with its own notes, title and list of who
+  spoke. It waits until you have been on the new call for about thirty
+  seconds, so looking at another tab for a moment, or dropping out and
+  rejoining the same call, changes nothing. With **Ask before starting**
+  on, the new call is offered rather than recorded by itself; with it off,
+  it is recorded at once and the island offers **Copy a line to tell them**
+  for the new call's people.
 - **Never for …** lists each app you said never for, with **Ask again**.
 - **When the call ends** — on. Moe stops the recording, saves it and writes
   the notes without asking, about half a minute after the call app lets go
@@ -2739,11 +2818,70 @@ cause. **I know** dismisses it and carries on recording; half a meeting is
 worth more than none, and in an in-person meeting there is no call audio to
 miss.
 
+If the call audio was arriving and then stops partway through, and the
+repairs don't bring it back while you are still talking, the same bar says
+so after about a minute and a half, with the time it stopped: *Moe stopped
+hearing the call at 00:17 and couldn't reconnect to its audio. If people on
+the call are still talking, only your side is being recorded.* The same goes
+for your microphone: if it goes silent, restarting it doesn't help, and the
+call is still talking, the bar tells you when Moe stopped hearing it.
+
 Your microphone can drop out too — wireless headsets do, for a fraction of
 a second at a time — and nobody hears it happen. If it happened enough to
 matter, the meeting's notes end with a line saying how many times and for
 how long, so you know the transcript may be missing a word or two there.
-Pressing mute on your headset is not counted.
+Pressing mute on your headset is not counted. If one side was missing for
+longer than a dropout, the notes say which side and for about how long,
+rather than calling it clock drift.
+
+### People in the room, or a phone call on your phone
+
+Not every conversation you record is a call on this Mac. You might be at a
+table with colleagues, or on a phone call on your phone with the Mac
+listening. Either way Moe can only hear it through the Mac's microphone,
+and it treats it differently from a call.
+
+When Moe has heard a conversation on the microphone for about a minute with
+no call on the Mac, nothing playing and no call audio, it asks once, on the
+panel: *I only hear this Mac's microphone. What's happening?*
+
+- **People in the room** — Moe tells the voices apart by their sound.
+- **A phone call on my phone** — the same, and the other voice is treated as
+  the caller. Moe reminds you to let the other person know you're
+  recording (in some places you need their agreement first), and suggests
+  taking the call on the Mac next time if you have an iPhone, because then
+  Moe hears both sides clearly.
+- **It's a call on this Mac — fix it** — the call's audio isn't reaching Moe;
+  this opens Privacy & Security › Screen & System Audio Recording.
+
+You don't have to say how many people are there. If you never want to be
+asked, **When it isn't a call on this Mac** under Settings › Meeting Capture
+can be **Ask me** (the default), **Always people in the room** or **Always
+a phone call**.
+
+Once Moe knows, the live transcript stops writing every line as yours: a line
+reads *Someone* until Moe has heard that it's your voice, and *You* after
+that. The warning about missing call audio no longer appears, and Moe stops
+reading a call window and stops cancelling echo, because there is no call to
+read or echo to cancel. When the meeting ends the voices are told apart,
+and the notes are told it was a room or a phone call, so they don't describe
+the recording as a problem.
+
+After a phone call, if your Mac's call history (iPhone calls that ring on the
+Mac) has one call at that time, the meeting's **People** list offers it:
+**Name the caller …**. Moe never names the caller by itself. The call
+history needs Full Disk Access, the same as the Phone calls connection.
+
+Moe remembers a voice from a room or a phone call only if you say the person
+agreed. Name the voice under **People**, then **Remember their voice…**, and
+confirm that they agreed. The voice is kept on this Mac only, and **Forget
+every voice** clears it.
+
+A meeting that is partly a call and partly not, such as a call that ends
+while people in the room keep talking, is handled too. Where the call's
+audio was silent for a minute and a half or more while the microphone kept
+talking, Moe tells those voices apart as well. It only does this when one
+of the voices is clearly yours; otherwise those lines stay as they were.
 
 ### Screenshots and screen recording
 
@@ -2759,8 +2897,13 @@ are never in the picture.
 - **Screen recordings** — the same three, starting on **When I ask**. A
   clip of up to three minutes; ⌃⌥R starts and stops one, or ask, "record
   this bit".
-- **What the pictures show** — **Whole screen** (the default), **The meeting
-  window**, or **An area I choose**, which you drag once and Moe remembers.
+- **What the pictures you take show** — **Whole screen** (the default),
+  **The meeting window**, or **An area I choose**, which you drag once and
+  Moe remembers. This is for the screenshots and recordings you ask for,
+  with the shortcut, the menu or by asking Moe. Pictures Moe takes by
+  itself always show only the call window, the call and whatever is being
+  shared in it, and nothing else on your screen; when the call window isn't
+  on screen, that picture is skipped.
 
 The ⌃⌥S and ⌃⌥R shortcuts exist only while a meeting is recording, and can
 be switched off under *Advanced* on the Meetings page.
@@ -2773,14 +2916,27 @@ screen* ("this slide", "this chart"), *An action item is agreed*, *A
 decision is made* ("let's go with"), and *My name comes up*. Automatic
 capture takes at most one screenshot every 20 seconds and 60 per meeting
 (your own don't count), and a clip a cue starts ends by itself after three
-minutes, when the cues stop, or at "stop sharing". The same sheet has **Ask
+minutes, when the cues stop, or at "stop sharing". When someone says they
+are about to share, the picture is taken a few seconds later, once the
+share is on screen. An automatic picture of a screen that has not changed
+since the last one is not kept. The same sheet has **Ask
 my AI what each picture shows**, on: a one-line caption for the notes,
 made by a vision model, sent only while *Summarise with your AI* is on.
+An automatic picture is kept only when the caption says it is worth
+keeping. When it shows nothing of the meeting, only the call's own video
+tiles or a window that has nothing to do with the conversation, or when the
+answer is anything but a clear yes, that picture is deleted. Pictures you
+asked for are always kept, without a caption when there is nothing to say. When your AI's service fails to answer for a picture, Moe
+asks once more a few seconds later, and again before the notes are
+written; a service's own error message is never kept as a caption or put
+into the notes.
 
 **The notes read the screens.** With captions on, the summary reasons from
 those descriptions the same as from the spoken words: a number on a slide,
 a decision shown but not said aloud, goes into the notes with a note that it
-came from the screen. Captures are listed in the notes under **Screens** and
+came from the screen. Any picture still without a description when the
+meeting ends is described before the notes are written, so none of them is
+left out. Captures are listed in the notes under **Screens** and
 shown as thumbnails on the meeting's page, and they are kept regardless of
 the delete-audio setting; they are your own pictures, not a recording of
 other people's voices.
@@ -2803,7 +2959,11 @@ a word from its notes, or something that was said in it. Each meeting has:
   one and it goes into your Reminders (unticking is done in Reminders).
   Under a step, in small type, is the moment it was agreed and what was
   actually said, so you can check it against the meeting; a step Moe
-  cannot plainly match to a line shows nothing rather than a guess.
+  cannot plainly match to a line shows nothing rather than a guess. A
+  step is put under a person only when the meeting supports it — you, a
+  name the call or you gave that voice, or a name that was said or
+  invited; otherwise it is under **Someone on the call**, never a guessed
+  name.
   **Nobody took these** lists the things nobody put their name to,
 - **Decided** and **Still open**, when the meeting left any,
 - the screens captured, as thumbnails,
@@ -2812,7 +2972,12 @@ a word from its notes, or something that was said in it. Each meeting has:
   for), **People** (who was speaking, renamable by hand) and **Transcript**
   (everything that was said, in paragraphs). The transcript is cleaned up
   for reading: punctuation, false starts and "um"s tidied, and a word the
-  speech model misheard put right where the meeting makes it clear. Turn on
+  speech model misheard put right where the meeting makes it clear. A name
+  is only ever corrected to someone on the invite or the call, you, or a
+  word in your own vocabulary, and each name is spelt the same way all the
+  way through. Every change is checked on its own, so a doubtful one is
+  left out without losing the others, and a time or number keeps its value
+  ("eleven thirty" can become 11:30, never 12:30). Turn on
   **Show original** above it to see exactly what was heard; the notes are
   always written from the original,
 - the **⋯** at the top right: **Copy notes**, **Copy transcript**, **Show in
@@ -2844,7 +3009,51 @@ found.
 
 **Who was speaking.** Your microphone is you. The call's audio is everyone
 else, and Moe tells their voices apart and numbers them in the order they
-first spoke. A voice gets a name three ways: from the calendar invite, when
+first spoke.
+
+**A second look when the meeting ends.** Before the recording is deleted,
+Moe goes over it once more, on this Mac. It reads the words again from the
+whole recording at once rather than a few seconds at a time, so a word cut
+in two or a name said once in passing comes out right more often; where
+this second reading misses something the live transcript caught, the live
+words stay. Then it groups the voices again with a slower, more careful
+model, which keeps apart people the live pass ran together. That model is
+fetched quietly the first time you record a meeting (about 22 MB, never
+over a metered connection); until it has arrived, or on a Mac where it
+cannot run, the voices are grouped the way they were during the call. On a
+long meeting this second look adds a minute or two before the notes appear.
+
+**Names from the call.** On a Google Meet or Microsoft Teams call in Chrome
+(or another Chromium browser), and in the Zoom and Teams apps, Moe reads the
+call window while it records: who is in the call, and whose tile lights up
+as they talk. When the meeting ends it lines that up with the voices it
+heard, so the transcript, the notes and the action items say who said what
+by the names people have in the call. A voice is only named when the call
+showed one person speaking for most of it. When two people ended up sharing
+one voice, Moe splits it line by line wherever the call clearly showed who
+was talking, and names each part the same way; and a single line the call
+plainly shows someone else saying is given to them. A voice, or a part of
+one, that the call showed too briefly or never clearly keeps its number,
+with the likely people offered under **People** — Moe leaves it unnamed
+rather than guess. Moe also notes when each person joined: nobody is
+named for words said before they arrived, so a voice heard mostly before
+someone joined is not given their name, and when the start of a voice came
+before that person joined, that start is kept apart under a number of its
+own. Only people the call actually shows as people count: a name in the
+call app's menus, its chat list or the meeting's title is never taken for
+someone in the call, and a badge such as *Unverified* or *Guest* is never
+a name. A guest whose tile shows only a badge still counts as somebody
+talking, so their words are not handed to anyone else; they stay under a
+number for you to name. Screenshot captions call you "you", whatever name
+your account shows on screen. Names from the call are marked *from the call*
+there, and anything you choose under **People** wins. Moe reads the window
+the way a screen reader does: it needs **Accessibility** allowed for Memoe
+in System Settings › Privacy & Security, it never clicks, types or opens
+anything in the call, and what it reads stays on this Mac, in the meeting's
+folder. Keep the call in the front tab of its browser window: a call in a
+background tab cannot be read, and its voices are named the other ways.
+
+A voice also gets a name three ways: from the calendar invite, when
 one other person was invited and one other voice was heard; from the
 meeting itself, when someone says who they are or is spoken to by name and
 answers, and the line that shows it is really in the transcript; or from
@@ -2854,16 +3063,30 @@ same person on a laptop one day and a headset the next is still them — and
 uses the name in later meetings, marked
 *recognised by voice* under **People** so you can correct it. Moe only does
 this when the match is plain, so at first expect it to miss more often than
-it should and almost never to be wrong. The fingerprints stay on this Mac
+it should and almost never to be wrong: it compares how a voice sounded
+over the whole meeting with how the person sounds on average, it ignores a
+voice heard for only a few seconds, and when the call or the invite says
+who was there, it only considers those people. It learns a voice only from
+a name you gave it, or from stretches where the call showed that one
+person talking and nobody else. If what it remembers for someone stops
+agreeing with itself, as when two people were once mixed into one voice,
+the odd samples are set aside, not deleted, and a name that is too mixed
+to trust is not used until it is sorted out. The fingerprints stay on this Mac
 and are sent nowhere; **Remember the voices you name**, under Advanced on
 the Meetings page, turns it off, and **Forget every voice** clears what is
-kept. A name Moe is not sure of is not used, so a
+kept. A name Moe is not sure of is not used, so in the transcript a
 voice stays *Speaker 2* until something settles it, and your own choice
-always wins. When the invite lists the person, Moe uses the invite's
-spelling of their name — and not only in the list of people: the names on
-the invite, the names in the meeting's title and the people whose voices
-you have named are given to the transcription as the meeting starts, so
-they are spelled right in the transcript as they are said.
+always wins. The notes, the summary and the next steps never use a
+voice's number: a voice without a name is *someone on the call* there,
+and when you name it under **People** its name takes that place. When the invite lists the person, Moe uses the invite's
+spelling of their name — and not only in the list of people: your own
+name, the names on the invite (read from their email addresses when the
+invite shows only those), the names in the meeting's title, and the voices
+you have named who are on the invite are given to the transcription as the
+meeting starts, so they are spelled right in the transcript as they are
+said, short names included. A remembered voice who was not invited is left
+out, so their name is not written over words that only sound like it, and
+an everyday word is replaced by a name only when the two sound the same.
 
 **In a room.** A meeting around a table has no call audio: everyone arrives
 through your microphone. Moe tells the voices apart at the end, the same
@@ -2885,7 +3108,7 @@ off.
 
 **On loudspeakers.** Without headphones your microphone hears the other
 people too. Moe removes those repeats from the saved transcript, so what
-they said is written once, under them, and not a second time under you. Moe can tell when you are on headphones: then your microphone only hears you, and nothing you say is treated as a repeat of the call. On loudspeakers the repeats are taken out of the transcript in the recording panel as the meeting goes.
+they said is written once, under them, and not a second time under you. Moe can tell when you are on headphones: then your microphone only hears you, and nothing you say is treated as a repeat of the call. When it can tell the call is coming out of your Mac's speakers, it takes the repeats out from the start, including a line of yours that is mostly what someone on the call said a moment before, even when your microphone heard it a little differently. When you answer straight after someone, without a pause, your microphone can hear the two of you as one long stretch; Moe cuts their words out of it and keeps yours, rather than dropping the whole stretch. On loudspeakers the repeats are taken out of the transcript in the recording panel as the meeting goes.
 
 If Moe has never been allowed to read your calendar, the Meetings page
 offers it, *Moe can put people's names in your notes by reading who was
@@ -2945,6 +3168,115 @@ decisions and action items. What to keep is that part's decision, so "what
 did we agree with Dan on Tuesday" has an answer weeks later without a
 meeting dumping its whole transcript into your memory.
 
+### Sharing a meeting's notes
+
+You can send a meeting's notes to someone else: a colleague, a client, a
+person who missed the call. Sharing needs a Memoe account and is part of
+every plan.
+
+**Once, by hand.** On a meeting's page, press **Share…**. Type a name or an
+address under *Name or email address*: Memoe suggests the people on the
+meeting's invite, people you have shared with before, and your contacts if
+Memoe may read them. Add as many people as you like — press Return or type
+a comma after each, or paste a list — and **Everyone from the invite** adds
+everyone the meeting's invite lists except you. Each person gets their own
+email with their own private link, so stopping one person's share leaves the
+others'. Choose **What they get**:
+
+- **Summary**
+- **Summary and next steps** (the default): the summary, the action items
+  and what was decided
+- **Full notes and transcript**
+
+The recording itself is never shared. Press **Share** (**Share with 3**
+for three people) and it goes at once. The sheet then says how it went —
+*Shared with 3 · 1 could not be shared* — and anyone it could not reach
+stays in the list, marked, so you can press Share again.
+
+**What they receive.** An email from Memoe saying you shared meeting notes,
+with a button, **Open the notes**. Nothing about the meeting is in the email
+itself, not even its title. The notes are on a private page that only the
+link opens, and they appear when the reader presses **Show the notes**:
+they are stored encrypted, and the key that unlocks them is only in the
+link. Replying to the email reaches you. The link stops working after 30
+days, or as soon as you stop sharing. Every such email has a **Stop these
+emails** link: whoever uses it gets no more shared notes by email from
+anyone using Memoe. You are still told the meeting was shared.
+
+**When they use Memoe too.** If the address belongs to someone with a
+Memoe account, the notes also arrive in their Memoe, under Meetings ›
+**Shared with me**, and open on their Mac. You are not told either way:
+the share sheet says *Shared with* the address, whoever it belongs to.
+
+**Every time.** In the share sheet, **Every time** turns the share into a
+rule: **Every "Weekly sync"** (every meeting in that calendar series) or
+**Every meeting with them** (any meeting whose invite has their address).
+With several people, each person gets a rule of their own, which you can
+edit, pause or delete on its own. Choose what happens **When a meeting
+ends**: **Send after a 60-second countdown** or **Ask me each time**.
+
+**When a meeting ends.** If a rule matches, the notes panel says who the
+notes are about to go to — *Sending the notes to Dan Ross, Ana Li and 2
+others in 47 s* — with **Send now**, **Edit** (stops the clock and opens
+the share sheet with everyone in it) and **Cancel** (nothing is sent for
+this meeting). A rule set to ask shows *Share the notes with Dan Ross?*
+with **Send** and **Not this time**. Quitting Memoe during the countdown
+sends nothing. If your Mac sleeps during the countdown, it starts again
+from a full minute when the Mac wakes. If more than one rule matches the
+same person, the more specific one wins, and between equals the one that
+sends less.
+
+**The countdown only runs while you can see it.** It counts down only
+while the notes panel is open on your screen. If the panel folds back into
+the notch, your screen locks or your display sleeps, the clock holds where
+it was and carries on from there when the panel is back in front of you;
+if a meeting ends while the panel is folded, the countdown waits until you
+open it. If you close the notes panel, start another meeting, or another
+meeting ends while the countdown is running, nothing is sent: the
+meeting's page shows *Not shared yet: Dan Ross and Ana Li* with
+**Share…** (the share sheet, with them in it) and **Don't share**. The
+same happens when you are not signed in to your Memoe account when a rule
+matches: the shares wait on the meeting's page for you to send once you
+are. Opening the share sheet from there keeps each person at the level
+their rule shares; a paused rule adds nobody.
+
+**Shared with.** Under a meeting's title, *Shared with* lists everyone it
+went to, what they got and until when. **Stop sharing** ends the link at
+once: the page then says the share has ended.
+
+**Your rules.** Settings › Meeting Capture › **Sharing** lists every rule.
+**Add a rule…** makes one for **Meetings with someone**, **Meetings with a
+company** (anyone at a domain, such as acme.com) or **Meetings with a
+title**. Each rule's **⋯** menu has **Edit…**, **Pause** and **Delete**.
+
+**Notes shared with you.** When someone using Memoe shares a meeting with
+your address, it appears under Meetings › **Shared with me**, and a card in
+Memoe's inbox says who it is from, with **Open** to go there. A Mac you sign
+in to later gets the shares you already have too, a few minutes after one of
+your other Macs is next open. The first
+time a person shares with you, it is a request that shows the name they
+gave and the address their Memoe account signs in with: **Accept** (what
+they share comes straight in from now on), **Decline** or **Block**. A
+request comes with the usual email, so Decline takes the share out of
+Memoe but the link in that email still opens the notes until it runs out
+or they stop sharing; Block also stops their emails from then on. Open an
+accepted share to read the notes. They are read on your Mac and not kept
+on it, so a share that was stopped or ran out simply disappears.
+
+Settings › Meeting Capture › Sharing › **Shares sent to my address**:
+**Open in Memoe** (the default) puts them under Shared with me, and people
+you have accepted no longer email you as well; **Email only** keeps them
+out of Memoe and every share arrives by email.
+
+**Patient information.** On an account with a BAA, the first time you share
+by email Memoe reminds you once: notes sent by email leave Memoe, so make
+sure this person may see patient information. If Memoe cannot check your
+account at that moment, it reminds you anyway. It never stops you.
+
+You can make up to 30 shares a day (each person counts as one), and up to
+5 a day with the same person. If a share does not go through and you press
+**Share** again, it is the same share: the person gets one email, not two.
+
 ### The switches on the Meetings page
 
 Under **Advanced** at the bottom of the Meetings page: **Summarise with your
@@ -2952,7 +3284,8 @@ AI** (on; off, Moe keeps the transcript and writes no notes); **Keep the
 audio after the notes are written** (off: the audio is deleted once the
 notes are written, unless almost nothing was transcribed in a short meeting
 and the recording is the only evidence of why, which the meeting's page then
-says); **Send the notes to my Telegram when a meeting ends** (off, and
+says; a meeting that never got notes keeps its audio for 30 days, then it is
+removed too); **Send the notes to my Telegram when a meeting ends** (off, and
 greyed out until Telegram is connected); **⌃⌥M starts and stops a meeting**
 (off); **⌃⌥S takes a screenshot and ⌃⌥R records the screen, while a meeting
 is on** (on); and the **Folder** row.
@@ -2960,7 +3293,8 @@ is on** (on); and the **Folder** row.
 ### Privacy
 
 Nothing leaves your Mac unless summarising is on (then the transcript and
-screenshot captions go to your connected AI) or Telegram delivery is on.
+screenshot captions go to your connected AI), Telegram delivery is on, or
+you share a meeting (then only what you chose to share, encrypted).
 Recording is always visible (the red ring), always explicit, and the other
 people should be told; the consent sheet gives you a line to paste.
 
@@ -3062,9 +3396,12 @@ nothing while it is switched off.
 
 ### Reminders
 
-Anything you ask Moe to remind you about is said out loud and shown on the
-island when it comes due. This tab is where a reminder goes *besides* this
-Mac. **On this Mac** is always on. Under it, one row per chat app Moe can
+Anything you ask Moe to remind you about is shown on the island when it
+comes due, with the amber glow; press **Play** on it to hear it. It is not
+read out by itself. **Show reminders as Mac notifications**, on unless you
+turn it off, also puts it in Notification Centre as a banner with a sound;
+click the banner to open the reminder in Moe. This tab is where a reminder
+goes *besides* the island. **On this Mac** is always on. Under it, one row per chat app Moe can
 message you on, Telegram, WhatsApp, Slack and the rest: tick one and every
 reminder is sent there too, useful when this Mac is shut. A chat is offered
 once you have messaged Moe there at least once (that is how Moe knows which
@@ -3162,7 +3499,10 @@ all of it.
 
 **When you're asked.** The first time you connect something, Moe asks once:
 *Let Moe learn from Gmail and watch it for things you'd want help with?*,
-with **Yes** chosen for you and **Not now**. **Not now** changes nothing and
+with **Yes** chosen for you and **Not now**. A connection can take a few
+seconds to finish on the service's side; when you press **Yes** before it
+has, Moe waits for it, up to about fifteen seconds, rather than saying it
+couldn't record your answer. **Not now** changes nothing and
 asks once more a week later; after a second **Not now** the switch here is
 the way back. Sources you connected another way, or before this question
 existed, are asked about together in one question when you next open
@@ -3422,6 +3762,19 @@ bring things up on its own* switched off, because you asked for it, and it
 is sent to every chat you ticked under Running in the background ›
 Reminders.
 
+**It is a Mac notification too.** A reminder that comes due also appears
+as a notification from Memoe, with its words and the Mac's notification
+sound, so it reaches you with the island out of sight. That sound is the
+only one: the glow on the island is silent, and during a meeting the
+notification comes without it. Clicking it brings Moe forward with the
+reminder open, where **Play** reads it to you. The first time you set a
+reminder, your Mac asks whether Memoe may send notifications; if you said
+no, the island still has every reminder, and you can allow them later in
+System Settings › Notifications. Turn it off under Running in the
+background › Reminders, **Show reminders as Mac notifications**. Moe's own
+suggestions and follow-ups never become notifications, only reminders you
+asked for.
+
 A repeating reminder survives Moe being closed and the Mac being asleep: it
 fires once, the next time Moe is running. A one-off reminder does not wait
 for you: if the Mac is shut when its minute comes and is still shut two
@@ -3440,7 +3793,16 @@ occurrence goes at its normal time.
 With **Away**, a reminder set on this Mac fires from your cloud computer
 while the Mac is shut, at its minute, and reaches the chats you ticked; a
 reminder you set from your phone appears on this Mac as well. Whichever of
-the two is awake says it, never both. See [Away](#away-moe-when-your-mac-is-closed).
+the two is awake says it, never both. A reminder reaches your other side
+the moment it is made, so it goes off even if the side you asked on is off
+at the time; Moe tells you it is set only once both sides have it, and says
+so plainly if it could only save it on one. It goes to the chat you asked
+on (a reminder asked for in Telegram is said in Telegram) whichever side
+sends it. If your cloud computer can't get a reminder through to that
+chat, your Mac sends it there within a few minutes instead, rather than it
+being lost; if Telegram may already have shown it, it is not sent there a
+second time and appears on the island instead. See
+[Away](#away-moe-when-your-mac-is-closed).
 
 **When one of yours fails, Moe tells you, once.** If a reminder or
 routine you asked for doesn't work, a card comes to the island (and your
@@ -3546,7 +3908,8 @@ Pick the window at the top: **Today**, **This week** (the default) or **Last
   **Read** opens the conversation it came from.
 - **Things that stopped** — a job that failed, with the first line of the
   reason and whether Moe has already told you; an answer Moe gave up on
-  because nothing came back for minutes; and a handed-off job that did not
+  because nothing came back for minutes; a message Moe sent again because no
+  answer had started, *Moe asked again*; and a handed-off job that did not
   finish or never reported back.
 
 **Moe's own upkeep is folded away.** The jobs that keep Moe current run a
@@ -4199,7 +4562,8 @@ brain row, the account Moe thinks with, with *Working*, *Needs a sign-in*
 or *Starting…*. **Needs you** appears, in amber, when a connection has
 broken. **Yours** is what you have connected. **Your Mac** is the apps
 already here: Calendar, Reminders, Notes and Contacts first. **Popular** is
-Gmail, Google Calendar, Google Drive and the rest of the everyday services.
+Aggregate first, then Gmail, Google Calendar, Google Drive and the rest of
+the everyday services.
 **More on your Mac** is the rest of what this Mac holds. **Popular at
 work** is Slack, Notion, GitHub, Linear and their kind. **Everything else**
 is the rest of the catalogue, and a line under it says how many more a
@@ -4246,7 +4610,12 @@ from Notes and watch it for things you'd want help with?*, with **Yes** or
 
 ### The apps on this Mac
 
-These need no sign-in, only the macOS permission each one names:
+These need no sign-in, only the macOS permission each one names. Memoe never
+asks macOS for any of them on its own: until you turn one on it reads as not
+connected, with a **Turn on** button. Pressing it shows what Moe does with
+that app and what happens if you say no; **Continue** is when macOS asks,
+once, for that app alone. If you said no earlier, the row shows where to turn
+it on in System Settings instead.
 
 - **Calendar** — every calendar in Calendar.app, Google ones included.
 - **Reminders** — what you still owe people, and adding one when you ask.
@@ -4330,9 +4699,14 @@ the button, one line, *By signing in you agree to the Terms and Privacy
 Policy*, both linked. Signing in records nothing else: nothing you say is
 sent anywhere by it. If you connect nothing, you are never asked. While it
 runs, the sheet says which step it is on: *Signing you in with Google —
-finish in your browser…*, then *Setting up your connections account…*, then
-*Getting Moe ready to use your connections…*. If one fails it says which, in
-plain words, and that nothing was connected.
+finish in your browser…*, then, as soon as Google has answered, *Google
+confirmed it's you — setting up your account…*, then *Setting up your
+connections account…*, then *Getting Moe ready to use your connections…*.
+If one fails it says which, in plain words, and that nothing was connected,
+with **Try again**. Everything after Google's answer has about a minute and
+a half; if it takes longer, the sheet stops waiting and says so, with **Try
+again**. When you come back to Memoe from the browser and your account is
+already signed in, the sheet moves on by itself.
 
 **What you will see, and it is worth knowing in advance.** The permission
 screen Google shows you says *Composio* rather than *Memoe*. That is honest,
@@ -4417,6 +4791,29 @@ and Moe starts again at the top of the next hour or day; nothing
 is disconnected. Moe reads which plan you are on from your account, and if
 it cannot reach us it keeps using the answer it last got for up to a month,
 so a few days offline costs you nothing.
+
+### Aggregate, your company's money
+
+**Aggregate** is the first card under **Popular**. It keeps your
+companies' money in one place (bank accounts, cards, payments, invoices,
+bills, books, payroll and the cap table) and lets Moe answer questions
+about it: what is in the bank, what came in and went out this month, who
+owes you, what runway looks like. It cannot move money: nothing Moe does
+through it pays a bill, sends a payment or contacts anyone.
+
+To connect it, click **Aggregate**, then **Sign in**. Aggregate's own page
+opens in your browser; sign in to your Aggregate account (or create one
+there) and choose which companies and which kinds of data Moe may see. It
+is connected the moment you finish, and there is no key to copy. Your banks
+and other sources are connected inside Aggregate, not here.
+
+Moe reads from Aggregate without asking you each time. Anything that would
+change your records asks first, in the same dialog Moe uses before it sends
+a message: adding an entry or an invoice, recording a payment, editing or
+voiding a record, closing or reopening a period, checking a balance live at
+the bank (which Aggregate bills per check), drafting a card to share, or
+starting a new bank connection. **Disconnect…** stops Moe reading it; your
+Aggregate account and everything in it stay as they are.
 
 ### GitHub, and the code on this Mac
 
@@ -4528,8 +4925,25 @@ while this Mac is awake; asleep, your message waits, unless you have
 [Away](#away-moe-when-your-mac-is-closed), where your cloud computer answers
 instead and it is the same conversation.
 
-Seven rows: **Telegram**, **WhatsApp**, **Signal**, **Slack**, **Discord**,
-**LINE** and **Email Moe**. The page groups them as *You can reach Moe
+A chat that has been quiet for six hours starts a fresh conversation with
+your next message. Nothing is said about it: Moe still knows what you
+talked about lately, on any device, and can look further back when you
+mention something older. Keeping each conversation short is what keeps
+replies quick, and, on a brain you pay for by use, cheap.
+
+**Carry on where you left off.** With [Away](#away-moe-when-your-mac-is-closed)
+on, say *"continue what we were doing on my Mac"* on Telegram, WhatsApp or a
+text, and Moe picks up your latest conversation from the Mac, reads its last
+few messages, and carries on; what you say next joins that same conversation,
+so the Mac shows it as one. Name it if it was not the latest: *"pick up the
+lease letter from my Mac"*. It works the other way round too: at the Mac, say
+*"pick up what we were doing on Telegram"*, and Moe carries on from it in the
+chat you are in. Moe reads only the last dozen or so messages, so carrying on
+stays quick and cheap on any brain; for anything older, ask about it and Moe
+looks it up. It is never done in a group chat.
+
+Eight rows: **Telegram**, **WhatsApp**, **WhatsApp agent**, **Signal**,
+**Slack**, **Discord**, **LINE** and **Email Moe**. The page groups them as *You can reach Moe
 here* (connected), *Pick how you want to reach Moe* or *Also possible*, and,
 at the top in amber, *Waiting to be let in* when somebody has knocked.
 
@@ -4572,6 +4986,56 @@ Moe. Read the warning first: linking a device is against WhatsApp's terms,
 accounts have been banned for it, and the link drops every few weeks and
 needs scanning again. Because it is a link to your phone, it stays on the
 Mac that scanned it and cannot move to your cloud computer.
+
+### WhatsApp agent
+
+WhatsApp lets you make an AI agent of your own inside WhatsApp, and Moe can
+be that agent. Nothing is linked and nothing has to be scanned again later.
+It is not offered on an account with a BAA (see [Patient
+information](#patient-information)).
+
+1. In WhatsApp, go to **Settings › Agents** and create an agent. Give it any
+   name you like, Moe for example. WhatsApp opens a chat with it.
+2. In that chat, tap the agent's name, then **Chat info › API key**, and copy
+   the key.
+3. In Memoe, choose **Connect** on the **WhatsApp agent** row and paste the
+   key. Memoe checks it with WhatsApp straight away: if WhatsApp doesn't
+   accept it, you're told at once, so copy the whole key and paste it again.
+4. Send the agent a message in WhatsApp. Moe reads it, shows you it is
+   typing, and answers in the same chat.
+
+Things to know before you connect it:
+
+- **Agent chats are not end-to-end encrypted.** Your ordinary WhatsApp
+  chats are, but WhatsApp says messages to and from an agent are not, so
+  WhatsApp can read them. Don't send anything there you wouldn't send over
+  email.
+- Only you can talk to it. WhatsApp lets an agent chat with the person who
+  made it and no one else, so friends cannot message your Moe this way.
+- It comes through Moe's cloud, so this Mac has to be signed in to Memoe.
+  Moe answers while this Mac is awake, or from your cloud computer if you
+  have [Away](#away-moe-when-your-mac-is-closed). A message sent while
+  neither is on waits and is answered when one is.
+- Moe answers what you send after you connect it, not the messages that
+  were already in the chat.
+- Voice notes are written out and answered like typed messages when your
+  chats go through your cloud computer.
+- Documents are read: send a PDF or a text file (a note, a CSV, a
+  Markdown file) and Moe reads its text, with any caption you add, up to
+  about thirty thousand characters and files up to 10 MB. A scanned PDF has
+  no text to read. Other files, such as Word documents and spreadsheets,
+  can't be opened there yet, and Moe tells you so.
+- Moe can't see photos, videos or stickers sent there yet, and tells you
+  so instead of ignoring them. Describe the photo, or send it as a PDF.
+- WhatsApp limits how often an agent can write, about twelve messages a
+  minute, so a very long answer can arrive in pieces.
+- The key is kept by Moe's cloud, locked, and is never shown again. If you
+  make a new key in WhatsApp, the old one stops working, and the row asks
+  you to paste the new one. **Disconnect** on the row removes the key from
+  Moe; you can delete the agent in WhatsApp too.
+- If another program is using the same agent's key, only one of them can
+  read its messages. Moe steps back and tries again by itself; remove the
+  key from the other program.
 
 ### Signal
 
@@ -4641,6 +5105,8 @@ that needs this Mac signed in to Memoe, and the row says so until it is.
 ### Email Moe
 
 You can have an email address of your own for Moe: `yourname@in.moebot.app`.
+It is not offered on an account with a BAA (see [Patient
+information](#patient-information)).
 **Choose my address** takes a name, and from then on you write to Moe at
 that address from your usual email and Moe answers in the same thread, from
 that address. The row shows the address with **Copy address**, and
@@ -4689,6 +5155,43 @@ thread. Resend, the service that receives and sends the mail, keeps a copy
 of received mail in its own records. This address is separate from
 connecting your own Gmail, which lets Moe read and send from *your*
 address; neither affects the other.
+
+### Text Moe
+
+You can text Moe from your phone, from its ordinary Messages app, at
+Memoe's own phone number; Moe texts back. Nothing needs installing on the
+phone. **Text Moe** appears in Connections once it is available where you
+are; if you don't see it, it isn't offered to your account yet. At first it
+works with phone numbers in the US and Canada. It is not offered on an
+account with a BAA (see [Patient information](#patient-information)).
+
+**Add my phone** asks for your mobile number and texts it a 6-digit code;
+type the code into Memoe and your phone is linked. The code lasts ten
+minutes and five wrong tries end it; **Add my phone** again sends a new
+one. From then on, a text from that phone to Memoe's number reaches your
+Moe, on your Mac or your Away computer, whichever is answering, in a
+conversation of its own, and Moe's answer comes back as a text. The row
+shows the number to text, with **Copy number** so you can save it as a
+contact, and **Change phone…** links a different phone instead; one phone
+per account. **Disconnect** unlinks it, and texts from it are no longer
+read.
+
+**Only your phone gets in.** A phone is linked only by typing back the code
+it was sent, so nobody can link a number they don't hold. If a phone number
+changes hands and its new owner links it, it leaves your account. A text
+from a phone nobody has linked is not read; the sender is told, at most
+once a day, how to start.
+
+**STOP and HELP.** Reply **STOP** to Memoe's number at any time and it
+sends you nothing more, not even Moe's answers, and your texts aren't read
+until you reply **START**. **HELP** tells you what the number is and how to
+stop. Your carrier's message and data rates may apply.
+
+**Keep it short.** A text is plain words: Moe's formatting is removed, a
+long answer arrives as a few texts, and pictures you send are not seen.
+Moe sends at most 150 texts a day to one phone. Your texts with Moe are
+kept like any chat's, and Twilio, the service that carries the texts,
+keeps its own record of them.
 
 ### Strangers wait for you
 
@@ -4744,7 +5247,8 @@ whole of it is under [Away](#away-moe-when-your-mac-is-closed).
 
 When your chats go through your cloud computer, you can send Moe a voice
 note instead of typing: a Telegram voice message, audio file or round video
-message, or a WhatsApp Business voice note. Moe's cloud turns it into
+message, a WhatsApp Business voice note, or a voice note to your WhatsApp
+agent. Moe's cloud turns it into
 words and Moe answers them the way it answers anything you type. Moe knows
 it was a voice note, so it can say so if it misheard.
 
@@ -4815,6 +5319,43 @@ out, a message from you still wakes it and is answered; scheduled checks
 wait for your Mac until the 1st, and we send you one email to say so. When
 the cloud voice or hearing runs out, Moe uses your Mac's own voice and ears
 until the 1st.
+
+**When a limit is reached, Moe says so.** It tells you which allowance is
+used up, with its number, and when it comes back, in your own time: for
+example, "You've used today's 200 app actions. They come back at 7:00 PM."
+Calls to your connected services count by the hour and by the day, and come
+back at the top of the hour and at midnight UTC. Nothing is disconnected
+when that happens, and Moe never says a connection is down because of it.
+If a larger plan raises the limit, Moe names the plan and what it gives;
+on your Mac the card has an **Upgrade** button that opens Settings ›
+Upgrade (Settings › Away once you have a plan), and in Telegram or another
+chat Moe adds the link to the pricing page. Checks Moe runs on its own
+schedule may use only half of each hour's and each day's calls, so what
+you ask for yourself still goes through after a busy day of background
+checks.
+
+**Background checks spend as little as they can.** A connected service
+that had nothing new is checked less often each time — after ten minutes,
+then twenty, then every half hour — and back to every few minutes the
+moment something arrives. Only one of your Mac and your cloud computer
+checks at a time: your Mac while it is awake, your cloud computer while it
+sleeps, and a Mac that wakes partway through never repeats what the cloud
+computer just read. Your cloud computer has its own access to your
+connected services, so its checks are counted as its own. Once the day's
+background share is used up, every background check — the inbox reads,
+the watches you set up, the nightly learning — stops until it comes back
+rather than trying again every few minutes, and a service it can't check is
+left quietly until something changes. A watch on a connected service follows
+the same rules: checked less often while nothing changes, and not repeated by
+your Mac when your cloud computer has just checked it.
+
+Background checks think with the cheapest model your own provider offers,
+whichever provider that is, including a Claude or ChatGPT plan. So does the
+summary that keeps a long conversation going: when a conversation grows past
+about 80,000 tokens, its earlier part is folded into a summary written by
+that cheapest model, not by the one you chose. On a Claude plan, Claude keeps
+its own conversation short and none of this applies. On a custom or local
+endpoint there is no cheaper model to choose, so your own model writes it.
 
 **What a plan does not buy is the thinking.** Moe uses your own Claude or
 ChatGPT plan, or your own key, on your Mac and on your cloud computer. That
@@ -4916,14 +5457,27 @@ what it thinks with*, *Moving your memories*. Each ticks off as it is done.
 There is no percentage, because there is nothing honest to work one out
 from. It takes a few minutes; keep the window open while it works, and if
 it is interrupted you can pick up again from here with nothing lost. The
-island tells you when it starts and when your machine is ready. The list
+island tells you when it starts, when it is waiting for you to add it, and
+when your machine is ready. The list
 and **Stop** are all the page shows while it works; your devices, what it
 thinks with and the rest are behind **More** at the foot of the page, as they
 are on every Away screen, and nothing about the setup asks you to compare or type a code.
 
-Nothing is typed into the machine and nothing is typed off it: no pairing
-code to carry, no message to send to a bot. The code shown on the screen
-is the fingerprint of the pairing, there so you can see it happen. Your
+**Right after you pay, nothing to press.** If you paid on the page this Mac
+opened, and that page brought you back to Moe, the setup that starts next
+finishes by itself: your cloud computer is added to this Mac the moment it
+answers, and the island says *there's nothing you need to do*.
+
+**Otherwise, one press is yours.** When the plan was paid some other way, a
+setup is started again later, or your account has a BAA, your cloud computer
+waits for you when it answers, at *Introducing it to this Mac*: the page
+shows *Your machine answered* with **Add this machine**, and the island says
+*Your cloud computer is ready to add — open Settings › Away*. Adding it gives
+it a copy of your memory and your connections; press it only when you have
+just started setting up your cloud computer. Nothing is typed into the machine and
+nothing is typed off it: no pairing code to carry, no message to send to a
+bot. The code shown on the screen is the fingerprint of the pairing, there
+so you can see it happen. Your
 cloud computer collects the keys and pulls your conversations; that first
 pull happens inside your next message, so give the first reply time.
 
@@ -4940,6 +5494,19 @@ and we're on it — it's ticket #12. Nothing you've set up is lost, and you
 don't need to do anything*, with the same emails as any report. If the
 report could not be sent, the page says plainly that nobody has been told,
 and **Tell Moe about this…** opens Chat so Moe can report it for you.
+
+**The waiting list.** Every cloud computer is one person's, and once in a
+while they are all taken at the moment you pay. Then you are on the waiting
+list, and the top of the Away page says so: *You're on the waiting list.
+We'll set up your cloud computer soon and let you know. Nothing is charged
+until it's ready.* Nothing is wrong and nothing is reported; there is no
+ticket, no notice on the island and no email about it. You are **not
+charged while you wait**: what you paid is refunded straight away, and your
+plan starts, and is billed from, the day your cloud computer is ready. People
+are served in the order they joined, and when yours is ready you get one
+email, *Your cloud computer is ready*; open Memoe and it finishes the setup
+by itself. **Check again** on the card asks now. **Cancel my plan** ends the
+plan at once and costs nothing.
 
 **A setup that has stopped carries on by itself.** *You don't need to do
 anything* is meant literally: while the page says *We've stopped*, Moe goes
@@ -5182,7 +5749,8 @@ what you said at the notch and answers from it, and what you say on
 Telegram appears on the Mac in the same thread. Either Moe can look up what
 was said on the other — ask at the notch "what did I tell you on Telegram
 yesterday?", or on your phone "what did we decide on the Mac on Tuesday?",
-and it searches both. A chat on Telegram that has been quiet for six hours
+and it searches both. Say "continue what we were doing on my Mac" and it
+carries on from there, in the same conversation. A chat on Telegram that has been quiet for six hours
 starts a new conversation next time, as the notch does. Your memory, sealed under a
 key only your devices hold, so a fact saved at the notch is known on
 Telegram after the next sync and a fact deleted on one is gone on the
@@ -5299,13 +5867,15 @@ connected stay exactly where they are.
 
 ### Emails about your account
 
-There are thirteen, and they are the only ones we send that you did not ask
+There are fourteen, and they are the only ones we send that you did not ask
 for. Each goes to the address you signed in with, each is a short message
 rather than a receipt, and every one of them can be replied to; a reply
 reaches a person.
 
 - **Welcome to Memoe**, once, when signing in with Google makes your account.
 - **You're on Away** (or Away+), when a payment goes through.
+- **Your cloud computer is ready**, if you were on the waiting list, when it
+  is; your plan is billed from that day.
 - **You're now on Away+** (or Away), when you move between the two plans.
 - **We couldn't take this month's payment**, if a card is declined. Sent
   once, not on every attempt.
@@ -5390,12 +5960,79 @@ One page, in this order:
   what you say and Moe's replies go through speech services in the cloud;
   off, Moe hears and speaks on this Mac alone. The line under it says which
   is true right now.
+- **Times our staff opened your cloud computer** — only on a paid plan.
+  Each time someone on our staff opens your cloud computer, it is recorded
+  and shown here, whether they open a console on it, run a single command
+  on it or copy a file from it; several within a few minutes show as one
+  time. It is how our rule of not looking is kept honest. It
+  says *Never.* when nobody has, or how many times and when most recently,
+  with **Show each time** listing the date and time of each. *Not available
+  yet.* means it can't be shown to you yet. There is nothing to switch.
+- **Patient information** — two lines about this Mac and your AI, and a
+  link to this page. See [Patient information](#patient-information).
 - **Documents** — the Terms of Service and the Privacy Policy, each with
   **Open** and the version you accepted and when, *You accepted version
   2026-11-12.1 on …*, or *Not accepted yet. You're asked when you sign in or
   upgrade.*
 - **Delete my account** — only while this Mac is signed in.
 - **Erase Memoe from this Mac**.
+
+### Patient information
+
+Memoe can be used by teams who talk about patients, with every feature on.
+Whether that is safe depends on two things that are yours to choose, and
+this group in Settings › Privacy shows both. Nothing here turns anything
+off; a line only tells you when something needs your attention.
+
+- **Your Mac's disk is encrypted** — whether FileVault is on. Your
+  meetings, their transcripts and what Moe remembers are stored on this
+  Mac, so with FileVault off the line asks you to turn it on in System
+  Settings › Privacy & Security. If Moe can't tell, it says so rather than
+  guessing.
+- **Your AI** — what you say to Moe goes to the AI you chose in Settings ›
+  Brain. Signed in with a Claude or ChatGPT plan, the line is a warning:
+  it is covered only if your plan includes a business associate agreement
+  (BAA) with Anthropic or OpenAI, and personal plans don't. With a key, it
+  is covered when you have a BAA with that company. Either way, if you
+  talk about patients without a BAA, that is your responsibility, not
+  Memoe's. Nothing is turned off. A model on this Mac sends nothing to an
+  AI company.
+- **Using Memoe with patient information** — **Read** opens this section.
+
+On a paid account with a BAA, Moe's premium voice comes from a service
+covered by the BAA — the same one behind premium hearing — so the cloud
+voice keeps working, without asking and without a warning. It sounds a
+little different from the premium voice on other accounts; your monthly
+allowance is counted the same way. An older version of Memoe speaks with
+the voice on your Mac instead until it is updated.
+
+On an account with a BAA, **Email Moe is not offered**: the Email row in
+Connections reads *not offered on an account with a BAA — the mail service
+it runs on signs none*, no address can be chosen, and mail to an address
+chosen before the BAA is not delivered and gets no answer. The emails we
+send you about a problem report carry its number and nothing you or we
+wrote about it: *Fixed — #12*, with the details given another way if you
+reply.
+
+**Text Moe is not offered** on an account with a BAA either: its row reads
+*not offered on an account with a BAA — the texting service it runs on
+signs none*, no phone can be added, a text from a phone added before the
+BAA is not read and gets no answer, and Moe texts nobody. Nor is a
+**WhatsApp agent**: WhatsApp signs no BAA and those chats aren't end-to-end
+encrypted, so no key can be added, an agent added before the BAA is no
+longer read, and Moe writes nothing to it.
+
+When your account's BAA ends, all of this lifts at once: Email Moe, Text
+Moe and a WhatsApp agent are offered again, and the premium voice is the
+usual one. Cancelling the HIPAA add-on ends the BAA the moment you confirm,
+not at the end of the month you have paid for; the add-on's $5 simply runs
+out then, with nothing more charged and nothing refunded. To be covered
+again, accept the BAA again.
+
+Meeting audio is not kept forever. When a meeting's notes were never
+written, its recording is kept for 30 days so the notes can be written from
+it, then removed; the transcript stays. Turn on **Keep the audio after the
+notes are written** on the Meetings page to keep recordings instead.
 
 ### Terms and Privacy Policy: when you agree, and to what
 
@@ -5604,11 +6241,25 @@ reports', then ask me again and I'll write it then.* Turn it on and ask
 again, and the report is written and sent. Turn the switch off again and
 nothing more is sent; what was already sent stays with us.
 
+Reports go only from a Mac signed in to a Memoe account, so nobody else can
+send them in your name. With the switch on and this Mac not signed in, the
+switch says so, with **Sign in with Google** beside it; signing in there
+connects nothing and turns nothing else on, and the switch's yes goes with
+it to your account. Ask for a report before then and Moe sends nothing and
+tells you: *This Mac isn't signed in to a Memoe account, so I couldn't send
+the report; reports only go from a signed-in Mac, so nobody else can send
+them in your name. To send it, open Settings › Privacy and press 'Sign in
+with Google' beside 'Let Moe send problem reports', then ask me again. Or I
+can write it up for you to email to hello@moebot.app yourself.* If you take
+the email, Moe shows you the report or puts it in a draft in your own mail
+app, for you to read and send; it never sends it for you.
+
 ### Some things we notice without you
 
 If you are on a paid plan, a few things raise an alarm with us by
 themselves: you paid and your cloud computer has no machine yet, after
-about a quarter of an hour; your machine will not stay up; nothing has
+about a quarter of an hour (unless you are on the waiting list, which is not
+a fault); your machine will not stay up; nothing has
 synced between your devices for a whole day; or setting up your cloud
 computer stopped on our side. Each of those opens a ticket in your name by
 itself, and you get the same emails as any report, *We're on it* and
@@ -5652,7 +6303,8 @@ that came inside the new Memoe instead, keeping everything of yours.
 Which Memoe this is, what it is built on, and the way out. At the top,
 **Memoe 0.3.x** with the **Beta** chip beside it, and one line on updates:
 *Keeps itself up to date: a new version is downloaded quietly, and Moe asks
-before restarting to install it.* A copy built from the source between two
+before restarting to install it.* To look for a new version now, press
+**Check for Updates…** here, or choose it from the Memoe menu. A copy built from the source between two
 releases has the last release's version number, so it adds one more line,
 *Not the published release: built from commit …*, and a problem report
 from it says *unreleased build* beside the version. Under that, what beta
@@ -5733,6 +6385,314 @@ conversation lives in the page until you close the tab. The privacy page
 says exactly what leaves your browser.
 
 ## Change log
+- **unreleased (2026-12-09)** — Services offers its sixty-six sign-in services again, and Connect on any of
+  them works. The Hermes pin to upstream v1.0.0 (a95b46d004) took Hermes's MCP catalog and `hermes mcp
+  install` away (upstream #148223), so a Mac on that pin listed one service and Connect answered "Run
+  `hermes mcp --help`" — on Aggregate first. Moe now carries the catalog (`connectors/mcp-<name>.yaml`,
+  the fork's last copies from 769e0c1793), and `connect.sh` writes each server's block in one
+  `hermes config set mcp_servers.<name>` (`hermes-catalog.py --server-config`: the url, OAuth or bearer
+  header, a pre-registered client, the curated tool filter), then signs in with `hermes mcp login` as
+  before. Nothing asks a question on stdin. `scripts/test-connections.sh`. Needs a release.
+- **unreleased (2026-12-09)** — The Memoe account's Google sign-in no longer hangs on "Signing you in with Google". The sheet says *Google confirmed it's you — setting up your account…* the moment the redirect arrives (`GoogleSignIn.run(onRedirect:)`, `AccountStep.confirmed`); everything after it (code exchange, `CloudSync.signIn`, the connections project, the brain's reload) runs under one 90 s limit (`ConnectFlow.accountLimit`) that ends in a failure with **Try again**; the key for agreeing and the sign-in acceptance are made in the background after sign-in returns for the Connect sheet only (`signInAccepting(consentInBackground:)`; the Away, plan and Privacy sign-ins, whose next step is an agreement, keep them inline); and when Moe comes back to the front with the sheet still on the sign-in and the Mac already enrolled, the sheet moves on (`ConnectFlow.appBecameActive`, `finishAccount`). Each step's start and end is logged.
+- **unreleased (2026-12-09)** — The first **Yes** to "Let Moe learn from Gmail…" right after connecting no longer fails with "Couldn't record that. Nothing changed.": `consent.sh grant` refuses a name Hermes's `gatherable` list does not have yet (exit 2, "is not a connector"; a Composio service is listed only once its account reads connected, and the list is asked afresh, under a 10 s alarm, on every grant — reproduced on a scratch home). The connect question's grant now retries that refusal quietly for up to 15 s, pausing 1–5 s between tries (`BackgroundLearning.setPatiently`); any other failure is shown at once.
+- **unreleased (2026-12-09)** — Automatic meeting screenshots can no longer keep an unrelated or private screen. The caption reply now leads with a verdict, `KEEP: <line>` or `SKIP`, and anything without a clear KEEP is nothing (`CaptureCaption.read`), so an automatic still is deleted; on 2026-12-09 the model explained instead ("This screenshot is a … search, so it doesn't relate to the meeting") and that explanation became the caption of a private photo screen. Automatic stills and clips now capture only the call window whatever the scope setting (`CaptureTrigger.scope(chosen:)`), choosing a browser window only when its title is a call's (`CallWindowPick`), and are skipped and logged with no call window on screen, never falling back to the front window or the whole screen. Settings › Meeting Capture now reads "What the pictures you take show".
+- **unreleased (2026-12-09)** — Hermes's failed-turn notices are errors in every meeting request (captions, notes, readable-transcript edits, recaps): `HermesMeetingBrain.complete` throws on a reply that matches `HermesErrorReply` (the edge's `_FAILED_TURN` list, every whole-message template under `gateway.errors` in the pinned `locales/en.yaml`; `HermesErrorReplyTests` walks that block). On 2026-12-09 two screenshot captions were "⚠ Processing completed but no response was generated…" word for word. A failed caption is asked once more after 5 s and stays owed to the backfill before the notes.
+- **unreleased (2026-12-09)** — Claude sign-in: the code box appears as soon as the sign-in page opens,
+  beside its link, instead of waiting to recognise Claude Code's "Paste code here" prompt — a reworded or
+  redrawn prompt left people holding a code with nowhere to put it. A code pasted before the tool is ready is
+  held and typed exactly once (at its prompt, once its output goes quiet, or after 3 s); a token that arrives
+  with nothing pasted still finishes the sheet by itself, and the log says which way it finished.
+  `ClaudeSignInCodeBoxTests`, `scripts/test-signin.sh`. Needs a release.
+- **unreleased (2026-12-09)** — Aggregate (the owner's finance server, app.aggregate.finance/mcp) is a
+  first-class connection, pinned as the first card of **Popular** ahead of Google
+  (`ConnectionsCatalog.pinnedPopular`). It is Moe's own catalog entry, `connectors/mcp-aggregate.yaml` in
+  Hermes's manifest format, which `connect.sh` installs like every catalog server (below) and signs in
+  with native MCP OAuth: Aggregate publishes protected-resource
+  metadata and Dynamic Client Registration, so nothing is shipped and no key is pasted. The send gate files
+  all 43 of its tools by name (`SERVER_TOOLS`): 27 reads run, the 13 writes plus `refresh_balance`,
+  `share_answer` and `connect_source` ask. Its mark is Aggregate's own brand favicon, bundled. Needs a
+  release.
+- **unreleased (2026-12-09)** — HIPAA add-on: **cancelling ends the BAA at once** (owner decision 2026-12-09:
+  "When you cancel, it should be canceled"). Stripe still runs the add-on to the end of the paid month
+  (`cancel_at_period_end`, no refund, no further charge), but the webhook that reports the cancel now has
+  `moe_auth.baa_settle` clear a click-through `baa_signed_at` and end every standing acceptance
+  (`ended_reason` 'cancelled'), so Email Moe, Text Moe, the WhatsApp agent and the voice grant lift
+  immediately; the final `customer.subscription.deleted` and a "Renew" in the portal sign nothing until a new
+  acceptance. An admin-recorded BAA is still the admin's to end. A migration-time pass settles accounts already
+  cancelling. BAA version fbeb7b7303fe0288 (section 6.2(a) rewritten; older versions stay published). The admin
+  shows `cancelled` (not "BAA owed") and "BAA ended <date> (cancelled)"; `GET /v1/billing` keeps `awaiting_baa`
+  + `cancel_at_period_end` for older Macs. The Mac's confirmation and row say the BAA ends now (needs a release).
+- **unreleased (2026-12-09)** — A Mac whose Hermes is a seed at an older pin now moves to the pinned Hermes
+  when the new Memoe launches, even when the pin changes what the venv contains: the installer lays the seed
+  inside the app (code, venv and tool store replaced; config, `.env`, sign-ins, sessions, memories, skills and
+  plugins kept; the old one put back if the new one will not start). The day-long "not retried" record now
+  includes which seed the app carries, so a newer build no longer sits out a failure an older build had; the
+  move waits for the conversation to be quiet before it starts and before the gateway restarts; the installer
+  says why it passed a bundle over; and an exported `CDPATH` no longer breaks the seed scripts. Measured
+  end to end on a scratch home: 769e0c1793 → a95b46d004 in 23 s. Needs a release.
+- **unreleased (2026-12-09)** — HIPAA add-on, from the owner's first real purchase and cancel: one press of
+  **Cancel…** and its confirmation now shows the cancellation at once, from `POST /v1/billing/hipaa/cancel`'s
+  own answer (`HIPAACancellation`, `HIPAAAddon.applying`) rather than a `GET /v1/billing` read that can come
+  before Stripe's webhook — the cause of "the first press didn't cancel" (production log: two cancels at
+  14:24:07 and 14:24:13, both 200; Stripe had cancelled on the first). The row and a banner say *Cancelled —
+  your $5/month stops; the add-on and your BAA stay on until <date>, then end.*, and the confirmation names the
+  date. The add-on's payment page is no longer Away's: memoe.app/thanks?plan=hipaa and
+  /checkout-cancelled?plan=hipaa show the add-on's own words (payment received, BAA in effect, where to see it,
+  how to cancel), and open `moe://hipaa?status=…` — a host of its own, so an older Moe ignores it — which brings
+  Settings › Privacy forward and reads the add-on until it shows; `AwayStarter.checkoutReturned` ignores it, so
+  it never starts Away's payment watch nor lets a setup finish by itself. Needs a release for the Mac half.
+- **unreleased (2026-12-09)** — Reminders as Mac notifications: a due reminder the person asked for
+  (`InboxGate` `askedFor` or `unattributed`) is also posted through `UNUserNotificationCenter`
+  (`ReminderNotifications`, `ReminderNotifier`), with its words, the default sound (none during a meeting)
+  and the card's id, once per card. Permission is asked when the brain reaches for `cronjob*`, when a reminder
+  arrives, or when the switch is turned on, never at launch; a process that is not a bundled app gets no poster.
+  Clicking opens the card (`openNotice`). New setting `reminderNotifications`, on by default, under
+  Running in the background › Reminders. The docs no longer say reminders are said out loud. Needs a release.
+- **unreleased (2026-12-09)** — Away setup is seamless after payment: a claim finishes without **Add this
+  machine** only when the run started by itself straight after a payment this Mac saw complete through its own
+  checkout (opened here → `moe://checkout?status=success` → the plan read paid), the claim is vouched, the first
+  for that payment and inside the offer's 15 minutes, and `GET /v1/tenant` says no BAA
+  (`AwayStarter.afterClaim(ClaimContext)`). A tier the edge reports alone, a success link alone, a relaunch, a
+  retry, a BAA account and an unread BAA all still ask. When a run nobody pressed waits for the press, the island
+  says *Your cloud computer is ready to add — open Settings › Away*; *nothing you need to do* is said only for a
+  run that will finish by itself. Needs a release.
+- **unreleased (2026-12-09)** — WhatsApp agent: a pasted key is checked with WhatsApp before it is kept
+  (`GET /updates?timeout=0&limit=1`; a 400/100 or 401 is refused at once with `whatsapp_key_rejected` and
+  WhatsApp's own words for where the key is; a throttle or outage keeps the key, `checked: false`; a BAA
+  account is refused before WhatsApp is asked). Documents sent to the agent are fetched on its key and read
+  on the edge (`documents.py`: text types decoded, PDFs by pypdf in a child process with wall, CPU and memory
+  bounds; 10 MB, 30,000 characters) and delivered as text; the file is kept nowhere. Photos still arrive as
+  a line, now saying what does work. The 12-a-minute send pace is WhatsApp's documented limit, not ours, so it
+  stays. `MOE_EDGE_WHATSAPP_AGENT` is on in production (checked 2026-12-09). Needs `./scripts/deploy.sh edge`.
+- **unreleased (2026-12-09)** — Meeting sharing on in production: share mail goes by SES whenever SES's
+  credentials are set, whatever `MOE_EDGE_MAIL` says (the rest of the edge's mail stays on Resend), from
+  `MOE_EDGE_SHARE_MAIL_FROM` (default `Memoe <moe@memoe.app>`, the verified SES identity). The edge reads SES
+  GetAccount and refuses shares while the account is in the sandbox or unreadable, so sharing turns on by
+  itself when AWS lifts it. A share arriving puts a card in the inbox with **Open**; a Mac enrolled after a
+  share arrived is caught up by another Mac of the account, which seals the key on
+  (`meeting_share_catch_up`, `POST /v1/shares/inbox/{id}/envelopes`); a failed BAA lookup now shows the
+  patient-information warning instead of hiding it. Needs `./scripts/deploy.sh edge` and a release.
+- **unreleased (2026-12-09)** — Compression summaries on the cheapest tier: `auxiliary.compression` is now pinned
+  by `apply_background_aux_tier` (configure-hermes.py `CHEAP_TIER_AUX_TASKS`) to the provider's cheapest model
+  from model-tiers.json, on every provider with an entry (Claude API key or setup token, OpenAI key, ChatGPT plan,
+  OpenRouter, Gemini, xAI); before, every 80k compaction ran on the person's main model, billed per call on a key.
+  Not on the Claude Code CLI brain (it compacts itself), not over the DeepSeek lane or a value the person set; a
+  custom or local endpoint has no entry and stays on its model. The 80k trigger and the 6-hour rule are unchanged.
+  The away machine is not covered yet: its brain applier removes the root `auxiliary` block. Needs a release.
+- **unreleased (2026-12-09)** — Settings › Voice offers AssemblyAI's 23 English library voices under
+  *Premium — covered by your BAA* on an account with a BAA (the pane asks the edge's `GET /v1/tenant`), in
+  place of Inworld's three, which nobody on such an account would hear. One saved Premium voice serves both
+  vendors: an Inworld socket given an `aai-` voice speaks Clive, an AssemblyAI socket given an Inworld voice
+  speaks Cloyd (the default when nothing is chosen; the owner's pick by ear, 2026-12-09). Each AssemblyAI voice has a Kokoro twin of the same
+  sex and accent. Needs a release.
+- **unreleased (2026-12-09)** — Premium voice for accounts with a BAA: the edge now mints an AssemblyAI
+  text-to-speech credential (TTS-1.1, covered by the signed AssemblyAI BAA, owner's decision) instead of
+  refusing with `baa_on_device_voice`, for a Mac that sends `vendors` with its voice request; the grant names
+  its `vendor`. Same allowance, floor and throttle as Inworld. Older Macs still get the 403 and speak with
+  Kokoro. The Mac gains an AssemblyAI TTS session beside Inworld's, chosen by the grant's vendor. BAA Exhibit A
+  now lists AssemblyAI as carrying spoken-reply text (new version a6896271cd0d68f7). Needs
+  `./scripts/deploy.sh edge` and a release.
+- **unreleased (2026-12-09)** — Patient information: the Your AI line no longer says a Claude or ChatGPT
+  plan can't be covered by a BAA (Anthropic and OpenAI sign them for some business plans). It stays an amber
+  warning, never a block: covered only if the plan includes a BAA, personal plans don't, and without one it is
+  the person's responsibility, not Memoe's; the API-key line says the same. The BAA's section 2.2 now says so
+  in contract terms (new version c706f11adb962d43; the edge offers it once deployed). Needs a release for the
+  app line and `./scripts/deploy.sh edge` for the BAA version.
+- **unreleased (2026-12-08)** — Memoe's brain moves to Hermes v1.0.0 (fork pin a95b46d004), in four
+  merged steps from the previous pin. Memoe's readers of Hermes's internals (connection reload, the
+  conversation mirror, connection park detection, the away reader, the tool-surface checks) follow the
+  moved modules in every tree on the way; Hermes's setup no longer offers to start itself at login beside
+  Memoe; the away posture stops naming the Feishu toolsets, which left Hermes core. Needs a release
+  (the lockfile moves, so installed Macs re-seed Hermes) and `./scripts/deploy.sh away-engine`.
+- **unreleased (2026-12-08)** — Background jobs reach the person's model on every provider. On a Claude plan
+  the brain's credential exists only in the gateway's environment and Hermes runs cron scripts with
+  credentials scrubbed, so every model call from a job (the situations judge, the Composio read planner for
+  Drive/LinkedIn/Reddit) failed with AuxiliaryClientUnavailable. `cheap_model.call`/`call_chosen` now ask the
+  gateway over a 0600 socket (`$HERMES_HOME/moe-model.sock`, started by the `moe` platform's connect) only when
+  their own call says the brain is unreachable; the gateway makes the same cheapest-tier (or chosen) call
+  itself. API-key, ChatGPT-plan and custom-endpoint brains answer directly and are never relayed; a limit or
+  outage is never relayed. And every background Composio read through `mcp_read` (items, watches, the nightly
+  crawl) now stops at the edge's `moe-limit` marker until its reset (`feed/composio-spent.json`), without a
+  call; a Composio watch backs off 10/20/30 min while unchanged and a Mac skips one the machine ran in the last
+  ten minutes, each repeating its last answer so no agent runs. Needs a release and an away roll.
+- **unreleased (2026-12-08)** — Background Composio reads stop wasting the allowance (that day all 200 of
+  200 actions went to the situations job, mostly empty Gmail/GitHub/Calendar reads, ~38 of them overnight
+  from the away machine on the Mac's token). (1) `situations.quiet_wait`: an empty Composio read doubles its
+  wait — 10, 20, 30 min (`QUIET_MAX_S` 900→1800); pace.json still persists it. (2) `situations.machine_ran`:
+  a Mac skips the Composio sources of a 5-minute occurrence that `cloud/ran-seen.json` says another device ran
+  (the machine already defers to an awake Mac through `/v1/cron/claim`). (3) `connections.own_runtime_env`:
+  on the away machine a carried `mpx_` COMPOSIO_API_KEY is replaced by the machine's own from
+  `POST /v1/composio/access` (runtime "machine", cached 0600 in `moe/composio-machine.json`), so its calls
+  count separately and are on a clock. Also: a `moe-limit composio:… resets=` refusal parks every Composio
+  source until the reset (`composio:spent` in pace.json; run_adapter keeps the marker past its 300-char cut),
+  and an AuxiliaryClientUnavailable read is parked like a not-connected source. Needs a release (Mac) and an
+  away roll (machine); no edge deploy.
+- **unreleased (2026-12-08)** — Staff access to a cloud computer is recorded for every way in, not only an
+  interactive console: a staff watcher, started by the boot script as root, counts every connection to
+  Fly's ssh server (an nftables counter) and reads the kernel's process events, so `fly ssh console -C`,
+  `fly ssh sftp` and `fly machine exec` reach Settings › Privacy too; entries under ten minutes apart are one
+  visit. Live after `./scripts/deploy.sh away-engine`. docs/HIPAA.md, R1.
+- **unreleased (2026-12-08)** — Carry a conversation on from the other side
+  (ONE-AGENT-SYNC phase 2): `moe_continue_conversation`
+  (`moeledger/resume.py`), on Away from moe-ledger and on a Mac linked to Away
+  from claimstore. Picks the named conversation (thread id or the mirrored
+  `ledger-<thread>`), the best word match, or the other side's latest within
+  14 days; hands back at most 12 turns and 4,000 characters, long turns cut to
+  head and end, no model call, nothing pushed. On Away the chat then joins
+  that ledger thread (`resumed_at` keeps the six-hour rule from leaving it on
+  the next write; `caught_up` keeps the next prefetch from repeating it).
+  Refused to background jobs and group chats, and on a Mac that holds a
+  `why: baa` channel marker, to Text Moe, Email Moe and the WhatsApp agent.
+- **unreleased (2026-12-08)** — Message Moe: a **WhatsApp agent** row. Make an
+  agent in WhatsApp (Settings › Agents), paste its API key, and Moe answers in
+  that chat; the row says agent chats are not end-to-end encrypted. The edge
+  long-polls the agent with the sealed key (the edge's WhatsApp agent reader,
+  behind its own switch), binds the creator's chat on its first message,
+  and relays it exactly once to the Mac or the cloud computer like every other
+  channel; voice notes are transcribed, photos and the like arrive as a line
+  saying Moe can't open them yet.
+- **unreleased (2026-12-08)** — First "hi" on a ChatGPT plan that never got
+  an answer (`FirstAnswer`, MoeBrain): the silent "Respond with only the
+  word: ready" warm-up is sent only on a brain with a child process to start
+  (`BrainProviderKind.hasChildToWarm`, the Claude plan); on every other brain
+  it was a full model call (billed on a key) that warmed nothing and that the
+  person's first turn queued behind. A queued warm-up is dropped when a person
+  asks; one in flight yields after 20 s of a person waiting behind it
+  (priming never yields). A person's turn that has heard nothing from the
+  model (no word, thought or step) for 90 s is sent again once, with a note
+  for the model and the status *No answer yet — asking again*; the second try
+  keeps the 5-minute stall. Each wait writes a content-free
+  `turn-wait: provider=… wait=… seconds=… outcome=…` line to moe.log and a
+  retried turn is kept in hermes/turn-stalls.json (`kind: retried`), shown in
+  Activity as *Moe asked again*.
+- **unreleased (2026-12-08)** — Reminders: a reminder asked for in Telegram
+  that fired on the away machine and whose send failed (the edge's Telegram
+  call was reset) was neither held for the Mac nor reported — logged
+  "delivered". `deliver: moe:telegram` put `moe` in the adapter's skip set
+  (`_job_delivers_to` read `moe:<app>` as the scheduler sending to a platform
+  called moe), and a non-empty skip set turns the hold off. Now `moe:<app>`
+  is never skipped, the held `say` seals the channel it was asked on, and the
+  Mac's drain finishes the delivery there (`deliver(chat_id=<app>)`).
+  Then, the rest of the gaps: (1) a job made or changed by the `cronjob`
+  tool is published at once (moe-ledger `transform_tool_result` →
+  `publish_jobs_now`: `cron/<id>` sealed, claim shim put in front on the
+  machine, pushed) — it used to wait for session end, hours on a chat;
+  (2) the tool result says `moe_synced` and, when the publish failed, tells
+  the model not to call it set; (3) `moe:<app>` travels both ways
+  (`named_target`): the Mac's copy of a machine-made Telegram reminder used
+  to be rebuilt as plain `moe` (island only), and the machine's copy of a
+  Mac-made one likewise; (4) the edge's provider send tells a connection
+  that never left (`NotSent`, retried once) from one reset after the request
+  was written (`SendMaybe`, never retried; Telegram has no idempotency key
+  and a bot cannot read back its sends) — `owner.notify` answers `maybe`
+  instead of "refused", and a machine holds a maybe for the Mac's island
+  without the channel, so it is never silent and never twice on the phone.
+  The edge's reminder matrix test is the who-is-awake matrix.
+- **unreleased (2026-12-08)** — Meeting screenshots, from an audit of 153 automatic stills over 13 meetings (61% useful; 68 had no caption, and most of those were the dense, useful ones): captions over 200 characters are shortened instead of dropped (`CaptureCaption.maxLength` 280, `read`), every caption outcome is logged, and stills still uncaptioned at the end are captioned before the notes (`CaptionBackfill`, 12 at most, 45 s bound in `finishCaptions`); the captioner answers NOTHING for a bare call grid or an unrelated window and an automatic still so judged is deleted; a still that repeats the last one (`FrameSignature`, ≤20 of 256 bits) is not kept; screen-share and walkthrough stills wait 8 s / 5 s (`CaptureCue.settleSeconds`; 12 of 18 share stills were the grid). The notes writer still reads captions, not images.
+- **unreleased (2026-12-08)** — Away waiting list: a payment into an empty
+  pool (`pool_empty`) puts the person on `moe_auth.away_waitlist` instead of
+  opening an incident or mailing "wasn't made"; the first payment is refunded
+  and the subscription put on a trial (`trial_end`, no proration) until the
+  machine exists, then `trial_end=now`. Served first come, first served
+  (`away_wait_turn` before every claim; the sweep orders by `since`); the wake
+  answers 409 `waiting_list`; `POST /v1/away/waiting/cancel` refunds and
+  cancels at once. One "Your cloud computer is ready" mail. The admin's Cloud
+  card lists who is waiting. The Mac's Away page shows a calm card with Check
+  again and Cancel my plan.
+- **unreleased (2026-12-08)** — Meetings: **Ask before starting** covers every starter (`MeetingStart`). The menu, ⌃⌥M, the Meetings page and Moe ask under the notch (Start / Not now) instead of on a sheet that raised the main window over the call and wanted Start pressed twice; the "Start recording" countdown is armed only with asking off; a call switch offers the next call instead of recording it when asking is on; a waiting question stays on the folded island as "Record this call?" (20 of 40 call offers in two weeks were folded away by a click and never answered); every start is logged with where it came from.
+- **unreleased (2026-12-08)** — Composio allowance: background reads (the
+  situations engine, watches, the learning crawl) now mark themselves as on a
+  clock (`lib/mcp_read.on_a_clock`), and the edge holds clock-marked calls to
+  half of each hourly and daily cap (`composio_proxy.BACKGROUND_SHARE`), so
+  they can no longer spend the person's share. A refused `tools/call` comes
+  back as an MCP tool result with `isError` and the reason ("Nothing is
+  disconnected … resets at midnight UTC") instead of an HTTP 429 that Hermes
+  reported as "Server returned an error response" and that marked Composio
+  unreachable. 2026-12-08: the 200-a-day allowance was gone by 4 PM and Moe
+  told the owner his email connection was down. Every limit refusal
+  (`allowance_spent`, `tier_required`: Composio hour/day/background share and
+  plan, triggers, cloud voice month and plan) now carries `say`, `resets_at`,
+  `upgrade` {tier, plan, gives, where, url} and `limit_kind` from one module
+  (the edge's limits module; numbers from `composio_proxy.CAPS` /
+  `voice.ALLOWANCES`, names from `support.PLAN_NAMES`, no prices). The brain
+  gets it as the tool result with the link for channels; on the Mac the
+  moe-connectors `post_tool_call` hook (`limit_card`) and the voice gate
+  (`VoiceGate.onLimit` → `Conductor.postLimitCard`) raise one inbox card in
+  local time whose button (`buy: "upgrade"`) opens Settings › Upgrade/Away.
+- **unreleased (2026-12-08)** — HIPAA add-on, built and hidden: $5 a month on any plan (docs/HIPAA.md, Pricing). Edge: `POST /v1/billing/hipaa` (checkout, own subscription, `metadata[addon]=hipaa`), `POST /v1/billing/hipaa/cancel`, `GET /v1/billing` `hipaa`, `moe_auth.apply_stripe_hipaa` writing only `moe.billing.hipaa_*`; paying never sets `baa_signed_at`; reconcile skips it; account deletion cancels it. Mac: one row under Settings › Privacy › Patient information, drawn only when the edge has `MOE_EDGE_STRIPE_PRICE_HIPAA` set. Admin: add-on state on the account page, "waiting for a signed BAA" count and list. Site: the /pricing line sits in the `HIPAA-ADDON-PRICING` comment until the open safeguards are done; not in these pages until then.
+- **unreleased (2026-12-08)** — First run: the welcome's first screen, the
+  Login Items row and Settings › Running in the background › Keeping up say
+  that macOS's background-items notice names "YISRAEL GOTTLIEB" (the
+  individual Developer ID's O=) and that it is Memoe, published under its
+  founder's name. One constant (`Publisher.signedName`); the first-open
+  notice (docs/FIRST-OPEN.md, the app's copy, the checklist and the sheet on
+  all 36 site pages) gains the same paragraph, and test-first-open now checks
+  every site page's sheet, not only index.html.
+- **unreleased (2026-12-08)** — Text Moe (docs/SMS.md): one shared Memoe number
+  on the edge (`moesms`, never `sms`). A phone is linked from Connections ›
+  Text Moe by a texted 6-digit code (10 min, 5 tries, 3 codes/phone/hour,
+  5/account/hour, 200/edge/day); inbound is Twilio's signed webhook
+  (`X-Twilio-Signature` checked on every call) relayed exactly once like the
+  other channels, to the Mac or the Away machine; STOP/START are recorded and
+  honoured before any send, HELP answered; 150 texts/phone/day. Built on the
+  shared-app tables, so account deletion and unlinking already cover it.
+  Memoe's number is the toll-free 888 (owner, 2026-12-08), a secret on the
+  edge; **the number's own toll-free verification is the switch**: the edge
+  reads it from Twilio (cached) and offers Text Moe only while it is
+  `TWILIO_APPROVED` (`MOE_EDGE_SMS_ENABLED=0` forces it off). Today it is
+  rejected, so nobody sees the row; the resubmission is docs/SMS.md §5.
+- **unreleased (2026-12-08)** — BAA by click-through, built and hidden with the HIPAA add-on (docs/HIPAA.md, Pricing): the add-on's checkout now takes the Terms acceptance Away's checkout does, plus the BAA at memoe.app/baa-<version> with organisation, name, title and the authorised tick; the edge records it (`moe_auth.baa_acceptances`, audited `baa_accepted`, shown on the admin account page) and `baa_settle` sets `baa_signed_at` once the add-on is paid and accepted ("click-through acceptance, version X"), clears it at the end of the last paid period, and never clears an admin-recorded BAA; a confirmation email links the version. BAA template's choices filled (no lawyer, owner 2026-12-08). Text Moe is refused to an account with a BAA like Email Moe (no linking, inbound dropped, nothing sent; the row says why); the WhatsApp agent likewise (the key refused, the account not polled, a running poll's messages dropped, replies refused; the row says why).
+- **unreleased (2026-12-08)** — HIPAA safeguards: on an account with a BAA, Email Moe is not offered (the edge refuses the address, inbound and outbound; the Connections row says why), and the "Fixed" email carries the ticket number and label only. Cloud computer setup now waits for **Add this machine** on the Mac instead of finishing by itself (audit C2). Admin: named tokens, a switch to turn token login off, and the token no longer sees a BAA account's email or audit detail. `agent_readonly` reads no BAA account's row in the tables that had no row security, nor through owner-run views. The pool reaper gains `reap-plan` and `reap-once` to prove its first live run.
+- **unreleased (2026-12-08)** — Away and chat apps: the first message after
+  the cloud computer wakes is answered without waiting for the memory
+  catch-up (the ledger is parsed once per process and shared with the
+  claimstore; session start runs in the background with a 3 s wait; prefetch
+  never waits more than ~4 s; the `gateway:startup` sync no longer holds the
+  gateway). Compression triggers at an absolute 80,000 tokens
+  (`compression.threshold_tokens`), and a chat app quiet for 6 hours starts a
+  new conversation (fork `gateway.idle_new_conversation_hours`), whose first
+  turn carries a ≤1,500-char digest of the last 24 hours across threads.
+- **unreleased (2026-12-08)** — Updates: **Check for Updates…** is in the Memoe
+  menu and in Settings › About on every Mac, not only on a Mac with the source
+  checked out (`BuildInfo.isMaintainerMac` now gates only Catch up and Publish).
+- **unreleased (2026-12-08)** — Brain: the ChatGPT sign-in says when the code is slow, starts itself again once after a minute with no code, and then ends in a sentence and Try again instead of spinning for fifteen minutes. A ChatGPT model the account does not offer is moved off at once, to the default if offered or the account's first, and the pane says so. With the Hermes desktop app installed (ticket #32): Settings › Brain finds Hermes's Python under `~/.hermes/installs/…` or wherever the `hermes` launcher points, and when that app's own gateway holds the Hermes home Moe no longer tries to take it over in a loop — it says the Hermes app is in the way and starts once it is quit.
+- **unreleased (2026-12-08)** — Meetings not on this computer: Moe asks once
+  ("I only hear this Mac's microphone. What's happening?") when the
+  microphone carries a conversation with no call on the Mac (`OffDeviceWatch`:
+  20 s of mic sound in 45 s, ≤1 s of call sound, no call app, no call window,
+  nothing playing). New setting `meetingOffDevice` (Ask me / Always people in
+  the room / Always a phone call). In a room or phone call: live mic lines
+  read "Someone" until a line scores as the owner's voice (`LiveOwnerCheck`,
+  floor 0.55); echo cancellation, the call-window reader and the dead-tap
+  notice are off; the notes prompt is told the place and no longer says the
+  speakers "could not be told apart"; `meeting.json` keeps `place`. Phone:
+  consent reminder, the answer-on-the-Mac tip, and the caller from the Mac's
+  call history offered (never set) on the page. Room/phone voices reach the
+  voice book only with `voicesConsented`. Mixed meetings: the room pass runs
+  on call-less stretches (≥90 s, mic ≥⅓ of it), applied only when two or
+  more voices are found and one is plainly the owner's.
+- **unreleased (2026-12-08)** — Meetings: call audio that was arriving and then stops for 90 s after the repairs, while you are talking, now raises the island bar with the time it stopped (it used to be repaired silently and never told); a microphone still silent after its restart, while the call talks, gets the same bar after 60 s. The closing note calls a one-sided shortfall over 1,000 ppm a dropout with which side and how long, not "Clock drift" (a 64 s meeting showed a drift line). Meetings in a Whisper-only language (Hebrew, Arabic, CJK…) are transcribed by Whisper with word times instead of Parakeet, which turned Hebrew into transliteration.
+- **unreleased (2026-12-08)** — Owner's PDF items 5–7. Problem reports on a Mac never signed in: `moe-ticket.py` exits 5 with one word-for-word line (it named "Settings > Account", which does not exist) offering Settings › Privacy's new **Sign in with Google** (consent control `privacy-sign-in`) or a self-sent email draft; the plugin relays it; Privacy shows the line under an on switch on a signed-out Mac. Driving section v8: when `computer_use` cannot start, run the doctor and name the missing piece with its fix, never "backend/provider problem"; never report an on-screen change not seen (a changed setting is said as a setting); the form on screen is the one meant, never a fresh copy: ask to drag the tab into the Moe group or work on screen.
+- **unreleased (2026-12-08)** — Meeting names from the call: only someone whose tile lit, or who is on the invite, counts as a participant, so the call app's menus, its chat list and the meeting title are no longer read as people (66 "participants" on the 2026-12-08 Teams call; the owner was taken to be "Favorites"); a badge on its own ("Unverified", "Guest", "External") is never a name, and a guest tile that showed only a badge keeps its share of the light without naming anybody; screenshot captions call the owner "you" and are told the owner's name on the call.
+- **unreleased (2026-12-08)** — Meetings on loudspeakers: a long line under you that the echo rules judge a copy of the call is cut, not dropped — the call's sentences come out and the person's own pieces between them stay (`Timeline.salvaged`, lines of 25 words or more, pieces of 6 or more that are not themselves mostly the call's words). On the owner's stand-up of 2026-12-08 one microphone line ran 205 s, a colleague's explanation and then the owner's answer, and the copy rule dropped all of it: replayed with the loudspeaker leak put back, the owner's words kept under "you" went from 56 % to 93 % (clean ceiling 88 %), with about 20 more of the call's words left under you.
+- **unreleased (2026-12-08)** — Meetings: a call that begins while the last meeting's notes are being written is offered (and, on Start recording, recorded) at once — the earlier notes finish behind it, where before it was offered only after them; a browser call window that moves from one meeting to another (Meet to Teams, or to a different Meet) for thirty seconds ends the first meeting there and records the next as its own; the notes count a plainly agreed proposal as a decision rather than an open question.
+- **unreleased (2026-12-08)** — Meeting transcripts: the readable copy is ready much sooner after a long meeting. The live cleanup stops when the meeting does, so the final lines are cleaned once instead of first one batch at a time and then again; after the meeting each request carries up to 30 lines and four go at once; the live view is cleaned in batches up to 20 s behind instead of 8, about half the requests. The prompt now asks only for false starts the speaker said again, which the checks were refusing anyway. Transcript lines no longer run for minutes: a line ends at the next full stop after 30 s, or at 60 s whatever, each with its own time. The recogniser's unknown mark ("<unk>") no longer reaches the transcript.
+- **unreleased (2026-12-08)** — Permissions: checking a Mac app never asks macOS for it. The welcome's source list, Settings › Background and Connections ran every Mac connector's status at once, and those checks raised the Notes Automation sheet and the Reminders, Calendar and Contacts sheets on a fresh Mac with no Memoe screen in front of them; background reads of Notes asked too whenever Notes was open. Status now reads the answer macOS already has (`not-asked`, `needs-setup` or `ok`), never-asked rows are off with **Turn on**, which shows Memoe's card and then the one sheet (`MacAccessAsk`); learn.sh runs EventKit without asking; the Notes connectors read only with Automation already granted. The talk-key notice that opened the main window two seconds into every launch without Accessibility is gone; the island and chat Fix lines stay. The connectors are given this app's own binary (`MOE_BIN`), so Memoe Dev no longer reads Memoe's grants. A Claude sign-in in the welcome now switches the brain to the Claude plan when the config named another provider (a ChatGPT sign-in or key tried first), instead of only restarting it there. `scripts/test-permission-asks.sh`, `MacAccessTests`.
+- **unreleased (2026-12-07)** — Meeting transcripts: the readable copy is now made from small edits the cheapest model proposes per line (sound-alike, name, restart, filler, punctuation, number), each checked on its own by kind and refused on its own, instead of whole rewritten lines that had to come back line for line; a name is only ever corrected to someone on the invite or the call, the owner or the person's own vocabulary; times keep their value ("11 30" → "11:30"); the after-meeting pass reads the final transcript, carries the live fixes forward, and spells each name one way throughout; every edit is kept in the readable copy's record. Each cleanup request is its own session.
+- **unreleased (2026-12-07)** — Remembered voices: scored on the meeting-long average against the person's average, not the best single pair of samples (floor 0.75); voices under 20 s are not scored; only people on the call's roster or the invite are candidates when either is known; a light name teaches only the stretches the light confirms, and calendar, transcript and remembered names never teach; samples keep where they came from; an audit sets aside samples that disagree with the rest and holds out an entry that is two people, never deleting. Corpus replay with the light withheld: right speaker 30.1 → 94.2 % and 38.6 → 59.0 %, wrong-name 1.74 → 1.09 % and 0.30 → 0.64 %.
+- **unreleased (2026-12-07)** — Meeting notes contract: "Speaker N" never reaches the notes, the summary, the next steps or `summary.md`. After the model, after a rewrite and on every page, a voice's number becomes its name when it has one and "someone on the call" when it does not; every action item's owner carries a confidence (sure: you, a name you or the call gave; likely: another name the transcript or invite supports; unsure: anything else, shown as "Someone on the call"). Naming the voice later makes its items sure. Across the owner's 28 saved meetings with notes, 107 pieces in 16 meetings named a voice by number before; 0 after.
+- **unreleased (2026-12-07)** — Meeting names and late joiners: the call window's roster says when each person first appeared, and a voice is not named as someone for speech more than ten seconds before they joined. A voice mostly heard before the join loses the name; a light-named voice, or one mostly after the join, has its earlier lines split off under a new number. Applies to names from the call, the invite, the transcript and remembered voices; a name chosen under People is never touched.
+- **unreleased (2026-12-07)** — Meetings on loudspeakers: when the call is known to be coming out of the Mac's speakers, a line under you that is mostly what the call said within a second and a half is taken out from the start, without waiting for the meeting to show it is repeating the call. On the owner's two corpus calls, re-run over the saved transcripts, the words wrongly filed under "you" fell from 47 to 32 and 34 to 31; replaying the clean audio with the rule forced on changed nothing that mattered (one "Yeah").
+- **unreleased (2026-12-07)** — Meetings: a second look when the meeting ends. Before the recording is deleted, Moe reads each side of the call again in one pass (the live words stay wherever that pass comes back short), regroups the voices with a slower offline model fetched quietly in the background (about 22 MB, never on a metered connection; the live grouping stays when it is absent, on macOS 14, or fails), splits a voice two people shared where the call showed who was talking, joins two voices the call shows were one person, and moves a single line to whoever the call plainly showed saying it. Unclear stays unnamed.
+- **unreleased (2026-12-07)** — Meetings: speaker names come from the call itself. While a Meet or Teams call in Chrome, or a Zoom or Teams app meeting, records, Moe reads the call window's participants and its speaking highlight (Accessibility, read only) into the meeting's folder, and at the end names each voice the call showed as one person for most of its time — ahead of the voice book, the transcript and the invite, behind only your own choice. On the 2026-12-07 stand-up this took the share of words with the right name from 29 % to 98 %.
+- **unreleased (2026-12-07)** — Meeting transcripts: your own name and names read from invite email addresses are given to the transcription and the readable copy; three-letter names are kept (under FluidAudio's short-term taper); a remembered voice is used only when the invite lists them too; the guard against a name replacing an everyday word now knows inflected forms ("calls", "closing") and lets a word give way only to a name with the same Metaphone key. `scripts/meeting-eval.py` scores attribution and key terms against a private local corpus (docs/MEETING-ACCURACY.md).
+- **unreleased (2026-12-05)** — Sharing, after review: the countdown now runs only while the notes panel is open on screen, holding while it is folded, the screen is locked or the display asleep, and carrying on where it stopped. Shares that match while you are signed out wait on the meeting's page; that page's share sheet keeps each person's own level and skips paused rules. Pressing Share again after a failure is the same share (one email). Edge: a link that was mailed is never ended by the sweep; the sweep runs even when the retention pass fails; no refusal by how many shares an address got from everybody — mail from strangers to a busy address is held instead; the daily count is taken under a per-account lock; the edge says at boot when `MOE_EDGE_SHARE_HASH_KEY` is missing, and docs/KEYS.md §5 says never to rotate it.
+- **unreleased (2026-12-04)** — Sharing a meeting with several people at once: add any number of people, or **Everyone from the invite**; each gets their own link, and *Every time* makes a rule for each. The countdown names two people and counts the rest; Edit opens the sheet with everyone. Closing the notes panel, starting another meeting or another meeting ending no longer lets a countdown send unseen: the shares wait on the meeting's page (*Not shared yet*). Sleep restarts the countdown. Share emails have **Stop these emails**; the notes page shows the notes only after **Show the notes**; requests under Shared with me show the sender's account address. Limits of 5 a day to one person and 20 a day to one address. Edge: shares are ended, never deleted; addresses kept as an HMAC under `MOE_EDGE_SHARE_HASH_KEY`; share mail only over SES; an hourly sweep; Mac-minted share ids.
+- **unreleased (2026-12-04)** — Meetings shared with you by someone using Memoe arrive under Meetings › Shared with me: Accept, Decline or Block the first one from each person, then read their notes on your Mac. Settings › Meeting Capture › Sharing › Shares sent to my address: Open in Memoe or Email only. The person sharing is never told whether you use Memoe.
+- **unreleased (2026-12-04)** — Share a meeting's notes: **Share…** on a meeting's page sends a summary, the summary with next steps, or the full notes and transcript to anyone by email, as a private encrypted link that runs out after 30 days and stops at once with **Stop sharing**. Rules share every meeting in a series, with a person, with a company or with a title; when one matches, the notes panel counts down 60 seconds with Send now, Edit and Cancel, or asks. Settings › Meeting Capture › Sharing lists the rules. One reminder about patient information on a BAA account.
+- **unreleased (2026-12-04)** — On an account with a BAA, the edge refusing the premium voice (`baa_on_device_voice`) now keeps only speaking on the Mac; premium hearing stays on the cloud. Before, the Mac read that 403 as "not entitled" and dropped the hearing to the Mac as well.
+- **unreleased (2026-12-04)** — Settings › Privacy shows each time our staff opened your cloud computer, on a paid plan: *Never.*, or how many times and when, with every date and time under **Show each time**.
+- **unreleased (2026-12-04)** — Settings › Privacy has a Patient information group: whether FileVault is on, whether your AI can be covered by a BAA (a warning on a Claude or ChatGPT monthly plan), and a link to the docs. The audio of a meeting that never got notes is removed after 30 days unless you chose to keep meeting audio; it used to be kept forever.
 - 2026-12-03 (unreleased): meetings on loudspeakers — the other side's sentences heard by your microphone are cut out of your own lines, not only whole lines that are nothing but echo.
 - **unreleased (2026-12-03)** — Meeting transcripts read cleanly: while a
   meeting records, the cheapest model your AI provider offers tidies each

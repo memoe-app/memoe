@@ -157,12 +157,31 @@ struct TimelineTests {
         #expect(d.note.contains("50 ppm"))
     }
 
+    /// The owner's report, 2026-12-08: a one-minute meeting whose notes
+    /// carried a "Clock drift" line and whose transcript stopped at 0:17.
+    /// Over 100 ms in 64 s is at least 1,560 ppm — not a clock.
+    @Test func aShortStreamIsADropoutNotDrift() {
+        let callShort = DriftReport(systemSeconds: 47, micSeconds: 64, wallSeconds: 64)
+        #expect(callShort.isGap)
+        #expect(callShort.note.contains("The call audio was missing about 17 s over 01:04"))
+        #expect(callShort.note.contains("not clock drift"))
+        #expect(!callShort.note.contains("ppm"))
+        let micShort = DriftReport(systemSeconds: 64, micSeconds: 63.85, wallSeconds: 64)
+        #expect(micShort.isGap)
+        #expect(micShort.note.contains("The microphone was missing about 150 ms"))
+        // The longest real call on this Mac: 855 ms over 106:53, 133 ppm —
+        // drift, and still said as drift.
+        let long = DriftReport(systemSeconds: 6412.24, micSeconds: 6413.095, wallSeconds: 6413)
+        #expect(!long.isGap)
+        #expect(long.note.contains("Clock drift"))
+    }
+
     @Test func driftBelowThresholdHasNoNote() {
         let d = DriftReport(systemFrames: 16_000 * 600, micFrames: 16_000 * 600 + 800, wallSeconds: 600)
         #expect(abs(d.differenceSeconds - 0.05) < 1e-9)
         #expect(!d.isNoteworthy)
         #expect(d.note == "")
-        let other = DriftReport(systemSeconds: 100.5, micSeconds: 100, wallSeconds: 100)
+        let other = DriftReport(systemSeconds: 3600.2, micSeconds: 3600, wallSeconds: 3600)
         #expect(other.note.contains("call audio ran ahead"))
         #expect(DriftReport(systemSeconds: 1, micSeconds: 2, wallSeconds: 0).partsPerMillion == 0)
     }

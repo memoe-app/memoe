@@ -70,7 +70,12 @@ public enum DiarizerRevision {
             if unlinkLinks, (try? fm.removeItem(at: folder)) != nil { return .unlinked }
             return .refused("a link, never written through")
         }
-        guard equivalent.contains(pin) else { return .refused("pin \(pin.prefix(8)) is not a known-equivalent commit") }
+        // Either a commit measured to serve the same files, or the very
+        // commit the component itself was fetched from (its files are
+        // hash-checked against that commit, so the marker is simply true).
+        guard equivalent.contains(pin) || pinnedRevision(of: component) == pin else {
+            return .refused("pin \(pin.prefix(8)) is not a known-equivalent commit")
+        }
         guard ComponentFetcher.presence(of: component, in: root) == .present else {
             return .refused("the folder is incomplete")
         }
@@ -80,5 +85,13 @@ public enum DiarizerRevision {
         } catch {
             return .refused(error.localizedDescription)
         }
+    }
+
+    /// The commit in a component's `…/resolve/<commit>/` base, or nil.
+    public static func pinnedRevision(of component: Component) -> String? {
+        let parts = component.base.path.split(separator: "/")
+        guard let i = parts.firstIndex(of: "resolve"), i + 1 < parts.count else { return nil }
+        let rev = String(parts[i + 1])
+        return rev.count == 40 && rev.allSatisfy(\.isHexDigit) ? rev : nil
     }
 }

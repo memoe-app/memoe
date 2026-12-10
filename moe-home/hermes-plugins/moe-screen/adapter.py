@@ -141,6 +141,14 @@ def _job_delivers_to(job_id: str):
         # (`deliver: moe,telegram`, no home channel there) "delivered to
         # moe:screen" -- a machine with no screen -- and reached nobody.
         platform = t.split(":", 1)[0]
+        if platform == _deliver.PLATFORM:
+            # `moe:telegram` is THIS adapter's own delivery to a named chat
+            # app, not the scheduler sending to a platform called `moe`.
+            # Counted, it put `moe` in the skip set, and a non-empty skip set
+            # turns off the hold: 2026-12-08 17:04 on the away machine, a
+            # "remind me in 10 minutes" whose Telegram send failed was
+            # neither held for the Mac nor reported — logged "delivered".
+            continue
         if ":" in t or home(platform) or str(origin.get("platform") or "").lower() == platform:
             already.add(platform)
     return name, already
@@ -181,6 +189,27 @@ def _occurrence_of(job_id: str) -> str:
         return when.isoformat() if when is not None else ""
     except Exception:  # noqa: BLE001
         return ""
+
+
+_MODEL_RELAY = None
+
+
+def start_model_relay(path=None):
+    """Background jobs reach the person's brain through this gateway
+    (lib/cheap_model.py, "the gateway relay"): a cron script runs with its
+    credentials scrubbed, and on a Claude plan the brain's credential lives
+    only in this process. Once per gateway; never a reason `moe` fails to
+    come up."""
+    global _MODEL_RELAY
+    if _MODEL_RELAY is not None:
+        return _MODEL_RELAY
+    try:
+        from . import sweep as _sweep
+        _MODEL_RELAY = _sweep._cheap_model().serve(path)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("moe: background model relay not started (%s)", type(e).__name__)
+        _MODEL_RELAY = None
+    return _MODEL_RELAY
 
 
 class MoeScreenAdapter(BasePlatformAdapter):
@@ -224,6 +253,7 @@ class MoeScreenAdapter(BasePlatformAdapter):
             # `_mark_connected()` first, deliberately: re-arming is a thing
             # we do for the person, never a reason the `moe` platform fails
             # to come up. `rearm_interrupted` never raises.
+            start_model_relay()
             armed = await asyncio.to_thread(_rearm.rearm_interrupted)
             if armed:
                 logger.info("[%s] armed %d reminder(s) a restart cut: %s", self.name, len(armed),

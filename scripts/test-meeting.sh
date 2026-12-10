@@ -101,7 +101,9 @@ echo "== 2. notes from the fake gateway"
 [ -f "$SCRATCH/out/1/summary.md" ] && ok "summary.md written" || bad "no summary.md"
 grep -q '^# Fake meeting notes' "$SCRATCH/out/1/summary.md" && ok "title from the reply" || bad "title missing"
 grep -q '^- Ship the meeting feature on Tuesday' "$SCRATCH/out/1/summary.md" && ok "decision listed" || bad "decision missing"
-grep -q 'Speaker 2\*\*: send the notes — by after the call' "$SCRATCH/out/1/summary.md" && ok "action item with who/what/when" || bad "action item missing"
+# An unnamed voice owns it: "Someone on the call", never its number (NotesContract).
+grep -q 'Someone on the call\*\*: send the notes — by after the call' "$SCRATCH/out/1/summary.md" && ok "action item with who/what/when" || bad "action item missing"
+grep -qi 'speaker [0-9]' "$SCRATCH/out/1/summary.md" && bad "a voice's number reached the notes" || ok "no voice number in the notes"
 python3 -c '
 import json, sys
 r = json.load(open(sys.argv[1]))

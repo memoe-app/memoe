@@ -185,11 +185,17 @@ enum EventKitBridge {
         return f.date(from: s)
     }
 
+    /// `--status`: the answer macOS already has, never a sheet (MacAccess).
+    /// A check runs from the welcome, Connections and the sync timer, none
+    /// of which a person pressed; asking there is what put two sheets in
+    /// front of the welcome on a fresh Mac.
     static func statusLine(_ kind: Kind) -> Never {
         let label = kind == .calendar ? "Calendar" : "Reminders"
-        // Same access check; on success print the connectors' "ok:" line.
-        print("ok: reading \(label) (EventKit)")
-        exit(0)
+        let pane = kind == .calendar ? "Calendars" : "Reminders"
+        let access = MacAccess.events(EKEventStore.authorizationStatus(for: entity(kind)))
+        print(MacAccess.statusLine(name: label, pane: pane, access: access,
+                                   okLine: "ok: reading \(label) (EventKit)"))
+        exit(MacAccess.exitCode(access))
     }
 
     // MARK: Reminders
@@ -199,8 +205,8 @@ enum EventKitBridge {
     static func reminders(_ args: ArraySlice<String>) async -> Never {
         let o = parse(args, usage: remindersUsage)
         let store = EKEventStore()
-        await ensureAccess(.reminders, store: store)
         if o.status { statusLine(.reminders) }
+        await ensureAccess(.reminders, store: store)
 
         let cal = Calendar.current
         let now = Date()
@@ -258,8 +264,8 @@ enum EventKitBridge {
             exit(0)
         }
         let store = EKEventStore()
-        await ensureAccess(.calendar, store: store)
         if o.status { statusLine(.calendar) }
+        await ensureAccess(.calendar, store: store)
 
         if let since = o.itemsSince { items(store: store, since: since, now: o.now ?? Date()) }
 

@@ -2,6 +2,7 @@ import AVFoundation
 import FluidAudio
 import MoeAudio
 import Foundation
+import MoeVoice
 
 /// The speech engines Moe can talk with.
 ///
@@ -305,12 +306,37 @@ enum TtsCatalogue {
         .init(id: "Hana", label: "Hana"),
     ]
 
+    /// AssemblyAI's library voices: what Premium speaks with on an account
+    /// with a BAA (the edge hands such an account AssemblyAI's voice, not
+    /// Inworld's). The list and its words live in `AssemblyAITtsWire.voices`,
+    /// where the tests can reach them.
+    static let assemblyAIVoices: [VoiceOption] = AssemblyAITtsWire.voices.map {
+        VoiceOption(id: $0.id, label: $0.label)
+    }
+
+    /// Every voice an engine can be saved with. Premium's is both vendors'
+    /// lists: which one speaks is the account's (BAA or not), so a saved
+    /// voice of either kind is a real voice, never "unknown, use the default".
     static func voices(for engine: TtsEngineKind, locale: String) -> [VoiceOption] {
         switch engine {
         case .kokoro:  return kokoroVoices
         case .pocket:  return pocketVoices
-        case .inworld: return inworldVoices
+        case .inworld: return inworldVoices + assemblyAIVoices
         }
+    }
+
+    /// The Premium voices this account can actually hear: AssemblyAI's on an
+    /// account with a BAA, Inworld's on every other. Settings offers only
+    /// these, so nobody picks a voice the edge will never speak with.
+    static func premiumVoices(accountHasBAA: Bool) -> [VoiceOption] {
+        accountHasBAA ? assemblyAIVoices : inworldVoices
+    }
+
+    /// The Premium voice that is actually spoken for a saved one: a saved
+    /// voice from the other vendor's list speaks as this vendor's default.
+    static func spokenPremiumVoice(_ saved: String, accountHasBAA: Bool) -> String {
+        accountHasBAA ? AssemblyAITtsWire.voice(forCloudVoice: saved)
+                      : InworldWire.voice(forCloudVoice: saved)
     }
 
     /// The voice each engine starts on when a person switches to it.
@@ -350,6 +376,7 @@ enum TtsCatalogue {
     /// The same accent and sex is the closest thing Kokoro has to "the same
     /// person"; every pack named here ships in the app bundle.
     static func localTwin(ofCloudVoice voice: String) -> String {
+        if let aai = AssemblyAITtsWire.voices.first(where: { $0.id == voice }) { return aai.localTwin }
         switch voice {
         case "Clive": return "bm_george"
         default: return defaultVoice(for: .shipped, locale: "")

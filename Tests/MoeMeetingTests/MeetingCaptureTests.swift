@@ -318,7 +318,9 @@ struct CaptureCaptionTests {
         #expect(CaptureCaption.clean("- A Zoom grid of four people") == "A Zoom grid of four people")
         #expect(CaptureCaption.clean("  \n  ") == nil)
         #expect(CaptureCaption.clean("I can't see any image.") == nil)
-        #expect(CaptureCaption.clean(String(repeating: "x", count: 300)) == nil)
+        // Too long is shortened, not thrown away (a dense slide's caption is
+        // the one that matters): one unbroken word is cut and marked.
+        #expect(CaptureCaption.clean(String(repeating: "x", count: 300)) == String(repeating: "x", count: CaptureCaption.maxLength) + "…")
     }
 
     @Test func userPromptCarriesTheReasonAndTheContext() {
@@ -543,5 +545,151 @@ struct MeetingDetectorTests {
         #expect(!MeetingOfferText.body(slack, mode: .auto, countdown: 5).contains("Click"))
         #expect(MeetingOfferText.never(slack) == "Never for Slack")
         #expect(MeetingOfferText.ended(slack).contains("Slack huddle"))
+    }
+}
+
+
+// MARK: - What the 2026-12-08 audit changed (synthetic fixtures only)
+
+struct CaptureAuditTests {
+
+    /// 26 of the 85 captions that survived were 180–198 characters, under a
+    /// 200 ceiling that dropped longer ones whole. A 230-character line is a
+    /// caption, not nothing.
+    @Test func aLongCaptionIsKept() {
+        let line = "A shared spreadsheet titled Quarterly plan with twelve rows of regional targets, "
+            + "the North row highlighted at 94.7 percent and a note beside it saying the review moves "
+            + "to Thursday after the board call ends."
+        #expect(line.count > 200 && line.count <= CaptureCaption.maxLength)
+        #expect(CaptureCaption.clean(line) == line)
+    }
+
+    @Test func anOverlongCaptionIsShortenedAtASentenceOrAWord() {
+        let first = String(repeating: "A slide with many words on it ", count: 6) + "ends here."
+        let long = first + " " + String(repeating: "more words follow ", count: 20)
+        let out = CaptureCaption.clean(long)
+        #expect(out == first)
+        let words = String(repeating: "word ", count: 80)
+        let cut = CaptureCaption.clean(words) ?? ""
+        #expect(cut.hasSuffix("…") && cut.count <= CaptureCaption.maxLength + 1 && !cut.contains("wor…"))
+    }
+
+    /// The reply leads with a verdict: `KEEP: <line>` or `SKIP`. Anything
+    /// without a clear KEEP is nothing — an automatic still so read is
+    /// deleted. Synthetic replies in the shapes the model gave on 2026-12-09.
+    ///
+    /// **To watch it go red:** make `read` return `.caption(clean(reply))`
+    /// for a reply with no verdict, as it did before.
+    @Test func onlyAClearKeepIsACaption() {
+        #expect(CaptureCaption.system.contains("KEEP: ") && CaptureCaption.system.contains("SKIP"))
+        #expect(CaptureCaption.read("KEEP: A slide titled Plan, revenue up 12%.") == .caption("A slide titled Plan, revenue up 12%."))
+        #expect(CaptureCaption.read("**KEEP:** A dashboard titled Sales, North at 94%.") == .caption("A dashboard titled Sales, North at 94%."))
+        #expect(CaptureCaption.read("keep: \"A Gantt chart, launch moved to March.\"") == .caption("A Gantt chart, launch moved to March."))
+        #expect(CaptureCaption.read("KEEP:\nA document titled Hiring plan.") == .caption("A document titled Hiring plan."))
+        // The cleaning and length rules still hold for the KEEP line.
+        let long = "KEEP: " + String(repeating: "x", count: 300)
+        #expect(CaptureCaption.read(long) == .caption(String(repeating: "x", count: CaptureCaption.maxLength) + "…"))
+        // A KEEP with nothing usable after it is owed a caption, not a verdict.
+        #expect(CaptureCaption.read("KEEP:") == .unusable)
+        #expect(CaptureCaption.read("KEEP: Sorry, I can't view images.") == .unusable)
+        #expect(CaptureCaption.read("") == .unusable)
+
+        // Everything else is nothing.
+        for reply in ["SKIP", "skip.", "**SKIP**", "NOTHING", "  nothing.\n",
+                      "This screenshot is a photo library search with family pictures, so it doesn't relate to the meeting.",
+                      "This screenshot shows a terminal session, which doesn't relate to the meeting being discussed.",
+                      "A slide titled Plan, revenue up 12%.",
+                      "Keep in mind this is a chat window unrelated to the call.",
+                      "Sorry, I can't view images.",
+                      "⚠️ Processing completed but no response was generated. This may be a transient error — try sending your message again."] {
+            #expect(CaptureCaption.read(reply) == .nothing, "\(reply)")
+        }
+    }
+
+    /// An automatic picture is the call window, whatever the setting says;
+    /// a picture somebody asked for follows the setting.
+    ///
+    /// **To watch it go red:** make `CaptureTrigger.scope(chosen:)` return
+    /// `chosen` for every trigger.
+    @Test func anAutomaticShotIsTheCallWindow() {
+        for chosen in CaptureScope.allCases {
+            #expect(CaptureTrigger.auto.scope(chosen: chosen) == .window)
+            #expect(CaptureTrigger.user.scope(chosen: chosen) == chosen)
+            #expect(CaptureTrigger.agent.scope(chosen: chosen) == chosen)
+        }
+        #expect(CaptureTrigger.auto.needsCallWindow)
+        #expect(!CaptureTrigger.user.needsCallWindow && !CaptureTrigger.agent.needsCallWindow)
+    }
+
+    /// The call window, and only the call window, for an automatic picture:
+    /// a browser window is the call only when its title says so, and with no
+    /// call window there is no picture.
+    @Test func theCallWindowIsChosenStrictlyForAnAutomaticShot() {
+        let photos = CaptureWindow(bundleID: "com.google.Chrome", title: "Photos - search: family - Google Chrome",
+                                   width: 1800, height: 1100)
+        let meet = CaptureWindow(bundleID: "com.google.Chrome", title: "Meet - abc-defg-hij - Google Chrome",
+                                 width: 1200, height: 800)
+        let zoom = CaptureWindow(bundleID: "us.zoom.xos", title: "Zoom Meeting", width: 1000, height: 700)
+        let terminal = CaptureWindow(bundleID: "com.apple.Terminal", title: "zsh", width: 2000, height: 1200)
+        let chrome = ["com.google.Chrome"]
+
+        #expect(CallWindowPick.index([photos, meet], preferredApps: chrome, strict: true) == 1)
+        #expect(CallWindowPick.index([photos, terminal], preferredApps: chrome, strict: true) == nil)
+        #expect(CallWindowPick.index([terminal, zoom], preferredApps: [], strict: true) == 1)
+        #expect(CallWindowPick.index([terminal], preferredApps: [], strict: true) == nil)
+        // A tiny or off-screen window is not the call.
+        var small = zoom; small.width = 100
+        #expect(CallWindowPick.index([small, terminal], preferredApps: ["us.zoom.xos"], strict: true) == nil)
+        // A picture somebody asked for may still take the call app's biggest window.
+        #expect(CallWindowPick.index([photos, terminal], preferredApps: chrome, strict: false) == 0)
+        #expect(CallWindowPick.looksLikeWebCall("Weekly sync | Microsoft Teams"))
+        #expect(!CallWindowPick.looksLikeWebCall("Zoom lens reviews - Google Search"))
+        #expect(!CallWindowPick.looksLikeWebCall(nil))
+    }
+
+    /// 12 of 18 screen-share stills were the call grid, taken as the words
+    /// were said and before the share appeared.
+    @Test func aShareIsPhotographedAfterItAppears() {
+        #expect(CaptureCue.screenShare.settleSeconds >= 5)
+        #expect(CaptureCue.walkthrough.settleSeconds > 0)
+        #expect(CaptureCue.decision.settleSeconds == 0)
+        #expect(CaptureCue.actionItem.settleSeconds == 0)
+        #expect(CaptureCue.settle(forReason: "screen-share") == CaptureCue.screenShare.settleSeconds)
+        #expect(CaptureCue.settle(forReason: "the user asked") == 0)
+    }
+
+    private func gray(_ f: (Int, Int) -> Int) -> [UInt8] {
+        var out: [UInt8] = []
+        for y in 0..<FrameSignature.height { for x in 0..<FrameSignature.width { out.append(UInt8(clamping: f(x, y))) } }
+        return out
+    }
+
+    @Test func theSameScreenAgainIsARepeatAndANewOneIsNot() throws {
+        let slide = try #require(FrameSignature(gray: gray { x, y in (x * 37 + y * 11) % 256 }))
+        var nudged = gray { x, y in (x * 37 + y * 11) % 256 }
+        nudged[5] = nudged[5] &+ 3                       // a cursor moved
+        let again = try #require(FrameSignature(gray: nudged))
+        let other = try #require(FrameSignature(gray: gray { x, y in (255 - x * 37 + y * 53) % 256 }))
+        #expect(again.repeats(slide))
+        #expect(!other.repeats(slide))
+        #expect(other.distance(to: slide) > FrameSignature.repeatAt)
+        #expect(!slide.repeats(nil))
+        #expect(FrameSignature(gray: [0, 1, 2]) == nil)
+    }
+
+    /// The notes read a still only through its caption: what has none is
+    /// captioned at the end, oldest first, at most `limit`.
+    @Test func stillsWithoutACaptionAreOwedOne() {
+        var caps: [CaptureRecord] = []
+        for i in 1...20 {
+            caps.append(CaptureRecord(file: "shots/\(String(format: "%03d", i))-00m00s.jpg", kind: .screenshot,
+                                      at: Double(i), trigger: .auto, reason: "on-screen",
+                                      caption: i % 4 == 0 ? "A slide" : nil))
+        }
+        caps.append(CaptureRecord(file: "clips/001-00m00s.mp4", kind: .recording, at: 1, trigger: .auto, reason: "screen-share"))
+        let owed = CaptionBackfill.owed(caps, skipping: ["shots/001-00m00s.jpg"])
+        #expect(owed.count == CaptionBackfill.limit)
+        #expect(owed.first?.file == "shots/002-00m00s.jpg")
+        #expect(owed.allSatisfy { $0.kind == .screenshot && $0.caption == nil })
     }
 }

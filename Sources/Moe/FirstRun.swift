@@ -78,7 +78,8 @@ enum FirstRun {
         // why). Off the launch path: a build is ~360 MB of files to unlink.
         DispatchQueue.global(qos: .utility).async {
             sweepBrowsers()
-            let meetings = MeetingAudioJanitor.sweep(meetings: Paths.meetings)
+            let meetings = MeetingAudioJanitor.sweep(meetings: Paths.meetings,
+                                                     audioKeptByChoice: Config.meetingAudioKeptByChoice())
             if !meetings.isEmpty { Log.write("meetings: kept audio removed after 30 days: \(meetings)") }
         }
 
@@ -263,7 +264,7 @@ enum FirstRun {
 
     /// Bump this whenever `drivingTheMac` changes. Existing installs pick the
     /// new text up on next launch; without a bump they keep the old one.
-    static let drivingTheMacVersion = 7
+    static let drivingTheMacVersion = 8
     static let drivingTheMacID = "driving-the-mac"
 
     /// Bump whenever `supportTickets` changes, like `drivingTheMacVersion`.
@@ -538,6 +539,34 @@ enum FirstRun {
     the screen, tell them in one line which field needs them, wait while they
     type it there, and carry on from where you were once they say they are
     done. Do not screenshot while they type.
+
+    **When `computer_use` cannot start, you cannot see or touch the screen.**
+    Say so, and say exactly what is missing: run `hermes computer-use doctor`
+    yourself and put its first failing line in plain words — the screen
+    helper is not installed yet, or it needs Screen Recording, or it needs
+    Accessibility — then offer the fix. A grant you open by running
+    `hermes computer-use permissions grant` yourself; a helper that is
+    missing or not ready is set up from Settings › Permissions › Moe's
+    screen helper, which has the button for it. Never call
+    it a backend, configuration or provider problem: those words are for
+    you, not them.
+
+    **Never report a change on the screen that you did not see.** Something
+    on screen is done when a `capture` or `verify_state` showed it, and not
+    before. If you changed a setting instead — a `defaults write`, a Finder
+    or System Settings preference — say that you changed the setting and
+    that you could not look to check it took, never that it is done.
+
+    **The form on their screen is the one they mean.** When they point at
+    something on their screen — "this form", "the page I have open" — act on
+    that very page. A new tab at the same address is a different form:
+    whatever they already typed, their session and their draft are not in
+    it, so filling it does not do what they asked. In Chrome their tab is
+    yours only once it is in your "Moe" tab group: ask them, in one line, to
+    drag that tab into the purple Moe group (dragging it out takes it back),
+    then work in it with where="chrome". Or do it on their screen with
+    `computer_use`, if they want you to. Never open a copy of their page and
+    fill that instead. If neither way works, say what is in the way.
     """
 
 

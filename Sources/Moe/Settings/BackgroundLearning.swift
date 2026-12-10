@@ -181,8 +181,61 @@ enum BackgroundLearning {
     /// off the main thread.
     @discardableResult
     static func set(_ name: String, on: Bool) -> Bool {
-        guard let script = scriptPath() else { return false }
-        return ScriptRunner.run(script, [on ? "grant" : "revoke", name], timeout: 20).status == 0
+        setResult(name, on: on) == .recorded
+    }
+
+    /// How one write through `consent.sh` went.
+    enum SetResult: Equatable, Sendable {
+        case recorded
+        /// `consent.sh` exit 2, "'<name>' is not a connector": the name is
+        /// not in Hermes's list of connections the learn pass can read —
+        /// yet. A brokered service just connected is listed only once its
+        /// account reads connected, and the list is asked afresh each time.
+        case notAConnectorYet
+        case failed
+    }
+
+    static func setResult(_ name: String, on: Bool) -> SetResult {
+        guard let script = scriptPath() else { return .failed }
+        let r = ScriptRunner.run(script, [on ? "grant" : "revoke", name], timeout: 20)
+        if r.status == 0 { return .recorded }
+        if r.status == 2, r.output.contains("is not a connector") { return .notAConnectorYet }
+        return .failed
+    }
+
+    /// The pauses between tries while a just-made connection is not listed
+    /// yet, and how long that may take in all.
+    static let patientPauses: [TimeInterval] = [1, 2, 3, 4, 5]
+    static let patience: TimeInterval = 15
+
+    /// `set`, for the answer given the moment a source is connected: a
+    /// "not a connector" refusal is tried again, quietly, for up to
+    /// `patience` seconds, because right after Connect the new connection
+    /// is often not in the list `consent.sh` checks against (2026-12-09:
+    /// the first Yes to "Let Moe learn from Gmail" failed and the second,
+    /// seconds later, worked). Any other failure is final at once.
+    /// Blocking; call off the main thread.
+    static func setPatiently(_ name: String, on: Bool,
+                             attempt: (String, Bool) -> SetResult = setResult,
+                             pause: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+                             now: () -> Date = Date.init) -> Bool {
+        let started = now()
+        var pauses = patientPauses[...]
+        while true {
+            switch attempt(name, on) {
+            case .recorded: return true
+            case .failed: return false
+            case .notAConnectorYet:
+                let left = patience - now().timeIntervalSince(started)
+                guard left > 0 else {
+                    Log.write("learn: \(name) is still not a connection Moe can read after \(Int(patience)) s")
+                    return false
+                }
+                let wait = min(pauses.popFirst() ?? patientPauses.last ?? 1, left)
+                Log.write("learn: \(name) is not listed yet; trying again in \(Int(wait.rounded())) s")
+                pause(wait)
+            }
+        }
     }
 
     // MARK: - The words on the switches
@@ -296,9 +349,13 @@ enum BackgroundLearning {
     /// Record a list of answers, each through `set` — the same verb the
     /// Settings › Background switches and the terminal prompt use. Stops at
     /// the first failure and says so. Blocking; call off the main thread.
+    /// `patient`: each write is `setPatiently` — for the answer given as a
+    /// source is connected, when the list may not have caught up.
     @discardableResult
-    static func record(_ writes: [(name: String, on: Bool)]) -> Bool {
-        for w in writes where !set(w.name, on: w.on) {
+    static func record(_ writes: [(name: String, on: Bool)], patient: Bool = false,
+                       write: ((String, Bool) -> Bool)? = nil) -> Bool {
+        let one = write ?? (patient ? { setPatiently($0, on: $1) } : { set($0, on: $1) })
+        for w in writes where !one(w.name, w.on) {
             Log.write("learn step: could not record \(w.name)=\(w.on ? "yes" : "no")")
             return false
         }
@@ -521,7 +578,9 @@ enum BackgroundLearning {
         /// Yes. Blocking; call off the main thread.
         @discardableResult
         static func grant(_ row: BackgroundLearning.Row) -> Bool {
-            let ok = BackgroundLearning.record(writes(for: row, passState: BackgroundLearning.state()))
+            // Patient: Yes is pressed seconds after Connect, often before
+            // the new connection is listed (`setPatiently`).
+            let ok = BackgroundLearning.record(writes(for: row, passState: BackgroundLearning.state()), patient: true)
             Log.write("learn at connect: \(row.id) \(ok ? "granted" : "could not be recorded")")
             return ok
         }

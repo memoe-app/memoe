@@ -193,11 +193,13 @@ struct NotesShapeTests {
     @Test func ownersReadAsPeople() {
         func owner(_ who: String) -> String { MeetingNotes.ActionItem(who: who, what: "x", when: "").owner }
         #expect(owner("you") == "You")
-        #expect(owner("them (speaker 2)") == "Speaker 2")
-        #expect(owner("speaker 12") == "Speaker 12")
+        // A voice's number is not a person: nobody in particular
+        // (`NotesContract`), which a page writes as "Someone on the call".
+        #expect(owner("them (speaker 2)") == "")
+        #expect(owner("speaker 12") == "")
         #expect(owner("Dana") == "Dana")
         #expect(owner("them") == "")
-        #expect(MeetingNotes.ActionItem(who: "them", what: "fix it", when: "").line == "- **Someone**: fix it")
+        #expect(MeetingNotes.ActionItem(who: "them", what: "fix it", when: "").line == "- **Someone on the call**: fix it")
         #expect(MeetingNotes.ActionItem(who: "you", what: "call", when: "Friday").label == "You: call — by Friday")
     }
 

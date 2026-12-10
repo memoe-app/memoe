@@ -21,8 +21,9 @@
 #                (there is no Google row: Calendar and Contacts come from
 #                Calendar.app and Contacts.app, Gmail from an app password
 #                — CONNECTORS.md §Google: the decision)
-#   MCP catalog  hermes mcp install <name>, then hermes mcp login <name> when
-#                the server uses OAuth (65+ servers: notion, linear, slack…)
+#   MCP catalog  its block written with `hermes config set mcp_servers.<name>`,
+#                then hermes mcp login <name> when the server uses OAuth
+#                (67 servers: notion, linear, aggregate…)
 #   skill        asked for each credential, written to ~/.hermes/.env
 #   platform     slack, discord, email, signal, … → the bot token, written
 #                to ~/.hermes/.env, and platforms.<name>.enabled: true in
@@ -216,8 +217,8 @@ platform_enabled() { # name true|false
   return 0
 }
 
-# Catalog lookup: prints "<kind>\t<auth>\t<credentials space-separated>\t<allowed_users>"
-# or nothing. A name can exist in more than one kind (notion is an OAuth MCP
+# Catalog lookup: prints "<kind>\t<auth>\t<credentials space-separated>\t<allowed_users>
+# \t<provider>\t<the MCP entry's manifest file>" or nothing. A name can exist in more than one kind (notion is an OAuth MCP
 # server *and* an API-key skill; airtable too): the MCP server wins, being
 # the one-click path, and "skill/notion" or "platform/telegram" picks a kind.
 lookup() { # name [kind]
@@ -228,7 +229,7 @@ cat = json.load(sys.stdin)
 for kind in ("mcp", "skills", "platforms"):
     for e in cat[kind]:
         if e["name"] == want and (not only or e["kind"] == only):
-            print("%s\t%s\t%s\t%s\t%s" % (e["kind"], e["auth"], " ".join(e.get("credentials", [])), e.get("allowed_users", ""), e.get("provider", "")))
+            print("%s\t%s\t%s\t%s\t%s\t%s" % (e["kind"], e["auth"], " ".join(e.get("credentials", [])), e.get("allowed_users", ""), e.get("provider", ""), e.get("manifest", "")))
             raise SystemExit
 ' "$1" "${2:-}"
 }
@@ -345,15 +346,25 @@ connect_mcp() { # name auth provider credentials…
     return 0
   fi
   echo "Installing ${name}…"
-  # api-key servers: Hermes's installer asks for the key itself and writes
-  # it to .env; tool selection is skipped without a TTY and kept otherwise.
-  # Driven by the app there is no TTY to ask at, so the keys go into .env
-  # first — the installer sees them "already set" and asks nothing
-  # (mcp_catalog._prompt_env_vars).
-  if [ "$auth" = api-key ] && [ -n "$NONINTERACTIVE" ] && [ $# -gt 0 ]; then
+  # The catalog entry's block goes into config.yaml in one write, with
+  # `hermes config set mcp_servers.<name> <json>` — never `hermes mcp
+  # install`, which the pinned Hermes no longer has (upstream deleted its
+  # catalog; a95b46d004 answered "Run `hermes mcp --help`" and Connect on
+  # Aggregate failed with that on screen, 2026-12-09), and never `hermes mcp
+  # add`, which probes the server, runs an OAuth sign-in inside the probe
+  # with nobody watching for its URL, and then asks "Enable all tools?" on
+  # stdin. The block is the one the old installer wrote (hermes-catalog.py
+  # server_config); the sign-in is `hermes mcp login`, below, as before.
+  # Keys first (api-key servers, a pre-registered OAuth client, n8n's own
+  # server URL): the block inlines the plain ones and refers to the secrets.
+  if [ $# -gt 0 ] && { [ "$auth" = api-key ] || [ "$auth" = oauth ]; } && [ -z "$provider" ]; then
     collect_env "$@"
   fi
-  hermes mcp install "$name"
+  local block
+  block="$("$CATALOG" --server-config "${MCP_MANIFEST:-}" "$name")" || {
+    echo "✗ $name cannot be added: its catalog entry is not one Moe can install." >&2; return 1; }
+  hermes config set "mcp_servers.$name" "$block" >/dev/null || {
+    echo "✗ Moe could not save $name's settings." >&2; return 1; }
   if [ "$auth" = oauth ] && [ -n "$provider" ]; then
     # Hermes's "case 2": the token comes from `hermes auth <provider>`, not
     # from the MCP login flow (mcp_catalog.install_entry says the same).
@@ -979,6 +990,18 @@ case "$1" in
         [ -x "$CHANNELS" ] && { "$CHANNELS" email-status --quiet >/dev/null 2>&1 || true; }
         "$CONNECTIONS" status platform/moemail; exit $?
       fi
+      # Text Moe (docs/SMS.md): Memoe's own number, never `platform/sms`
+      # (Hermes's platform for a person's own Twilio). Asked, then read back.
+      if [ "$ONLY" = platform ] && [ "$NAME" = moesms ]; then
+        [ -x "$CHANNELS" ] && { "$CHANNELS" sms-status --quiet >/dev/null 2>&1 || true; }
+        "$CONNECTIONS" status platform/moesms; exit $?
+      fi
+      # WhatsApp's consumer agents: the key is on the cloud, which reads the
+      # agent; the cloud's answer is written to the marker and read back.
+      if [ "$ONLY" = platform ] && [ "$NAME" = whatsapp_agent ]; then
+        [ -x "$CHANNELS" ] && { "$CHANNELS" agent-status --quiet >/dev/null 2>&1 || true; }
+        "$CONNECTIONS" status platform/whatsapp_agent; exit $?
+      fi
       # Composio rows are not in Hermes's catalog at all — they are services
       # behind one MCP server, so the catalog knows the server and not them.
       if [ "$ONLY" = composio ]; then "$COMPOSIO" status "$NAME"; exit $?; fi
@@ -1043,6 +1066,15 @@ case "$1" in
       [ -x "$CHANNELS" ] || { echo "✗ channels.py is missing"; exit 1; }
       "$CHANNELS" email-release; exit $?
     fi
+    # Text Moe: stop texting Moe from this account's phone.
+    if [ "$ONLY" = platform ] && [ "$NAME" = moesms ]; then
+      [ -x "$CHANNELS" ] || { echo "✗ channels.py is missing"; exit 1; }
+      "$CHANNELS" sms-unlink; exit $?
+    fi
+    if [ "$ONLY" = platform ] && [ "$NAME" = whatsapp_agent ]; then
+      [ -x "$CHANNELS" ] || { echo "✗ channels.py is missing"; exit 1; }
+      "$CHANNELS" agent-forget; exit $?
+    fi
     cmd_remove "$NAME" "${3:-}" ;;
   -*)
     echo "✗ unknown option $1"; exit 2 ;;
@@ -1090,6 +1122,34 @@ case "$1" in
       esac
       "$CHANNELS" email-name "$2"; exit $?
     fi
+    # platform/moesms <phone>: Text Moe (docs/SMS.md). Moe's cloud texts the
+    # phone a code; the app is asked for it (NEED=code, answered CODE=… on
+    # stdin) and it goes back to the cloud. The number is checked here for its
+    # shape only -- digits, spaces, + ( ) . - -- so it reaches channels.py as
+    # one plain argument; the cloud decides whether it can be texted.
+    if [ "$ONLY" = platform ] && [ "$NAME" = moesms ]; then
+      [ -x "$CHANNELS" ] || { echo "✗ channels.py is missing"; exit 1; }
+      case "${2:-}" in
+        ""|-*|*[!0-9\ +\(\).-]*) echo "✗ which phone? connect.sh platform/moesms <phone number>"; exit 2 ;;
+      esac
+      "$CHANNELS" sms-start "$2" || exit $?
+      echo "NEED=code"
+      CODE=""
+      while IFS= read -r line; do
+        case "$line" in CODE=*) CODE="${line#CODE=}"; break ;; esac
+      done
+      CODE="$(printf '%s' "$CODE" | tr -cd '0-9')"
+      [ -n "$CODE" ] || { echo "✗ no code was entered"; exit 1; }
+      "$CHANNELS" sms-confirm "$CODE"; exit $?
+    fi
+    # platform/whatsapp_agent: the API key of an agent made in WhatsApp
+    # (Settings > Agents), on stdin as WHATSAPP_AGENT_API_KEY=<key> -- the
+    # Connections sheet's own shape. It goes straight to the cloud, which
+    # seals it; nothing is written to .env, and it never touches argv.
+    if [ "$ONLY" = platform ] && [ "$NAME" = whatsapp_agent ]; then
+      [ -x "$CHANNELS" ] || { echo "✗ channels.py is missing"; exit 1; }
+      "$CHANNELS" agent-key; exit $?
+    fi
     HIT="$(lookup "$NAME" "$ONLY")"
     if [ -z "$HIT" ]; then
       echo "✗ Moe has nothing called '$NAME'. connect.sh (no arguments) lists everything;"
@@ -1102,7 +1162,8 @@ case "$1" in
     ALLOWED="$(printf '%s' "$HIT" | cut -f4)"
     case "$KIND" in
       # shellcheck disable=SC2086
-      mcp)      connect_mcp "$NAME" "$AUTH" "$(printf '%s' "$HIT" | cut -f5)" $CREDS ;;
+      mcp)      MCP_MANIFEST="$(printf '%s' "$HIT" | cut -f6)" \
+                  connect_mcp "$NAME" "$AUTH" "$(printf '%s' "$HIT" | cut -f5)" $CREDS ;;
       skill)    connect_skill "$NAME" $CREDS ;;
       platform) connect_platform "$NAME" "$CREDS" "$ALLOWED" ;;
     esac ;;

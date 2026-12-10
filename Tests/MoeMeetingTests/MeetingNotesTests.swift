@@ -46,7 +46,8 @@ struct MeetingNotesTests {
         #expect(md.hasPrefix("# Ship date for meeting mode\n"))
         #expect(md.contains("00:08_"))
         #expect(md.contains("## Decisions\n\n- Ship the meeting feature on Tuesday"))
-        #expect(md.contains("- **Speaker 2**: send the notes — by after the call"))
+        // A voice's number never reaches the page (`NotesContract`).
+        #expect(md.contains("- **Someone on the call**: send the notes — by after the call"))
         #expect(md.contains("## Open questions\n\n- Who tests the release?"))
         #expect(md.contains("_Clock drift: none_"))
         let bare = MeetingNotes(title: "T", summary: "S").markdown(date: Date(), duration: 0)
@@ -79,7 +80,7 @@ struct MeetingNotesTests {
     }
 
     @Test func actionItemLineWithoutOwnerOrDate() {
-        #expect(MeetingNotes.ActionItem(who: "", what: "book the room", when: "").line == "- **Someone**: book the room")
+        #expect(MeetingNotes.ActionItem(who: "", what: "book the room", when: "").line == "- **Someone on the call**: book the room")
     }
 
     @Test func recordRoundTripsThroughJSON() throws {
@@ -117,6 +118,15 @@ struct MeetingNotesTests {
         #expect(MeetingSummaryPrompt.sessionKey == "moe-meeting")
         #expect(MeetingSummaryPrompt.system.contains("\"action_items\""))
         #expect(MeetingSummaryPrompt.system.contains("Do not call any tool"))
+    }
+
+    /// A proposal put as a question and answered "100%" was filed as an
+    /// open question in a 107-minute meeting on 2026-12-08; the prompt now
+    /// says an agreed proposal is a decision.
+    @Test func anAgreedProposalIsADecisionNotAnOpenQuestion() {
+        let p = MeetingSummaryPrompt.system
+        #expect(p.contains("plainly agree to"))
+        #expect(p.contains("not among the open questions"))
     }
 }
 

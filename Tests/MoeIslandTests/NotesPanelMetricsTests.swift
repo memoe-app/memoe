@@ -163,4 +163,44 @@ struct NotesPanelMetricsTests {
         // An explicit break starts a line of its own.
         #expect(NotesPanel.wraps("a\nb\nc", width: 330, size: 13, serif: true) == 3)
     }
+
+    // MARK: - The sharing strip (docs/MEETING-SHARING.md §5.2)
+
+    /// The strip is drawn under the delivery line: its rule, its line and
+    /// its row of pills are counted, so a countdown never pushes the action
+    /// items off the bottom without a word.
+    @Test func theSharingStripIsCountedInTheChrome() {
+        var shared = Self.realNotes
+        shared.share = "Sending the notes to Dan Ross in 47 s"
+        shared.shareButtons = true
+        let without = NotesPanel.chrome(Self.realNotes, withHint: false)
+        let with = NotesPanel.chrome(shared, withHint: false)
+        // A rule, one line and a row of pills, at least.
+        #expect(with - without >= NotesPanel.Metric.shareLine + NotesPanel.Metric.pill)
+        // Short notes (`17-notes-share-countdown`) still fit whole; longer
+        // ones overflow honestly, with the fade and the words.
+        var short = NotesPanel.Notes(title: "Pricing review",
+                                     summary: "The per-seat price holds and the volume break moves to 25 seats.",
+                                     decisions: ["Volume break moves to 25 seats."],
+                                     actionItems: ["You: send the revised pricing sheet — by Friday",
+                                                   "Dan: check the volume break against last quarter's invoices — by Wednesday"],
+                                     delivery: "Sent to your notes folder and mailed to you.",
+                                     hasOpenButton: true)
+        short.share = shared.share
+        short.shareButtons = true
+        #expect(!NotesPanel.layout(short).overflows)
+        #expect(NotesPanel.layout(shared).height > NotesPanel.layout(Self.realNotes).height
+                || NotesPanel.layout(shared).overflows)
+    }
+
+    /// Once it has sent, the pills go and the strip is only its line.
+    @Test func aSentStripHasNoRowOfPills() {
+        var waiting = Self.realNotes
+        waiting.share = "Shared with Dan Ross."
+        waiting.shareButtons = true
+        var sent = waiting
+        sent.shareButtons = false
+        #expect(NotesPanel.chrome(waiting, withHint: false) - NotesPanel.chrome(sent, withHint: false)
+                >= NotesPanel.Metric.pill)
+    }
 }

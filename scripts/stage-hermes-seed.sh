@@ -447,6 +447,7 @@ VENDORED = re.compile(r"/(site-packages|node_modules|\.venv|tools)/")
 PEM = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----[^\n]*\n[A-Za-z0-9+/=\s]{0,80}?[A-Za-z0-9+/=]{40}")
 TOKEN = re.compile(r"\b(sk-(?:ant-)?[A-Za-z0-9_-]{24,}|ghp_[A-Za-z0-9]{30,}|xox[baprs]-[0-9]{6,}-[A-Za-z0-9-]{6,})\b")
+KEY_BODY = re.compile(r"[A-Za-z0-9_]{16,}")
 PLACEHOLDER = re.compile(r"(.)\1{7,}|example|placeholder|your[-_]?(key|token)|xxxx", re.I)
 
 hits = []
@@ -466,7 +467,10 @@ for root, dirs, files in os.walk(out):
             hits.append(("a private key", path))
             continue
         for m in TOKEN.finditer(text):
-            if not PLACEHOLDER.search(m.group(0)):
+            # A key's body is one long random run; a slug made of words
+            # ("sk-hynix-earnings-2026-12-04", in a v1.0.0 docstring about
+            # what NOT to redact) never has one.
+            if not PLACEHOLDER.search(m.group(0)) and KEY_BODY.search(m.group(0)):
                 hits.append(("an API token", path))
                 break
 

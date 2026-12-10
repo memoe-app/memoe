@@ -459,6 +459,14 @@ struct Config: Codable {
     /// unticked is their answer, not a gap for Moe to fill.
     var reminderChannelsAutoPicked: Bool = false
 
+    /// A due reminder the person asked for is also posted to Notification
+    /// Centre, with its words and the system sound
+    /// (`ReminderNotifications`), besides the island's pulse. On by default;
+    /// Settings › Running in the background › Reminders, **Show reminders as
+    /// Mac notifications**. macOS asks for permission the first time a
+    /// reminder is set or arrives, never at launch.
+    var reminderNotifications: Bool = true
+
     /// How many minutes before something in the calendar Moe says so, or 0
     /// for not at all. Read by `hermes-jobs/moe-calendar-heads-up.py`, which
     /// runs every two minutes off the copy of the calendar the sync already
@@ -539,6 +547,10 @@ struct Config: Codable {
     /// anyone who wanted to be asked before recording started was also
     /// asked before it stopped.
     var meetingAutoStopOnCallEnd: Bool = true
+    /// A conversation Moe hears only on the microphone — people in the
+    /// room, or a phone call on the person's phone (`OffDevicePolicy`).
+    /// Asks by default, once a meeting; the other two answer for them.
+    var meetingOffDevice: OffDevicePolicy = .ask
     /// The "let Moe read who was invited" offer has been put once, after a
     /// meeting whose voices it could have named. Once is the whole point:
     /// a permission asked twice is nagging, and "no" is an answer.
@@ -769,6 +781,8 @@ struct Config: Codable {
             ?? d.cloudBrowserSites
         quietHours       = try c.decodeIfPresent(Bool.self,     forKey: .quietHours)       ?? d.quietHours
         reminderChannels = try c.decodeIfPresent([String].self, forKey: .reminderChannels) ?? d.reminderChannels
+        reminderNotifications = try c.decodeIfPresent(Bool.self, forKey: .reminderNotifications)
+            ?? d.reminderNotifications
         reminderChannelsAutoPicked = try c.decodeIfPresent(Bool.self, forKey: .reminderChannelsAutoPicked)
             ?? (c.contains(.reminderChannels) ? true : d.reminderChannelsAutoPicked)
         // Clamped rather than refused: someone who typed 240 wants warning,
@@ -818,6 +832,8 @@ struct Config: Codable {
         meetingAutoDetect = (try? c.decodeIfPresent(DetectMode.self, forKey: .meetingAutoDetect)) ?? d.meetingAutoDetect
         meetingAutoStopOnCallEnd = try c.decodeIfPresent(Bool.self, forKey: .meetingAutoStopOnCallEnd)
             ?? d.meetingAutoStopOnCallEnd
+        meetingOffDevice = (try? c.decodeIfPresent(OffDevicePolicy.self, forKey: .meetingOffDevice))
+            ?? d.meetingOffDevice
         meetingCalendarOfferShown = try c.decodeIfPresent(Bool.self, forKey: .meetingCalendarOfferShown)
             ?? d.meetingCalendarOfferShown
         meetingDetectIgnored = try c.decodeIfPresent([String].self, forKey: .meetingDetectIgnored) ?? d.meetingDetectIgnored
@@ -839,6 +855,18 @@ struct Config: Codable {
             Log.write("config.json could not be read (\(error)); using defaults")
             return Config()
         }
+    }
+
+    /// The Meetings page's "Keep the audio after the notes are written", for
+    /// `MeetingAudioJanitor`, which deletes audio when this is false. `load()`
+    /// answers an unreadable file with the defaults — and the default is
+    /// delete — so this reads the file itself: no file is the default, a file
+    /// that is there but cannot be read counts as keep.
+    static func meetingAudioKeptByChoice(at url: URL = Config.configURL) -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path) else { return !Config().meetingDeleteRecordings }
+        guard let data = try? Data(contentsOf: url),
+              let config = try? JSONDecoder().decode(Config.self, from: data) else { return true }
+        return !config.meetingDeleteRecordings
     }
 
     func save() { save(to: Config.configURL) }

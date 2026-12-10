@@ -63,12 +63,15 @@ public enum HeadphoneRoute {
 public struct MicIsolation: Equatable, Sendable {
     public private(set) var spans: [ClosedRange<Double>] = []
     private var since: Double?
+    /// When the route was first read. Before it nothing is known either way.
+    private var firstRead: Double?
 
     public init() {}
 
     /// The route as it is at `t`. Returns true when that is a change.
     @discardableResult
     public mutating func note(headphones: Bool, at t: Double) -> Bool {
+        if firstRead == nil { firstRead = t }
         if headphones, since == nil { since = t; return true }
         if !headphones, let from = since {
             if t > from { spans.append(from...t) }
@@ -84,6 +87,22 @@ public struct MicIsolation: Equatable, Sendable {
     public func ranges(until end: Double) -> [ClosedRange<Double>] {
         guard let from = since, end > from else { return spans }
         return spans + [from...end]
+    }
+
+    /// The opposite, and just as known: the stretches in which the route
+    /// was read and was **not** headphones — loudspeakers, where the
+    /// microphone hears the call (`Timeline.withoutEcho`'s `exposed`).
+    /// Nothing before the first reading: an unread route is neither.
+    public func exposed(until end: Double) -> [ClosedRange<Double>] {
+        guard let start = firstRead, end > start else { return [] }
+        var out: [ClosedRange<Double>] = []
+        var from = start
+        for span in ranges(until: end).sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if span.lowerBound > from { out.append(from...span.lowerBound) }
+            from = max(from, span.upperBound)
+        }
+        if end > from { out.append(from...end) }
+        return out
     }
 
     public static func covers(_ ranges: [ClosedRange<Double>], _ seg: Segment) -> Bool {

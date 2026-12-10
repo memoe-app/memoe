@@ -822,18 +822,20 @@ def test_a_reread_on_another_thread_never_hides_a_claim_just_written(ledger_dir)
     # Make the file look changed, so the next refresh really re-reads it.
     store._files[store.path.name]["stat"] = (0, 0)
     reading, go_on = threading.Event(), threading.Event()
-    real_read = store._read_file
+    # `_refresh_file` is the one step every re-read of a changed file takes,
+    # whether it parses the file itself or resumes from moeledger's cache.
+    real_read = store._refresh_file
 
-    def slow_read(path):
-        records = real_read(path)
+    def slow_read(*args):
+        entry = real_read(*args)
         reading.set()
         go_on.wait(5)
-        return records
-    store._read_file = slow_read
+        return entry
+    store._refresh_file = slow_read
     reader = threading.Thread(target=store.refresh)
     reader.start()
     assert reading.wait(5)
-    store._read_file = real_read
+    store._refresh_file = real_read
     writer = threading.Thread(target=lambda: store.assert_claim(
         "user", "The person's sister Rivka lives in Denver.", source="moe:turn"))
     writer.start()

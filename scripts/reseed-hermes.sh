@@ -75,6 +75,7 @@
 # hermes-agent/. The refresh looks for edited files only AFTER its lock-file
 # refusal, so a move that changes a lock file never kept edits made in there.
 set -u
+unset CDPATH   # an exported CDPATH makes `cd` print, and $(cd … && pwd) then reads two paths
 
 # Every commit HERMES_COMMIT has named since the last 3.11 seed, oldest first.
 # **Append the new pin when HERMES_COMMIT moves; never reorder or remove.** Two
@@ -105,6 +106,11 @@ e3051f7277f1ca3b699482ab1a4e3c6bea0c8881
 a730cfd4e252dcf8ead313315730833f1a9d86cd
 d05f0eed03342f24cfb89f91c217aab721b4865e
 769e0c1793fa902a691eec2eac07f621a03f4445
+36798878034eceeaa6a204f2efe0d78a4e37582f
+d9f9ead4d6bdfbe21ba4ce782c27797346759089
+ae22d141680105926da079fcbdac951ea9062563
+778423d3dabe97ac5d9b9e507a78685a4412c5c0
+a95b46d004c329a34f8fcfd6aad10f6c6e26185c
 "
 
 usage() {

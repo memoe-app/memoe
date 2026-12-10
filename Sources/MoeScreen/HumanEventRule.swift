@@ -323,10 +323,11 @@ public final class ConsentChain: @unchecked Sendable {
         case "privacy-problem-reports", "privacy-problem-reports-confirm",
              "onboarding-problem-reports":
             return [keySignIn, problemReportsYes]
-        // The three buttons that sign this Mac in to a Memoe account: the
+        // The four buttons that sign this Mac in to a Memoe account: the
         // Away page's "Sign in", a plan's "Get …" on a Mac with no account,
-        // and a brokered connection's first Connect.
-        case "away-sign-in", "plan-sign-in", "connect-sign-in":
+        // a brokered connection's first Connect, and Privacy's "Sign in with
+        // Google" beside an on report switch on a Mac with no account.
+        case "away-sign-in", "plan-sign-in", "connect-sign-in", "privacy-sign-in":
             return [signInAcceptance]
         default: return []
         }

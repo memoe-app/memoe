@@ -76,7 +76,7 @@ def holder(root: Optional[str] = None) -> Optional[Callable[..., bool]]:
         return None
 
     def hold(text: str, source: str = "", job: str = "",
-             reason: str = "no-channels") -> bool:
+             reason: str = "no-channels", channel: str = "") -> bool:
         """Write one `say`. True only when the record is on the chain.
 
         Every failure returns False rather than raising: `deliver()` turns
@@ -127,7 +127,8 @@ def holder(root: Optional[str] = None) -> Optional[Callable[..., bool]]:
             record = append_say(
                 LocalLedger(vault, identity.device_id),
                 thread=thread, runtime=RUNTIME_MAC, reason=reason, key=key,
-                text=text, source=source, job=job)
+                text=text, source=source, job=job,
+                **({"channel": channel} if channel else {}))
         except Exception:
             logger.warning("moe-screen: could not append the say; not held", exc_info=True)
             return False

@@ -411,15 +411,19 @@ class PaceTest(Base):
         self.ptick(src, NOW + 1500 + self.s.PARK_RECHECK_S + 1)
         self.assertEqual(self.asks("unsigned-asked.log"), 3)
 
-    def test_a_quiet_composio_read_backs_off_to_fifteen_minutes(self):
+    def test_a_quiet_composio_read_doubles_its_wait_up_to_thirty_minutes(self):
+        """2026-12-08: at a 15-minute ceiling three quiet reads spent the whole
+        200-a-day allowance. Each empty read doubles the wait: 10, 20, 30, 30."""
         src = [("composio/github", [self.adapter])]
-        t = NOW
-        for _ in range(12):                                    # an hour of 5-minute ticks
+        t, read_at = NOW, []
+        for _ in range(24):                                    # two hours of 5-minute ticks
+            before = self.asks("fake-asked.log")
             self.ptick(src, t)
+            if self.asks("fake-asked.log") > before:
+                read_at.append(int(t - NOW))
             t += 300
-        # 0, 5, 15, 30, 45 min… — not twelve reads.
-        self.assertLessEqual(self.asks("fake-asked.log"), 6)
-        self.assertGreaterEqual(self.asks("fake-asked.log"), 4)
+        self.assertEqual(read_at, [0, 600, 1800, 3600, 5400])
+        self.assertEqual([self.s.quiet_wait(q) for q in range(5)], [0, 600, 1200, 1800, 1800])
 
     def test_a_composio_read_that_finds_something_is_back_to_every_tick(self):
         src = [("composio/github", [self.adapter])]
@@ -433,6 +437,120 @@ class PaceTest(Base):
         for i in range(4):
             self.ptick(src, NOW + 300 * i)
         self.assertEqual(self.asks("fake-asked.log"), 4)
+
+
+class AllowanceTest(PaceTest):
+    """2026-12-08: once the edge said the day's Composio allowance was used up,
+    every Composio source was still asked every five minutes until midnight
+    UTC, each one refused. The edge's marker names when it comes back; until
+    then no Composio read is tried, and a native source still is."""
+
+    def limited(self, kind="composio:background", resets="2026-09-25T00:00:00Z"):
+        path = os.path.join(self.tmp, "limited-items.py")
+        sentence = "Not run \u2014 a limit, not a fault. " + "x" * 400
+        with open(path, "w") as f:
+            f.write(textwrap.dedent("""\
+                #!/usr/bin/env python3
+                import os, sys
+                open(os.path.join(os.path.dirname(__file__), "limited-asked.log"), "a").write("x\\n")
+                print("composio items gmail: RuntimeError: %s (moe-limit %s resets=%s upgrade=-)", file=sys.stderr)
+                sys.exit(1)
+                """ % (sentence, kind, resets)))
+        os.chmod(path, 0o755)
+        return path
+
+    def test_a_spent_allowance_stops_every_composio_read_until_it_comes_back(self):
+        resets = NOW + 7200
+        stamp = self.s._iso(resets)
+        src = [("composio/gmail", [self.limited(resets=stamp)]),
+               ("composio/github", [self.adapter]), ("native/whatsapp", [self.adapter])]
+        self.ptick(src, NOW)
+        self.assertEqual(self.asks("limited-asked.log"), 1)
+        github_then = self.asks("fake-asked.log")
+        for i in range(1, 20):                                 # 95 minutes of ticks
+            self.ptick(src, NOW + 300 * i)
+        self.assertEqual(self.asks("limited-asked.log"), 1, "not asked again before it comes back")
+        # Only whatsapp's reads were added: github (Composio) waited too.
+        self.assertEqual(self.asks("fake-asked.log") - github_then, 19)
+        self.ptick(src, resets + 1)
+        self.assertEqual(self.asks("limited-asked.log"), 2, "asked again once it is back")
+
+    def test_the_marker_survives_a_long_refusal(self):
+        raws, cursor, err = self.s.run_adapter([self.limited()], "")
+        self.assertIsNone(cursor)
+        self.assertIn("moe-limit composio:background resets=2026-09-25T00:00:00Z", err)
+        self.assertEqual(self.s.spent_until(err, NOW),
+                         self.s.datetime(2026, 9, 25, tzinfo=self.s.timezone.utc).timestamp())
+
+
+class NoModelTest(PaceTest):
+    """A Composio read whose plan needs a model a background job cannot reach
+    (AuxiliaryClientUnavailable) failed every five minutes all day for Drive,
+    LinkedIn and Reddit. It is parked like a source that is not signed in."""
+
+    def test_a_read_with_no_model_is_parked_not_retried_every_tick(self):
+        path = os.path.join(self.tmp, "nomodel-items.py")
+        with open(path, "w") as f:
+            f.write(textwrap.dedent("""\
+                #!/usr/bin/env python3
+                import os, sys
+                open(os.path.join(os.path.dirname(__file__), "nomodel-asked.log"), "a").write("x\\n")
+                print("composio items reddit: AuxiliaryClientUnavailable: no credentials", file=sys.stderr)
+                sys.exit(1)
+                """))
+        os.chmod(path, 0o755)
+        src = [("composio/reddit", [path])]
+        for i in range(5):
+            self.ptick(src, NOW + 300 * i)
+        self.assertEqual(self.asks("nomodel-asked.log"), 1)
+        self.assertEqual(len([e for e in self.monitor() if e["event"] == "read-failed"]), 1)
+
+
+class OneSideReadsTest(PaceTest):
+    """Mac first, the cloud computer covers (docs/LOOPS.md §4): the machine runs
+    the situations job only when no Mac is on the relay (moe-claim.py). A Mac
+    waking mid-window must not read again what the machine just read."""
+
+    def seen(self, rows):
+        os.makedirs(os.path.join(self.tmp, "cloud"), exist_ok=True)
+        with open(os.path.join(self.tmp, "cloud", "ran-seen.json"), "w") as f:
+            json.dump({"ran": rows}, f)
+
+    def occ(self, t):
+        b = (int(t) // 300) * 300
+        return self.s.datetime.fromtimestamp(b, self.s.timezone.utc).isoformat()
+
+    def run_as(self, where, now):
+        os.environ["MOE_RUNS_IN"] = where
+        try:
+            return self.ptick([("composio/gmail", [self.adapter]), ("native/whatsapp", [self.adapter])], now)
+        finally:
+            os.environ.pop("MOE_RUNS_IN", None)
+
+    def test_mac_awake_reads_composio(self):
+        self.seen([])
+        self.run_as("mac", NOW)
+        self.assertEqual(self.asks("fake-asked.log"), 2)
+
+    def test_mac_asleep_the_machine_reads(self):
+        self.run_as("cloud", NOW)
+        self.assertEqual(self.asks("fake-asked.log"), 2)
+
+    def test_a_mac_waking_mid_window_skips_what_the_machine_read(self):
+        self.seen([{"job": "moe-situations", "occurrence": self.occ(NOW - 120), "runtime": "cloud"}])
+        self.run_as("mac", NOW)
+        self.assertEqual(self.asks("fake-asked.log"), 1, "WhatsApp only: Composio was read by the machine")
+        self.assertTrue(any(e["event"] == "composio-covered" for e in self.monitor()))
+
+    def test_never_both_the_macs_own_run_does_not_stop_it(self):
+        self.seen([{"job": "moe-situations", "occurrence": self.occ(NOW), "runtime": "mac"}])
+        self.run_as("mac", NOW)
+        self.assertEqual(self.asks("fake-asked.log"), 2)
+
+    def test_an_old_machine_run_does_not_stop_the_mac(self):
+        self.seen([{"job": "moe-situations", "occurrence": self.occ(NOW - 3600), "runtime": "cloud"}])
+        self.run_as("mac", NOW)
+        self.assertEqual(self.asks("fake-asked.log"), 2)
 
 
 class SameMailTwoRoutesTest(Base):

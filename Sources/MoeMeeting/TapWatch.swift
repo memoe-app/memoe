@@ -95,7 +95,26 @@ public struct TapWatch: Equatable, Sendable {
         case rebuildTap
         /// Both were tried and the stream is still silent: tell the user.
         case reportDead
+        /// The stream carried the call and then stopped, the repairs did not
+        /// bring it back, and the person has been talking into that silence
+        /// for `lostSeconds`: say so, hedged (`lostNotice`). `since` is the
+        /// meeting second the quiet was first seen.
+        case reportLost(since: Double)
     }
+
+    /// How long a stream that *had* carried the call must stay silent,
+    /// after both repairs, with the microphone hearing speech, before the
+    /// person is told (`reportLost`).
+    ///
+    /// The grade this exists for: 2026-12-08, a call whose transcript held
+    /// two lines in the first seventeen seconds and nothing after, and a
+    /// later call where the person had to ask whether Moe could hear it at
+    /// all. A stream that has sounded used to get the repairs and then
+    /// silence, by design — a webinar where the far end says nothing for a
+    /// minute looks the same. Ninety seconds of the person talking while
+    /// the call says nothing is not that webinar, and the notice says what
+    /// was measured and puts the consequence behind an "if".
+    public var lostSeconds: Double = 90
 
     /// How long something must be playing with nothing captured before the
     /// stream is judged dead.
@@ -115,6 +134,9 @@ public struct TapWatch: Equatable, Sendable {
     private var triedEchoCancellation = false
     private var rebuilds = 0
     private var reported = false
+    private var lostReported = false
+    /// The first poll of the current quiet run; nil while the stream sounds.
+    private var quietSince: Double?
     /// Set once the stream has carried sound at all, so a call that goes
     /// quiet after ten good minutes is never mistaken for a dead tap.
     private(set) public var everHeardSomething = false
@@ -137,12 +159,17 @@ public struct TapWatch: Equatable, Sendable {
     /// - `t`: meeting seconds.
     public mutating func observe(systemQuiet: Bool, systemEverSounded: Bool,
                                  somethingIsPlaying: Bool, echoCancelling: Bool,
-                                 micHasSpeech: Bool = true, at t: Double) -> Action {
+                                 micHasSpeech: Bool = true, micSoundingNow: Bool = true,
+                                 at t: Double) -> Action {
         if systemEverSounded { everHeardSomething = true }
         if !systemQuiet {
             silentSince = nil
+            quietSince = nil
+            // Back: a later loss is a new one, and may be told again.
+            lostReported = false
             return .none
         }
+        if quietSince == nil { quietSince = t }
         // Nothing is playing, so nothing is missing. This is the in-person
         // meeting, and the pause between two people talking.
         guard somethingIsPlaying else {
@@ -168,7 +195,14 @@ public struct TapWatch: Equatable, Sendable {
         // sound at some point is a call that has gone quiet, however long
         // for — and telling someone their meeting is being mis-recorded
         // when it is not is worse than saying nothing.
-        guard !reported, micHasSpeech, !systemEverSounded else { return .none }
+        if systemEverSounded || everHeardSomething {
+            guard !lostReported, micSoundingNow, let q = quietSince, t - q >= lostSeconds else {
+                return .none
+            }
+            lostReported = true
+            return .reportLost(since: q)
+        }
+        guard !reported, micHasSpeech else { return .none }
         reported = true
         return .reportDead
     }
@@ -202,6 +236,15 @@ public struct TapWatch: Equatable, Sendable {
     public static let deadNotice =
         "No call audio is reaching Moe. If you are on a call, only your microphone "
         + "is being recorded — everyone on it will be written down as you."
+
+    /// The call was being heard and then was not: what the island says.
+    ///
+    /// When it stopped, that the repairs were tried, and the consequence
+    /// behind an "if" — the far end may simply have gone quiet.
+    public static func lostNotice(since clock: String) -> String {
+        "Moe stopped hearing the call at \(clock) and couldn't reconnect to its audio. "
+            + "If people on the call are still talking, only your side is being recorded."
+    }
 
     /// What to do about it, for the notice's second line.
     public static let deadRemedy =
@@ -243,5 +286,52 @@ public enum OutputActivity {
     /// a repair, never cause one.
     public static func othersPlaying(mine: String = Bundle.main.bundleIdentifier ?? "") -> Bool {
         othersPlaying(ProcessList.Signals.current(), mine: mine)
+    }
+}
+
+// MARK: - The microphone
+
+/// The microphone's side of the same question: it was carrying the room,
+/// then it stopped, the watchdog rebuilt it (`MicCapture.watchdog`), and it
+/// is still silent while the call carries people talking.
+///
+/// The microphone watchdog restarts a stalled or digitally silent input on
+/// its own and only writes a log line. When the restart does not bring it
+/// back the person heard nothing about it — the transcript simply lost
+/// their side. Told once per silent run, with when it stopped, and hedged
+/// on the one innocent cause: a headset muted at the hardware.
+public struct MicWatch: Equatable, Sendable {
+    /// How long the microphone must stay silent, after a restart was tried,
+    /// while the call side is talking.
+    public var lostSeconds: Double = 60
+
+    private var quietSince: Double?
+    private var restartsAtQuiet = 0
+    private var reported = false
+
+    public init() {}
+
+    /// One poll. `micQuiet`: nothing above the floor for the health window.
+    /// `callSounding`: the call side carried sound recently. `micRestarts`:
+    /// the watchdog's running count. Returns the meeting second the
+    /// microphone went quiet, once, when the person should be told.
+    public mutating func observe(micQuiet: Bool, callSounding: Bool, micRestarts: Int,
+                                 at t: Double) -> Double? {
+        guard micQuiet else {
+            quietSince = nil
+            reported = false
+            return nil
+        }
+        if quietSince == nil { quietSince = t; restartsAtQuiet = micRestarts }
+        guard !reported, callSounding, micRestarts > restartsAtQuiet,
+              let q = quietSince, t - q >= lostSeconds else { return nil }
+        reported = true
+        return q
+    }
+
+    public static func lostNotice(since clock: String) -> String {
+        "Moe stopped hearing your microphone at \(clock), and restarting it didn't help. "
+            + "Your side isn't being recorded — unless your headset is muted, check the microphone "
+            + "in Sound settings."
     }
 }

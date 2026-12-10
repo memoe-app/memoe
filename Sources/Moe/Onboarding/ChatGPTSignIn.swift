@@ -30,6 +30,11 @@ final class ChatGPTSignInFlow: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     /// True once the code has been put on the clipboard for the person.
     @Published private(set) var codeCopied = false
+    /// The code is taking longer than it should: the sheet says so rather
+    /// than spinning on "Getting a code…" with nothing else to go on.
+    @Published private(set) var slowStart = false
+    /// Which try this is. The first is started over once on its own.
+    @Published private(set) var attempt = 1
 
     var onStored: (() -> Void)?
 
@@ -37,6 +42,22 @@ final class ChatGPTSignInFlow: ObservableObject {
     /// sign-in tool's last line go to the log.
     nonisolated static let couldNotStart = "I couldn't start the sign-in. Quit Memoe, open it again and try once more."
     nonisolated static let didNotFinish = "The sign-in didn't finish. Try again — and approve it in the browser page that opens."
+    nonisolated static let didNotStart = "OpenAI didn't send a sign-in code, even after Moe started it again. Check this Mac is online, then choose Try again."
+
+    /// "Loaded for a long time" (2026-12-08): the sheet sat on "Getting a
+    /// code from OpenAI…" with nothing else, until the person closed it and
+    /// came back, and the second try worked at once. The first run of
+    /// Hermes after an install is the slow one (its first launch loads and
+    /// checks everything it ships); a request to OpenAI that never answers
+    /// looks the same. So: after `slowAfter` the sheet says it is still
+    /// working; after `restartAfter` with no code, Moe does what the person
+    /// did — stops it and starts it again — once; a second miss is a
+    /// sentence and Try again, never a spinner for fifteen minutes.
+    static var slowAfter: TimeInterval = 15
+    static var restartAfter: TimeInterval = 60
+    /// The sign-in itself; a test puts a stand-in here.
+    nonisolated(unsafe) static var runner: (ChatGPTSignIn.Handle, @escaping @Sendable (URL, String) -> Void)
+        -> ChatGPTSignIn.Outcome = { ChatGPTSignIn.run(handle: $0, prompt: $1) }
     var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
     var rehearsal = false
 
@@ -49,10 +70,34 @@ final class ChatGPTSignInFlow: ObservableObject {
     func begin() {
         if case .starting = phase { return }
         if case .approving = phase { return }
+        attempt = 1
+        start()
+    }
+
+    private func start() {
         generation += 1
         let gen = generation
         codeCopied = false
+        slowStart = false
         phase = .starting
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.slowAfter) { [weak self] in
+            guard let self, gen == self.generation, self.phase == .starting else { return }
+            self.slowStart = true
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.restartAfter) { [weak self] in
+            guard let self, gen == self.generation, self.phase == .starting else { return }
+            self.handle.cancel()
+            if self.attempt == 1 {
+                Log.write("chatgpt sign-in: no code after \(Int(Self.restartAfter)) s — starting it again")
+                self.attempt = 2
+                self.start()
+            } else {
+                Log.write("chatgpt sign-in: no code after a second \(Int(Self.restartAfter)) s — giving up")
+                self.generation += 1
+                self.slowStart = false
+                self.phase = .failed(Self.didNotStart)
+            }
+        }
         if rehearsal {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 guard let self, gen == self.generation else { return }
@@ -67,8 +112,9 @@ final class ChatGPTSignInFlow: ObservableObject {
         let weakSelf = FlowRef(self)
         let h = ChatGPTSignIn.Handle()
         handle = h
+        let run = Self.runner
         Task.detached(priority: .userInitiated) {
-            let result = ChatGPTSignIn.run(handle: h, prompt: { url, code in
+            let result = run(h, { url, code in
                 Task { @MainActor in
                     guard let s = weakSelf.value, gen == s.generation else { return }
                     s.show(url: url, code: code, open: true)
@@ -88,6 +134,7 @@ final class ChatGPTSignInFlow: ObservableObject {
     }
 
     private func show(url: URL, code: String, open: Bool) {
+        slowStart = false
         phase = .approving(url: url, code: code)
         copy(code)
         codeCopied = true
@@ -97,6 +144,7 @@ final class ChatGPTSignInFlow: ObservableObject {
     func cancel() {
         generation += 1
         handle.cancel()
+        slowStart = false
         phase = .idle
     }
 
@@ -302,7 +350,15 @@ struct ChatGPTSignInSheet: View {
 
     private var subtitle: String {
         switch flow.phase {
-        case .idle, .starting: return "Getting a code from OpenAI…"
+        case .idle, .starting:
+            if flow.slowStart {
+                return flow.attempt > 1
+                    ? "That was taking too long, so Moe started it again. Still getting a code from OpenAI…"
+                    : "Still getting a code from OpenAI. The first sign-in after installing Memoe can take up to a minute."
+            }
+            return flow.attempt > 1
+                ? "That was taking too long, so Moe started it again. Getting a code from OpenAI…"
+                : "Getting a code from OpenAI…"
         case .approving:
             return "A ChatGPT page opened in your browser. Sign in there and enter this code — it's already copied, so just paste it."
         case .done:            return "Signed in. Moe is getting ready to think."

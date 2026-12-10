@@ -6,13 +6,18 @@ import SwiftUI
 /// delete — only the way out. The official build draws its own page
 /// (`CloudLink.privacyPage`), whose last row is this one.
 struct LocalPrivacyPane: View {
-    let conductor: Conductor
+    @ObservedObject var conductor: Conductor
 
     var body: some View {
         VStack(spacing: 0) {
             PaneHeader("Privacy")
             ScrollView {
                 VStack(alignment: .leading, spacing: 30) {
+                    // The same warnings the official page shows: they are
+                    // about this Mac and the AI, not about our cloud.
+                    SettingGroup(title: PatientInfoReadiness.groupTitle) {
+                        PatientInfoRows(provider: conductor.config.brainProvider)
+                    }
                     SettingGroup(title: "Delete") {
                         SettingRow(title: "Erase Memoe from this Mac",
                                    detail: "Removes everything Moe put on this Mac — what it knows, your conversations, "

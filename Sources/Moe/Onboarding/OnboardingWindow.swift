@@ -196,6 +196,17 @@ enum Onboarding {
         /// thinking — what Say hello checks against the config.
         private(set) var provider: BrainProviderKind?
 
+        /// Whether a stored sign-in for `provider` needs only a restart:
+        /// the config already names that provider. The ChatGPT plan always
+        /// writes its starting model (one this account offers); the Claude
+        /// plan keeps the model already chosen — but only when the config
+        /// names the Claude plan at all. Until 2026-12-08 the Claude
+        /// sign-in assumed it did, and after a ChatGPT sign-in or a key it
+        /// restarted the brain on that other provider.
+        static func isCurrent(_ provider: BrainProviderKind, configured: BrainProviderKind) -> Bool {
+            provider != .codex && provider == configured
+        }
+
         init(account: String? = nil, viaSettings: Bool = false) {
             self.account = account
             self.viaSettings = viaSettings
@@ -792,18 +803,24 @@ struct OnboardingView: View {
             }
             return
         }
-        guard path.providers.first == .codex else {
-            // The Claude plan is the provider a fresh config already names;
-            // the sign-in only needs the brain brought up again on it.
+        let provider: BrainProviderKind = path.providers.first == .codex ? .codex : .claudeCode
+        if Onboarding.SignIn.isCurrent(provider, configured: conductor.config.brainProvider) {
+            // Already the provider the config names (a fresh config names
+            // the Claude plan): the sign-in only needs the brain brought up
+            // again on it, on the model already chosen.
             conductor.restartBrain()
             readyStarted(gen)
             return
         }
+        // Not the provider the config names — a ChatGPT sign-in tried first,
+        // a key pasted earlier, the welcome shown again. Restarting alone
+        // left the brain on that other provider with the new sign-in unused
+        // and the screen waiting for a reply that came from somewhere else.
         Task {
             let (written, sel) = await Task.detached(priority: .userInitiated) {
                 // A model this account offers, not a guess.
-                let sel = BrainSelection(provider: .codex,
-                                         model: BrainSetup.startingModel(for: .codex),
+                let sel = BrainSelection(provider: provider,
+                                         model: BrainSetup.startingModel(for: provider),
                                          reasoningEffort: "")
                 return (BrainSetup.apply(sel, baseURL: "", key: nil), sel)
             }.value
@@ -960,6 +977,11 @@ struct OnboardingView: View {
             // app has not earned a warning; what they have earned is
             // knowing where they stand and what to do when it wobbles.
             prose("One thing first: I'm in beta. You'll meet bugs and rough corners — and when you do, just tell me, out loud or in writing. It reaches the one person building me, and it is the most useful thing you can do.")
+            // The background job is written at launch (Payload
+            // .startBackgroundJobsOnce), so macOS's notice naming the
+            // developer can arrive while this screen is up. Said here,
+            // before or beside it, not after.
+            small(Publisher.backgroundNotice)
             small("\(Step.shown.count - 1 == 7 ? "Seven" : "Six") short steps. Skip any of them — nothing here is permanent.")
             primary("Let's go") { step = .microphone }
         }
@@ -1537,7 +1559,7 @@ struct OnboardingView: View {
     // MARK: - 6. Meetings
 
     /// Checked against Sources/MoeMeeting: the consent sheet
-    /// (AppDelegate.confirmMeeting, on by default via
+    /// (the question under the notch, `MeetingStart`, on by default via
     /// Config.meetingAskBeforeStart), the red ring (IslandView.meetingRing),
     /// the two audio streams (MicCapture and ProcessTap), the folder
     /// (Paths.meetings) and the audio deletion default
@@ -1629,7 +1651,7 @@ struct OnboardingView: View {
             // drawn below it were rows most people never saw.
             Rectangle().fill(Theme.rule).frame(height: 1)
             switchRow(title: Onboarding.launchAtLoginTitle,
-                      detail: "On, so I'm here under the notch when you sign in. System Settings › General › Login Items has the same switch.",
+                      detail: "On, so I'm here under the notch when you sign in. System Settings › General › Login Items has the same switch. " + Publisher.listedAs,
                       isOn: Binding(get: { launchAtLogin }, set: { on in
                           launchAtLogin = on
                           // The rehearsal and the snapshot touch no login item.

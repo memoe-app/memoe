@@ -792,13 +792,61 @@ class ClaimStoreProvider(MemoryProvider):
         return RecallStatus(provider_label="claimstore", count=self._last_recall_count)
 
     def get_tool_schemas(self) -> List[Dict[str, Any]]:
-        """No tools. The built-in memory tool is the write surface.
+        """No memory tool: the built-in one is the write surface. Adding a
+        second would put two ways to write memory in front of the model and
+        cost tool-schema budget for nothing.
 
-        Adding a second one would put two ways to write memory in front of the
-        model and cost tool-schema budget for nothing: everything the model
-        writes through ``memory`` already lands in the ledger.
-        """
-        return []
+        One READ tool, and only on a Mac linked to Away, where there is an
+        other side to carry a conversation on from:
+        ``moe_continue_conversation`` (moeledger/resume.py). A Mac with no Away
+        pays nothing for it."""
+        if self._resume() is None or not _away_linked():
+            return []
+        return [self._resume().SCHEMA]
+
+    @staticmethod
+    def _resume() -> Any:
+        lib = _moeledger()
+        if lib is None:
+            return None
+        import importlib
+        try:
+            return importlib.import_module(lib.__name__ + ".resume")
+        except ImportError:
+            return None
+
+    def handle_tool_call(self, tool_name: str, args: Dict[str, Any], **kwargs: Any) -> str:
+        import json
+        resume = self._resume()
+        if resume is None or tool_name != resume.SCHEMA["name"]:
+            return json.dumps({"error": "unknown tool %s" % tool_name})
+        try:
+            return json.dumps(self._continue_conversation(resume, args or {}))
+        except Exception:  # noqa: BLE001
+            logger.exception("claimstore: %s failed", tool_name)
+            return json.dumps({"error": "failed", "detail": "the tool failed; see the log"})
+
+    def _continue_conversation(self, resume: Any, args: Dict[str, Any]) -> Dict[str, Any]:
+        """The end of a conversation the person had on Away (Telegram,
+        WhatsApp, a text), bounded, read from this Mac's own ledger copy with
+        the thread keys it already holds. Nothing is pulled, pushed or
+        re-sealed; the reply stays in the Mac conversation it is said in."""
+        why = resume.refusal(getattr(self, "_platform", ""), getattr(self, "_chat_type", ""),
+                             getattr(self, "_agent_context", ""), _default_moe_home())
+        if why:
+            return {"error": "refused", "detail": why}
+        if self._store is None or self._keyring is None:
+            return {"error": "not_ready", "detail": "memory is not open yet"}
+        self._store.refresh()
+        me = getattr(self._store, "device", None)
+        if not me:
+            return {"error": "not_ready", "detail": "this Mac has no device identity yet"}
+        picked, sentence = resume.pick(self._store.records(), self._keyring.key, me,
+                                       conversation=str(args.get("conversation") or ""),
+                                       about=str(args.get("about") or ""))
+        if picked is None:
+            return {"ok": False, "detail": sentence}
+        return resume.result(picked, continued=False)
 
     # -- writes -------------------------------------------------------------
 
@@ -1006,6 +1054,14 @@ class ClaimStoreProvider(MemoryProvider):
                 yaml.safe_dump(existing, handle, default_flow_style=False)
         except Exception:
             logger.debug("claimstore: save_config failed", exc_info=True)
+
+
+def _away_linked() -> bool:
+    """This Mac is linked to Away: the same test job-time travel uses."""
+    try:
+        return (_default_moe_home() / "cloud" / "credential.json").exists()
+    except OSError:
+        return False
 
 
 def register(ctx) -> None:

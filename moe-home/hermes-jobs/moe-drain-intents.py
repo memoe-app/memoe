@@ -1063,7 +1063,15 @@ def drain_says(sy, records, keyring, trusted, chain, deliver, report, here, now)
             report.says_held += 1
             continue
         try:
-            ok, err = deliver.deliver(say.text, source=say.source or "away", job=say.job)
+            # To the chat app it was asked on, when it names one: the machine
+            # was holding a Telegram reminder whose send failed, and the
+            # person is waiting for it there, not on the island.
+            channel = getattr(say, "channel", "") or ""
+            if channel:
+                ok, err = deliver.deliver(say.text, source=say.source or "away", job=say.job,
+                                          chat_id=channel)
+            else:
+                ok, err = deliver.deliver(say.text, source=say.source or "away", job=say.job)
         except Exception:
             # `deliver()` raises outside its own OSError guard — `apply_trailers`
             # and `note_said` do file I/O and `fan_out` spawns a subprocess. This

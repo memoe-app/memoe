@@ -504,7 +504,9 @@ class ConfigureHermesTest(ConfigureFixture):
         self.assertEqual(cfg["model"]["default"], "sonnet")
         # Everything the user chose that Moe has no reason to change.
         self.assertEqual(cfg["tools"]["terminal"]["security_mode"], "approval-required")
-        self.assertEqual(cfg["compression"], {"enabled": True})
+        # Moe's chat-sized trigger joins it (MOE_CONTEXT_BUDGET); the
+        # person's own key is untouched.
+        self.assertEqual(cfg["compression"], {"enabled": True, "threshold_tokens": 80000})
         # The user's own hook survives, FIRST, and Moe's are appended after
         # it. That ordering is the shipped decision this pins: merge_hooks
         # matches Moe's entries by basename and leaves every other hook alone,
@@ -636,6 +638,7 @@ class ConfigureHermesTest(ConfigureFixture):
         # Not removed: something reads them, so they stay and are reported.
         self.assertEqual(after.get("toolsets"), ["web", "kanban"])
         self.assertIn("toolsets is set and left alone", out)
+        # A ratio the person chose is theirs: Moe's token cap is not laid over it.
         self.assertEqual(after.get("compression"), {"threshold": 0.9})
         self.assertIn("does nothing on claude-code-cli", out)
 
@@ -1515,6 +1518,11 @@ class ConfigureHermesTest(ConfigureFixture):
                       [("anthropic", "claude-haiku-4-5-20251001"),
                        (configure.AUX_PROVIDER, configure.AUX_MODEL)], monitor)
         self.assertTrue(monitor, "the watch triage was left on the conversation's model")
+        compression = (cfg.get("auxiliary") or {}).get("compression") or {}
+        self.assertIn((compression.get("provider"), compression.get("model")),
+                      [("anthropic", "claude-haiku-4-5-20251001"),
+                       (configure.AUX_PROVIDER, configure.AUX_MODEL)], compression)
+        self.assertEqual(cfg["compression"]["threshold_tokens"], 80000)
         for name, job in self._jobs().items():
             self.assertEqual((job.get("provider"), job.get("model")),
                              ("anthropic", "claude-haiku-4-5-20251001"), name)
@@ -2278,6 +2286,25 @@ class ConfigureHermesTest(ConfigureFixture):
 
 
 
+class GatewayOwnershipTest(ConfigureFixture):
+    """Hermes v1.0.0 offers to start the gateway at login whenever its setup
+    runs in a terminal with no recorded choice, defaulting to Yes. Memoe's
+    supervisor owns the gateway, so the choice is recorded as `decline`."""
+
+    def test_the_login_start_choice_is_recorded_as_declined(self):
+        code, out = self.run_script()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.cfg()["gateway"]["service_install_choice"], "decline")
+
+    def test_an_earlier_install_choice_is_taken_back(self):
+        os.makedirs(self.hermes_home, exist_ok=True)
+        with open(self.cfg_path, "w") as f:
+            f.write("gateway:\n  service_install_choice: install\n")
+        code, out = self.run_script()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.cfg()["gateway"]["service_install_choice"], "decline")
+
+
 class EnvValueRule(unittest.TestCase):
     """**§18.30 B4.** `.env` has two writers — this file on the Mac and
     `moeledger.relayconfig` on both runtimes — and §18.30 S1 claimed
@@ -2390,7 +2417,10 @@ class BackgroundAuxTierTest(unittest.TestCase):
             aux = self.run_on({"model": {"provider": provider, "default": "the-big-one"}})
             for task in configure.BACKGROUND_AUX_TASKS:
                 self.assertEqual(aux[task], {"provider": provider, "model": cheap}, (provider, task))
-            self.assertNotIn("compression", aux, "an in-conversation task is not moved")
+            self.assertEqual(aux["compression"], {"provider": provider, "model": cheap},
+                             (provider, "the compaction summary is on the cheap tier too"))
+            for task in ("session_search", "mcp", "approval", "call"):
+                self.assertNotIn(task, aux, "an in-conversation task is not moved")
             self.assertNotIn("background_review", aux, "the owner put the review on the main model")
 
     def test_a_custom_endpoint_keeps_the_chosen_model(self):
@@ -2419,6 +2449,77 @@ class BackgroundAuxTierTest(unittest.TestCase):
         self.assertEqual(aux["monitor"], {"provider": "openai-api", "model": t["openai-api"]})
         cfg["model"] = {"provider": "custom", "default": "local", "base_url": "http://x"}
         self.assertNotIn("monitor", self.run_on(cfg), "a custom brain drops Moe's old pin")
+
+
+class CompressionTierTest(unittest.TestCase):
+    """The compaction summary on the cheapest model the person's provider
+    serves. Each one reads the whole conversation up to the cap (~80,000
+    tokens); left on `auto`, Hermes sends it to the MAIN provider and MAIN
+    model, and on an API key that is billed at the big model's rate every
+    time a conversation compacts."""
+
+    def tiers(self):
+        with open(configure.MODEL_TIERS_FILE, encoding="utf-8") as f:
+            return json.load(f)["cheapest"]
+
+    def compression_on(self, provider, default="the-big-one", **model):
+        cfg = {"model": dict({"provider": provider, "default": default}, **model)}
+        configure.apply_background_aux_tier(cfg, configure.Report())
+        return (cfg.get("auxiliary") or {}).get("compression")
+
+    def test_a_claude_api_key_or_setup_token_compacts_on_its_cheapest_model(self):
+        # `anthropic` is the provider for both an API key and a setup token
+        # (moeledger.brain SETUP_TOKEN_PROVIDERS): one table entry serves both.
+        self.assertEqual(self.compression_on("anthropic", "claude-opus-4-6"),
+                         {"provider": "anthropic", "model": self.tiers()["anthropic"]})
+
+    def test_openai_on_a_key_and_on_a_chatgpt_plan(self):
+        t = self.tiers()
+        self.assertEqual(self.compression_on("openai-api", "gpt-5.4"),
+                         {"provider": "openai-api", "model": t["openai-api"]})
+        self.assertEqual(self.compression_on("openai-codex", "gpt-5.4"),
+                         {"provider": "openai-codex", "model": t["openai-codex"]})
+
+    def test_openrouter_gets_its_own_cheap_model(self):
+        self.assertEqual(self.compression_on("openrouter", "anthropic/claude-opus-4.6"),
+                         {"provider": "openrouter", "model": self.tiers()["openrouter"]})
+
+    def test_a_custom_endpoint_has_no_list_and_keeps_the_chosen_model(self):
+        self.assertIsNone(self.compression_on("custom", "qwen-32b", base_url="http://localhost:1234/v1"))
+
+    def test_the_claude_code_runtime_is_left_alone(self):
+        for provider in configure.CLAUDE_CLI_PROVIDERS:
+            self.assertIsNone(self.compression_on(provider, "opus"), provider)
+
+    def test_the_deepseek_lane_and_a_persons_choice_are_kept(self):
+        cfg = {"model": {"provider": "anthropic", "default": "claude-opus-4-6"},
+               "auxiliary": {"compression": {"provider": configure.AUX_PROVIDER,
+                                             "model": configure.AUX_MODEL}}}
+        configure.apply_background_aux_tier(cfg, configure.Report())
+        self.assertEqual(cfg["auxiliary"]["compression"]["model"], configure.AUX_MODEL)
+        cfg["auxiliary"]["compression"] = {"provider": "anthropic", "model": "claude-sonnet-4-6"}
+        configure.apply_background_aux_tier(cfg, configure.Report())
+        self.assertEqual(cfg["auxiliary"]["compression"]["model"], "claude-sonnet-4-6")
+
+    def test_moes_pin_follows_the_brain_and_leaves_with_it(self):
+        t = self.tiers()
+        cfg = {"model": {"provider": "anthropic", "default": "claude-opus-4-6"}}
+        configure.apply_background_aux_tier(cfg, configure.Report())
+        cfg["model"] = {"provider": "openrouter", "default": "big"}
+        configure.apply_background_aux_tier(cfg, configure.Report())
+        self.assertEqual(cfg["auxiliary"]["compression"],
+                         {"provider": "openrouter", "model": t["openrouter"]})
+        cfg["model"] = {"provider": "custom", "default": "local", "base_url": "http://x"}
+        configure.apply_background_aux_tier(cfg, configure.Report())
+        self.assertNotIn("compression", cfg.get("auxiliary") or {})
+
+    def test_the_budget_on_the_trigger_is_unchanged(self):
+        """Who writes the summary moves; when it is written does not."""
+        cfg = {"model": {"provider": "anthropic", "default": "claude-opus-4-6"}}
+        configure.apply_context_budget(cfg, configure.Report())
+        configure.apply_background_aux_tier(cfg, configure.Report())
+        self.assertEqual(cfg["compression"]["threshold_tokens"], 80000)
+        self.assertEqual(cfg["gateway"]["idle_new_conversation_hours"], 6)
 
 
 class PersonJobRepairTest(unittest.TestCase):

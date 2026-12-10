@@ -1,7 +1,10 @@
 import Foundation
 
 /// Turns Moe ended because nothing real came back (`TurnProgress`,
-/// `HermesBrain.stallLocked`), kept where Settings › Activity reads them.
+/// `HermesBrain.stallLocked`), and turns it sent again because the model
+/// said nothing at all (`FirstAnswer`), kept where Settings › Activity reads
+/// them. This file is the stuck-turn record: when, how long, which provider
+/// — never a word of the turn.
 ///
 /// Beside `brain-trouble.json` on purpose, and not in it: brain trouble is a
 /// failure the person must *do* something about, cleared by the next turn
@@ -23,6 +26,14 @@ enum TurnStalls {
         var partial: Bool
         /// The conversation it happened in, when the brain knew it.
         var thread: String = ""
+        /// Nil: the turn was ended (`HermesBrain.stallLocked`). `retried`:
+        /// nothing at all had come from the model, so the turn was sent
+        /// again, once (`FirstAnswer`). Optional so every entry written
+        /// before this field existed still reads.
+        var kind: String? = nil
+
+        static let retried = "retried"
+        var wasRetried: Bool { kind == Self.retried }
     }
 
     static let keep = 20

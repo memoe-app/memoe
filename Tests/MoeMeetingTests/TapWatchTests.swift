@@ -19,13 +19,15 @@ struct TapWatchTests {
     /// zeros — because that is the case the type exists for.
     private func run(seconds: Int, quiet: Bool, everSounded: Bool = false, playing: Bool = true,
                      echoCancelling: Bool = true, micHasSpeech: Bool = true,
+                     micSoundingNow: Bool = true,
                      watch: inout TapWatch) -> [TapWatch.Action] {
         var out: [TapWatch.Action] = []
         var cancelling = echoCancelling
         for t in 0..<seconds {
             let a = watch.observe(systemQuiet: quiet, systemEverSounded: everSounded,
                                   somethingIsPlaying: playing, echoCancelling: cancelling,
-                                  micHasSpeech: micHasSpeech, at: Double(t))
+                                  micHasSpeech: micHasSpeech, micSoundingNow: micSoundingNow,
+                                  at: Double(t))
             if a != .none { out.append(a) }
             // The caller really does drop it, so the watch must not be able
             // to ask twice by seeing it still on.
@@ -83,12 +85,49 @@ struct TapWatchTests {
     /// carry something. Repair it — and never claim to the user that their
     /// call is not being recorded, because a webinar where the far end says
     /// nothing for a minute looks exactly like this.
-    @Test("a stream that has sounded gets the repairs and never the notice")
-    func soundedOnceIsRepairedButNeverReported() {
+    @Test("a stream that has sounded gets the repairs and never the never-arrived notice")
+    func soundedOnceIsRepairedButNeverReportedDead() {
         var w = TapWatch()
-        let actions = run(seconds: 600, quiet: true, everSounded: true, watch: &w)
+        // Nobody in the room is talking: the far end has gone quiet, and
+        // that is all that can be said. No notice of either kind.
+        let actions = run(seconds: 600, quiet: true, everSounded: true, micSoundingNow: false, watch: &w)
         #expect(actions == [.dropEchoCancellation, .rebuildTap, .rebuildTap])
         #expect(!w.hasReported)
+    }
+
+    /// 2026-12-08: the call side carried seventeen seconds and then
+    /// nothing, the repairs ran, and the person talked on into silence
+    /// without a word from Moe.
+    @Test("a stream that stopped, with the person still talking, is told — once, hedged, after 90 s")
+    func aLostStreamIsToldOnce() {
+        var w = TapWatch()
+        let actions = run(seconds: 600, quiet: true, everSounded: true, watch: &w)
+        #expect(actions == [.dropEchoCancellation, .rebuildTap, .rebuildTap, .reportLost(since: 0)])
+        #expect(!w.hasReported, "never the 'never arrived' notice for a stream that sounded")
+        let line = TapWatch.lostNotice(since: "00:17")
+        #expect(line.contains("stopped hearing the call at 00:17"))
+        #expect(line.contains("If people on the call are still talking"))
+    }
+
+    @Test("the loss is not told before 90 s, and is told again after a recovery")
+    func lostTimingAndRearm() {
+        var w = TapWatch()
+        var cancelling = true
+        func poll(_ range: Range<Int>, quiet: Bool) -> [TapWatch.Action] {
+            var out: [TapWatch.Action] = []
+            for t in range {
+                let a = w.observe(systemQuiet: quiet, systemEverSounded: true, somethingIsPlaying: true,
+                                  echoCancelling: cancelling, at: Double(t))
+                if a == .dropEchoCancellation { cancelling = false }
+                if case .reportLost = a { out.append(a) }
+            }
+            return out
+        }
+        #expect(poll(0..<90, quiet: true).isEmpty)
+        #expect(poll(90..<120, quiet: true) == [.reportLost(since: 0)])
+        #expect(poll(120..<400, quiet: true).isEmpty, "once per silent run")
+        _ = poll(400..<405, quiet: false)
+        #expect(poll(405..<600, quiet: true) == [.reportLost(since: 405)])
     }
 
     @Test("each step gets its own window before the next")
@@ -176,3 +215,51 @@ struct OutputActivityTests {
         #expect(!OutputActivity.othersPlaying([], mine: "com.memoe.app"))
     }
 }
+
+@Suite("Microphone watch")
+struct MicWatchTests {
+    private func run(_ w: inout MicWatch, seconds: Int, quiet: Bool, call: Bool = true,
+                     restarts: Int, from start: Int = 0) -> [Double] {
+        var out: [Double] = []
+        for t in start..<(start + seconds) {
+            if let s = w.observe(micQuiet: quiet, callSounding: call, micRestarts: restarts, at: Double(t)) {
+                out.append(s)
+            }
+        }
+        return out
+    }
+
+    @Test("a microphone that stays silent after a restart, while the call talks, is told once")
+    func toldOnceAfterARestart() {
+        var w = MicWatch()
+        _ = run(&w, seconds: 10, quiet: true, restarts: 0)
+        let fired = run(&w, seconds: 300, quiet: true, restarts: 1, from: 10)
+        #expect(fired == [0])
+        #expect(MicWatch.lostNotice(since: "00:17").contains("stopped hearing your microphone at 00:17"))
+    }
+
+    @Test("no restart tried, no notice — a quiet listener is not a fault")
+    func noRestartNoNotice() {
+        var w = MicWatch()
+        #expect(run(&w, seconds: 600, quiet: true, restarts: 2).isEmpty)
+    }
+
+    @Test("nobody on the call talking either: nothing to say")
+    func quietCallNoNotice() {
+        var w = MicWatch()
+        _ = run(&w, seconds: 5, quiet: true, call: false, restarts: 0)
+        #expect(run(&w, seconds: 600, quiet: true, call: false, restarts: 1, from: 5).isEmpty)
+    }
+
+    @Test("under a minute is not told; sound coming back re-arms it")
+    func timingAndRearm() {
+        var w = MicWatch()
+        _ = run(&w, seconds: 1, quiet: true, restarts: 0)
+        #expect(run(&w, seconds: 58, quiet: true, restarts: 1, from: 1).isEmpty)
+        #expect(run(&w, seconds: 5, quiet: true, restarts: 1, from: 59).count == 1)
+        _ = run(&w, seconds: 3, quiet: false, restarts: 1, from: 64)
+        _ = run(&w, seconds: 1, quiet: true, restarts: 1, from: 67)
+        #expect(run(&w, seconds: 120, quiet: true, restarts: 2, from: 68).count == 1)
+    }
+}
+

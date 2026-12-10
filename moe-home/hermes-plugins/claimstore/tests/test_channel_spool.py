@@ -92,7 +92,7 @@ def test_the_queue_is_capped(enrolled, monkeypatch):
     assert [l["you"] for l in _lines(enrolled)] == ["m2", "m3", "m4"]
 
 
-@pytest.mark.parametrize("platform", ["line", "moemail"])
+@pytest.mark.parametrize("platform", ["line", "moemail", "moesms"])
 def test_line_and_email_to_moe_answered_here_are_queued(enrolled, hermes_home, ledger_dir,
                                                         monkeypatch, platform):
     """Audit F7: relayed to the Mac under their own names now, so a private

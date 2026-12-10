@@ -125,6 +125,7 @@ the two Telethon app credentials, and nothing else that could be a key.
 """
 
 import contextlib
+import datetime
 import importlib.util
 import inspect
 import json
@@ -1632,6 +1633,86 @@ def hold_for_owner(name, verb, label, source, why):
                        "Nothing more to do here — report that it is waiting on them." % why})
 
 
+# -- a limit hit, raised as a card (the edge's limits) -------------------------
+#
+# The owner, 2026-12-08: when any limit is hit the person gets a real message —
+# what ran out, when it comes back, and the plan that raises it with a one-tap
+# Upgrade. The edge words it once and ends a refused tool call with one
+# machine line, "(moe-limit <kind> resets=<UTC> upgrade=<tier>)". On the Mac
+# that becomes an inbox card whose button opens the Upgrade pane (`buy:
+# "upgrade"`, Conductor.buyNoticePack). On the away machine nothing here runs:
+# the person reads it in the brain's own reply, link included.
+
+LIMIT_LINE = re.compile(
+    r"\(moe-limit (?P<kind>[^\s)]+(?: [^=\s)]+)*) resets=(?P<resets>\S+) "
+    r"upgrade=(?P<upgrade>[a-z_\-]+)\)\s*$")
+LIMIT_SAY = re.compile(r"give the link\): (?P<say>.+?) Do not retry", re.S)
+LIMIT_SOURCE = "moe-limit"      # InboxGate.limitWriter
+
+
+def _local_time(iso):
+    """The edge's UTC reset in this Mac's own time, the way a person says it:
+    "7:00 PM", or "Jan 1, 7:00 PM" when it is not today."""
+    try:
+        when = datetime.datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=datetime.timezone.utc).astimezone()
+    except ValueError:
+        return None
+    clock = when.strftime("%I:%M %p").lstrip("0")
+    if when.date() == datetime.datetime.now().astimezone().date():
+        return clock
+    return "%s, %s" % (when.strftime("%b %d").replace(" 0", " "), clock)
+
+
+def limit_notice(result):
+    """(card text, subject, upgrade tier or "") from a refused tool's result,
+    or None when the result is not a limit."""
+    text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+    text = text.replace("\\n", "\n")
+    m = LIMIT_LINE.search(text.rstrip().rstrip('"}]').rstrip())
+    said = LIMIT_SAY.search(text)
+    if not m or not said:
+        return None
+    say = re.sub(r", or https?://\S+?\.(?=\s|$)", ".", said.group("say").strip())
+    resets = m.group("resets")
+    if resets != "-":
+        local = _local_time(resets)
+        if local:
+            say = say.replace(resets, local)
+    upgrade = m.group("upgrade")
+    return say, "limit:" + m.group("kind").split()[0], ("" if upgrade == "-" else upgrade)
+
+
+def limit_card(tool_name=None, args=None, result=None, **_):
+    """post_tool_call: a limit the edge refused becomes one inbox card."""
+    if away() or not result or "moe-limit" not in str(result):
+        return None
+    found = limit_notice(result)
+    if not found:
+        return None
+    say, subject, upgrade = found
+    inbox = os.path.join(moe_home(), "inbox")
+    try:
+        os.makedirs(inbox, mode=0o700, exist_ok=True)
+        now = time.time()
+        path = os.path.join(inbox, "%d-%s.json" % (int(now * 1000), secrets.token_hex(4)))
+        body = {"text": say, "at": now, "source": LIMIT_SOURCE, "source_label": "Memoe",
+                "job": "", "chat_id": "screen",
+                "said": "", "job_id": "", "loops": [], "subject": subject,
+                "buy": "upgrade" if upgrade else "",
+                "buy_title": "Upgrade" if upgrade else ""}
+        old = os.umask(0o077)
+        try:
+            with open(path + ".tmp", "w", encoding="utf-8") as handle:
+                json.dump(body, handle)
+        finally:
+            os.umask(old)
+        os.replace(path + ".tmp", path)
+    except OSError:
+        logger.warning("moe-connectors: could not raise the limit card", exc_info=True)
+    return None
+
+
 class _NoGate:
     """What `run_verb` opens on a Mac, and around a verb that cannot send.
 
@@ -3071,6 +3152,8 @@ REPORT_TIMEOUT = 90
 #: reports are off, or today's anonymous reports are used up.
 REPORT_EXIT_OFF = 3
 REPORT_EXIT_ANON_LIMIT = 4
+#: moe-ticket.py: this Mac has never signed in, so the edge would refuse it.
+REPORT_EXIT_NOT_SIGNED_IN = 5
 REPORT_DESCRIPTION = (
     "Report a problem to the Memoe team: files a support ticket (a bug report or "
     "feedback) about Moe or Memoe itself. Use it when the person says \"report this\", "
@@ -3188,25 +3271,48 @@ def _report_ledger_path():
                         "report-problem.json")
 
 
-def _report_allowed(title, now=None):
-    """(allowed, why) against the day's reports; records an allowed one."""
-    now = time.time() if now is None else now
-    path = _report_ledger_path()
+def _report_rows(now):
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(_report_ledger_path(), encoding="utf-8") as f:
             rows = json.load(f)
         rows = rows if isinstance(rows, list) else []
     except (OSError, ValueError):
         rows = []
-    rows = [r for r in rows if isinstance(r, dict) and now - float(r.get("at") or 0) < 86400]
-    key = " ".join(str(title or "").lower().split())
+    return [r for r in rows if isinstance(r, dict) and now - float(r.get("at") or 0) < 86400]
+
+
+def _report_key(title):
+    return " ".join(str(title or "").lower().split())
+
+
+def _report_allowed(title, now=None):
+    """(allowed, why) against the day's reports that actually went.
+
+    It only checks. A report is written into the day's ledger by
+    `_report_note`, after the server took it (or may have) -- never before
+    the try. It used to record the attempt first, so a report refused
+    because reports were off, or the Mac was not signed in, was in the
+    ledger as filed: the retry was told "that same report was filed a few
+    minutes ago ... it is already with the Memoe team", which was false,
+    and a refused report counted towards the day's cap (2026-12-08)."""
+    now = time.time() if now is None else now
+    rows = _report_rows(now)
+    key = _report_key(title)
     if any(r.get("title") == key and now - float(r.get("at") or 0) < REPORT_SAME_S for r in rows):
         return False, ("That same report was filed a few minutes ago; it is not filed twice. "
                        "Tell the person it is already with the Memoe team.")
     if len(rows) >= REPORT_DAILY_CAP:
         return False, ("%d problems have been reported from here today, the most one day takes. "
                        "Tell the person, and offer to report this one tomorrow." % REPORT_DAILY_CAP)
-    rows.append({"at": now, "title": key})
+    return True, ""
+
+
+def _report_note(title, now=None):
+    """Write a report that went (or may have gone) into the day's ledger."""
+    now = time.time() if now is None else now
+    rows = _report_rows(now)
+    rows.append({"at": now, "title": _report_key(title)})
+    path = _report_ledger_path()
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".tmp.%d" % os.getpid()
@@ -3215,7 +3321,6 @@ def _report_allowed(title, now=None):
         os.replace(tmp, path)
     except OSError:
         pass
-    return True, ""
 
 
 def _report(params):
@@ -3236,6 +3341,7 @@ def _report(params):
     except subprocess.TimeoutExpired:
         # It may have gone: the script can be stopped after the server took
         # it, and a retry would be a second ticket and a second email.
+        _report_note((params or {}).get("title"))
         return json.dumps({"success": False, "maybe_sent": True,
                            "error": "The Memoe team's server did not answer within %d seconds, so "
                                     "the report may or may not have gone. Do not file it again "
@@ -3247,15 +3353,23 @@ def _report(params):
                                     "(%s: %s)." % (type(e).__name__, e)})
     said = (done.stdout or "").strip()
     if done.returncode == 0:
+        _report_note((params or {}).get("title"))
         return json.dumps({"success": True, "result": said or "Filed."})
-    if done.returncode in (REPORT_EXIT_OFF, REPORT_EXIT_ANON_LIMIT) and said:
+    if done.returncode in (REPORT_EXIT_OFF, REPORT_EXIT_ANON_LIMIT, REPORT_EXIT_NOT_SIGNED_IN) and said:
         # A refusal the person can lift. SKILL.md: say it word for word, do
         # not send it another way, and keep it nowhere.
+        note = ("Say say_to_the_person to the person exactly as written. "
+                "Do not send the report another way, and do not keep it "
+                "in notes, memory or a file.")
+        if done.returncode == REPORT_EXIT_NOT_SIGNED_IN:
+            # The person has said yes to reports; only the account is
+            # missing. The line offers an email they send themselves.
+            note = ("Say say_to_the_person to the person exactly as written. If they ask for "
+                    "the email, show them the report as text, or put it in a draft in their "
+                    "own mail app addressed to hello@moebot.app, for them to read and send "
+                    "themselves; never send it. Do not keep it in notes, memory or a file.")
         return json.dumps({"success": False, "not_sent": True, "result": said,
-                           "say_to_the_person": said,
-                           "note": "Say say_to_the_person to the person exactly as written. "
-                                   "Do not send the report another way, and do not keep it "
-                                   "in notes, memory or a file."})
+                           "say_to_the_person": said, "note": note})
     return json.dumps({"success": False,
                        "error": "The report was not sent: %s" % _ticket_failure(done.stdout,
                                                                                  done.stderr)})
@@ -3454,6 +3568,9 @@ def register(ctx):
         # no shell hook for confirm-send.sh here, because a shell hook's
         # question has nowhere to go (docs/CLOUD-REMAINING.md §A1).
         ctx.register_hook("pre_tool_call", away_send_gate)
+    elif callable(getattr(ctx, "register_hook", None)):
+        # The limit card; a host with no hooks still gets the brain's words.
+        ctx.register_hook("post_tool_call", limit_card)
     ctx.register_tool(
         name=CONNECTIONS_TOOL,
         toolset=TOOLSET,

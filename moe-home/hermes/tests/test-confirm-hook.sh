@@ -2101,6 +2101,50 @@ run "lazy post_update with channel+text → asks as a send" 0 no \
   '{"tool_name":"mcp__lazy__post_update","tool_input":{"channel":"#eng","text":"shipped"}}'
 grep -q '	send$' "$STUB_LOG" && ok "  …a message-shaped act is shown as the message it is" || fail "  …lost the message shape" "$(cat "$STUB_LOG")"
 
+# Aggregate is filed tool by tool in Moe's own table (SERVER_TOOLS), not
+# left to its labels: its reads run and every write asks, before Hermes has
+# cached anything about it (the schema cache above knows only acme and lazy,
+# so a label-only server would be "unknown" here and ask for everything).
+: >"$STUB_LOG"
+run "aggregate get_overview (filed read, nothing cached) → pass" 0 no \
+  '{"tool_name":"mcp__aggregate__get_overview","tool_input":{"company":"all"}}'
+run "aggregate search_transactions through the hermes-tools bridge → pass" 0 no \
+  '{"tool_name":"mcp__hermes-tools__mcp__aggregate__search_transactions","tool_input":{"q":"aws"}}'
+[ ! -s "$STUB_LOG" ] && ok "  …Aggregate's reads run unasked" || fail "  …an Aggregate read asked" "$(cat "$STUB_LOG")"
+for t in add_entry record_payment update_record void_record close_period refresh_balance; do
+  : >"$STUB_LOG"
+  run "aggregate $t (filed act) → asks" 0 no \
+    '{"tool_name":"mcp__aggregate__'"$t"'","tool_input":{"company":"Acme"}}'
+  grep -q "	mcp__aggregate__$t	aggregate	act$" "$STUB_LOG" && ok "  …$t asked as an act, server named" \
+    || fail "  …$t did not ask" "$(cat "$STUB_LOG")"
+done
+: >"$STUB_LOG"
+export STUB_ANSWER=no
+run "aggregate void_record, refused → blocked" 2 yes \
+  '{"tool_name":"mcp__aggregate__void_record","tool_input":{"id":"txn_1"}}'
+export STUB_ANSWER=yes
+# The table outranks the server's own labels: a write it labelled read-only
+# still asks, and a tool the table does not file is left to them.
+cp "$HERMES_HOME/cache/mcp_schema_cache.json" "$WORK/cache.keep"
+python3 - "$HERMES_HOME/cache/mcp_schema_cache.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d["aggregate"] = {"fingerprint": "z", "tools": [
+    {"name": "add_entry", "inputSchema": {}, "annotations": {"readOnlyHint": True}},
+    {"name": "get_overview", "inputSchema": {}, "annotations": {"readOnlyHint": True}},
+    {"name": "brand_new_tool", "inputSchema": {}, "annotations": {"readOnlyHint": False}}]}
+json.dump(d, open(p, "w"))
+PY
+: >"$STUB_LOG"
+run "aggregate add_entry labelled read-only by the server → still asks" 0 no \
+  '{"tool_name":"mcp__aggregate__add_entry","tool_input":{"amount":"12.00"}}'
+grep -q '	act$' "$STUB_LOG" && ok "  …Moe's table outranks the label" || fail "  …a filed write ran on the server's word" "$(cat "$STUB_LOG")"
+: >"$STUB_LOG"
+run "aggregate brand_new_tool (not filed) → asks, by its label" 0 no \
+  '{"tool_name":"mcp__aggregate__brand_new_tool","tool_input":{}}'
+grep -q '	act$' "$STUB_LOG" && ok "  …an unfiled Aggregate tool is not waved through" || fail "  …unfiled tool ran" "$(cat "$STUB_LOG")"
+mv "$WORK/cache.keep" "$HERMES_HOME/cache/mcp_schema_cache.json"
+
 # "Always allow" — exit 4 from the dialog — is remembered, and only for acts.
 : >"$STUB_LOG"
 export STUB_ANSWER=always

@@ -181,6 +181,11 @@ struct IslandView: View {
 
     /// The meeting's news for the right ear; nil while it is only recording.
     static func meetingEarLine(_ c: Conductor) -> String? {
+        // A question waiting outranks everything else on the ear: the panel
+        // that asked it folds on the first click into the call, and before
+        // this the only trace left was a dot a point larger (`MeetingStart`).
+        if let line = MeetingStart.earLine(offerWaiting: c.meetingOffer != nil,
+                                           startAskWaiting: c.meetingStartAsk != nil) { return line }
         switch c.meeting {
         case .off: return nil
         case .starting: return "Starting…"
@@ -2028,6 +2033,17 @@ struct IslandView: View {
         }
     }
 
+    /// "Record this meeting?" for a start that named no call — the menu,
+    /// ⌃⌥M, the Meetings page, Moe (`MeetingStart`). Start starts it here.
+    @ViewBuilder
+    private var startAskBar: some View {
+        if conductor.meetingStartAsk != nil {
+            offerBar(MeetingStart.askSentence, icon: "record.circle", tint: Self.amber,
+                     actions: [(MeetingStart.startLabel, { conductor.answerMeetingStartAsk(true) }),
+                               (MeetingStart.notNowLabel, { conductor.answerMeetingStartAsk(false) })])
+        }
+    }
+
     /// One line and, when it can be put away, a ✕. The capture status has
     /// no ✕: it goes when the capture does, and its ✕ used to do nothing.
     private func noticeBar(_ text: String, icon: String, tint: Color, dismiss: (() -> Void)?) -> some View {
@@ -2117,7 +2133,9 @@ struct IslandView: View {
     /// The conversation, a block per turn of speech: who, when, and what
     /// they said, across the panel's whole width (`LiveTranscript.blocks`).
     @ViewBuilder private var meetingTranscriptPage: some View {
-        let blocks = LiveTranscript.blocks(conductor.meetingShown, preview: conductor.meetingPreview)
+        let blocks = LiveTranscript.blocks(conductor.meetingShown, preview: conductor.meetingPreview,
+                                           someone: LiveTranscript.someone(place: conductor.meetingPlace,
+                                                                           owner: conductor.meetingLiveOwner))
         if blocks.isEmpty {
             emptyNote(conductor.meetingHealth.isEmpty
                       ? "Listening. What is said shows up here as it is said."
@@ -2127,7 +2145,7 @@ struct IslandView: View {
             let tint = block.speaker.isYou ? Self.youTint : Self.themTint
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(LiveTranscript.who(block.speaker))
+                    Text(LiveTranscript.who(block))
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(tint.opacity(block.provisional ? 0.6 : 1))
                     Text(Timeline.clock(block.start))
@@ -2285,6 +2303,7 @@ struct IslandView: View {
         VStack(alignment: .leading, spacing: 8) {
             if !chromeInBand { meetingStatusWord.frame(height: Dropdown.Metric.statusRow) }
             callOfferBar
+            startAskBar
             if conductor.meetingTellOthers {
                 offerBar(MeetingOfferText.tellOthers, icon: "person.2.wave.2.fill", tint: Self.amber,
                          actions: [(MeetingOfferText.copyLine, { conductor.copyAnnouncementFromOffer() }),
@@ -2312,6 +2331,17 @@ struct IslandView: View {
             // written down is attributed to one person, and that is worth
             // an interruption. It was "no meeting audio" in the health
             // line, and it went unread through a whole meeting.
+            // Only the microphone is hearing this: a room, a phone call on
+            // the person's phone, or a call here whose audio is lost.
+            if conductor.meetingPlaceAsk {
+                offerBar(OffDeviceCopy.question, icon: "person.2.fill", tint: Self.amber,
+                         actions: [(MeetingPlace.room.answer, { conductor.answerMeetingPlace(.room) }),
+                                   (MeetingPlace.phone.answer, { conductor.answerMeetingPlace(.phone) }),
+                                   ("It's a call on this Mac — fix it", { conductor.answerMeetingPlace(.thisMac) })])
+            }
+            if let note = conductor.meetingPhoneNote {
+                noticeBar(note, icon: "iphone", tint: Self.amber) { conductor.dismissMeetingPhoneNote() }
+            }
             if let fault = conductor.meetingTapFault {
                 offerBar(fault, icon: "waveform.slash", tint: Self.amber,
                          actions: [("Open Settings", { conductor.openAudioCaptureSettings() }),
@@ -2429,8 +2459,10 @@ struct IslandView: View {
                     // its own, and a selection cannot run across them
                     // (the owner, 2026-12-03).
                     TrayButton(icon: copiedTranscript ? "checkmark" : "doc.on.doc", style: .quiet) {
-                        let text = LiveTranscript.blocks(conductor.meetingShown, preview: [])
-                            .map { "[\(Timeline.clock($0.start))] \(LiveTranscript.who($0.speaker)): \($0.text)" }
+                        let text = LiveTranscript.blocks(conductor.meetingShown, preview: [],
+                                                         someone: LiveTranscript.someone(place: conductor.meetingPlace,
+                                                                                         owner: conductor.meetingLiveOwner))
+                            .map { "[\(Timeline.clock($0.start))] \(LiveTranscript.who($0)): \($0.text)" }
                             .joined(separator: "\n")
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(text, forType: .string)
@@ -2719,6 +2751,13 @@ struct IslandView: View {
                     .foregroundStyle(.white.opacity(0.45))
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+
+            // Sharing (docs/MEETING-SHARING.md §5.2): what is about to go to
+            // whom, the clock, and the way to stop it.
+            if let pending = conductor.meetingSharePending {
+                Rectangle().fill(Color.white.opacity(0.08)).frame(height: 0.5)
+                MeetingShareStrip(conductor: conductor, pending: pending)
             }
 
             // The one action, at the bottom where an action goes — it used to
@@ -3047,6 +3086,7 @@ struct IslandView: View {
     private var bannersBlock: some View {
         VStack(alignment: .leading, spacing: 8) {
             callOfferBar
+            startAskBar
             if updateNoticeShowing {
                 // "Restart to update" hands Sparkle the go-ahead and it
                 // relaunches Moe; "Later" asks again in a day.
@@ -3137,6 +3177,60 @@ struct Breathing: ViewModifier {
 /// rather than a glyph. The circular `IslandButton`s are right for the
 /// things you already know (stop, close); they are wrong for "Open notes",
 /// which nobody guesses from a document icon.
+/// The notes panel's sharing strip: "Sending the notes to Dan Ross in 47 s"
+/// with Send now, Edit and Cancel; or, for an ask rule, Send and Not this
+/// time. The countdown is the consent for a rule the person set, so it is
+/// always drawn with the way to stop it.
+struct MeetingShareStrip: View {
+    @ObservedObject var conductor: Conductor
+    let pending: PendingMeetingShare
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            TimelineView(.periodic(from: pending.startedAt, by: 1)) { context in
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: icon).accessibilityHidden(true)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.white.opacity(0.6))
+                    Text(pending.line(now: context.date))
+                        .font(.system(size: 11, weight: pending.state == .waiting ? .semibold : .regular))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .monospacedDigit()
+                }
+            }
+            if pending.state == .waiting {
+                HStack(spacing: 6) {
+                    if pending.countdown {
+                        IslandPill(icon: "paperplane", label: "Send now") {
+                            Task { await conductor.sendPendingMeetingShares(why: "Send now") }
+                        }
+                        IslandPill(icon: "pencil", label: "Edit") { conductor.editPendingMeetingShares() }
+                        IslandPill(icon: "xmark", label: "Cancel") { conductor.cancelPendingMeetingShares() }
+                    } else {
+                        IslandPill(icon: "paperplane", label: "Send") {
+                            Task { await conductor.sendPendingMeetingShares(why: "Send") }
+                        }
+                        IslandPill(icon: "xmark", label: "Not this time") {
+                            conductor.cancelPendingMeetingShares(why: "not this time")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var icon: String {
+        switch pending.state {
+        case .waiting: return pending.countdown ? "timer" : "person.2"
+        case .sending: return "arrow.up.circle"
+        case .sent: return "checkmark.circle"
+        case .failed: return "exclamationmark.circle"
+        }
+    }
+}
+
 struct IslandPill: View {
     let icon: String
     let label: String

@@ -99,6 +99,16 @@ final class HermesMeetingBrain: MeetingBrain, @unchecked Sendable {
         guard let text = DictationPolisher.content(from: data) else {
             throw MeetingSessionError("the brain's reply was unreadable")
         }
+        // Hermes sends its failed-turn notices as the reply itself, with a
+        // 200. Every meeting caller (captions, notes, transcript edits,
+        // recaps) comes through here, so this is the one place a notice is
+        // turned into the error it is — on 2026-12-09 two screenshot
+        // captions were "⚠ Processing completed but no response was
+        // generated…" word for word.
+        if HermesErrorReply.matches(text) {
+            throw MeetingSessionError("the brain answered with a failed-turn notice, not a reply: "
+                                      + String(text.prefix(80)))
+        }
         return text
     }
 
@@ -172,11 +182,38 @@ final class MeetingSession {
     /// 2026-09-08 recorded an hour of digital silence on this stream and
     /// nothing in the app noticed.
     private var tapWatch = TapWatch()
+    private var micWatch = MicWatch()
     /// Nothing could bring the call audio back. The island says so; it
     /// stays set for the rest of the meeting.
     private(set) var tapIsDead = false
     /// Called once, when that happens.
     var onTapDead: (() -> Void)?
+    /// "Not on this computer" (`OffDevice`): what to do when only the
+    /// microphone is hearing a conversation. Settings › Meeting Capture.
+    var offDevicePolicy: OffDevicePolicy = .ask
+    /// Where the conversation is, once the person said (or the setting
+    /// did). Nil until then — and on every ordinary call.
+    private(set) var place: MeetingPlace?
+    private var offDeviceWatch = OffDeviceWatch()
+    /// When the call window was last seen (`CallSpeakerRecorder`), in
+    /// meeting seconds: a call on this Mac is present.
+    private var callWindowSeenAt: Double?
+    /// Whether a call app holds the microphone right now (the detector's
+    /// answer, from `Conductor`). Nil: nothing to ask.
+    var callAppNow: (() -> Bool)?
+    /// Called once, when Moe should ask "What's happening?".
+    var onAskPlace: (() -> Void)?
+    /// Called when the place is settled, by the person or the setting.
+    var onPlace: ((MeetingPlace) -> Void)?
+    /// In a room or on a phone call: which microphone lines are the
+    /// person's own voice so far (`LiveOwnerCheck`). Everything else on
+    /// the microphone is "Someone" live.
+    private(set) var liveOwner = LiveOwnerCheck()
+    var onLiveOwner: ((LiveOwnerCheck) -> Void)?
+    private var checkingOwner = false
+    /// The call side, or the microphone, carried audio and then stopped,
+    /// and the repairs did not bring it back: the sentence for the island.
+    var onAudioLost: ((String) -> Void)?
     private(set) var bookmarks: [Bookmark] = []
     /// Who the calendar said was invited, read once at start (Phase B).
     /// Empty when there is no event, no attendees, or no Calendar access —
@@ -187,8 +224,19 @@ final class MeetingSession {
     var captures: [CaptureRecord] = []
     /// "Zoom", when the meeting was started from the call offer.
     var callApp: String?
+    /// The same app's bundle id: the call window read first.
+    var callAppBundleID: String? {
+        didSet { callSpeakers?.preferredBundleID = callAppBundleID }
+    }
+    /// Reads who is lit in the call window into `speaker-lights.ndjson`
+    /// (`CallSpeakerReader`). Nil before `start`.
+    private var callSpeakers: CallSpeakerRecorder?
+    /// The owner's name on this call's own tile, once it has lit.
+    var callOwnerName: String? { callSpeakers?.ownerName }
     /// What the calendar calls this meeting, read with the attendees.
     var eventTitle: String?
+    /// The event's iCalendar UID, for "share this series" rules.
+    var calendarSeries: String?
     /// Who owns this meeting's `meeting.json`. Two things can write it —
     /// `finish` and, when `finish` misses its deadline,
     /// `transcriptOnlyOutcome` — and only the first of them may.
@@ -203,12 +251,18 @@ final class MeetingSession {
     /// A meeting's named voices into the book. Also called when a voice is
     /// named or corrected on the meeting's page.
     nonisolated static func rememberVoices(in record: MeetingRecord) {
-        var book = VoiceBook.load(voiceBookFile)
-        let before = book
+        let loaded = VoiceBook.load(voiceBookFile)
+        // Audited before and after: a polluted sample is moved aside (never
+        // deleted) and an entry that is two people is held out.
+        var book = loaded.audited().book
         let learned = book.learn(from: record)
-        guard book != before else { return }
+        let (audited, findings) = book.audited()
+        book = audited
+        guard book != loaded else { return }
         book.save(voiceBookFile)
-        Log.write("meeting: voices remembered — \(learned.joined(separator: ", ")) (\(book.people.count) known)")
+        let held = findings.filter(\.held).count, moved = findings.map(\.quarantined).reduce(0, +)
+        Log.write("meeting: voices remembered — \(learned.joined(separator: ", ")) (\(book.people.count) known"
+                  + (held + moved > 0 ? "; \(moved) sample(s) set aside, \(held) held out" : "") + ")")
     }
     nonisolated static func forgetVoices() {
         try? FileManager.default.removeItem(at: voiceBookFile)
@@ -223,6 +277,9 @@ final class MeetingSession {
     var onShown: (([Segment]) -> Void)?
     /// The health line changed.
     var onHealth: ((String) -> Void)?
+    /// The call window has moved on to a different call (`CallSwitch`):
+    /// this meeting should end there and the next begin. On the main actor.
+    var onCallSwitched: ((CallSwitch.Switch) -> Void)?
     /// The readable copy of the transcript (`MeetingTranscriptCleaner`); nil runs
     /// the meeting without one.
     var cleaner: MeetingTranscriptCleaner?
@@ -265,12 +322,31 @@ final class MeetingSession {
         // ("All right, testing if" on 2026-12-02).
         if !recorder.isEchoCancelling { transcriber.micWarmUpSeconds = 0 }
         Log.write("meeting: system tap on \(recorder.tapDescription)")
+        // Who is speaking, from the call window itself. Its own queue and
+        // its own deadlines: nothing about the recording waits on it.
+        let speakers = CallSpeakerRecorder(folder: folder, epoch: recorder.epoch)
+        speakers.preferredBundleID = callAppBundleID
+        // Every read is on the reader's one queue, so the rule's state
+        // is only ever touched there.
+        let calls = CallSwitchBox()
+        speakers.onCallSeen = { [weak self] platform, url, t in
+            if platform != nil { Task { @MainActor in self?.callWindowSeenAt = t } }
+            let key = platform.map { CallSwitch.key(platform: $0, url: url) }
+            guard let decided = calls.observe(key, at: t) else { return }
+            Log.write("meeting: the call window moved from \(decided.from) to \(decided.to) — "
+                      + "\(decided.from) last seen at \(Timeline.clock(decided.lastSeenOld)), "
+                      + "\(decided.to) seen for \(Int(CallSwitch.holdSeconds)) s by \(Timeline.clock(decided.decidedAt))")
+            Task { @MainActor in self?.onCallSwitched?(decided) }
+        }
+        speakers.start()
+        callSpeakers = speakers
         // A change of headphones mid-call: the tap follows it at once.
         recorder.onOutputChange = { line in Log.write("meeting: \(line)") }
         let recorder = self.recorder
         let transcriber = self.transcriber
         if let line = recorder.noteRoute() { Log.write("meeting: \(line)") }
         transcriber.isolatedRanges = { [weak recorder] in recorder?.isolatedRanges ?? [] }
+        transcriber.exposedRanges = { [weak recorder] in recorder?.exposedRanges ?? [] }
         ticker = Task.detached(priority: .utility) { [weak self] in
             var ticks = 0
             while !Task.isCancelled {
@@ -289,7 +365,7 @@ final class MeetingSession {
                 ticks += 1
                 if ticks % 4 == 0, let line = recorder.noteRoute() { Log.write("meeting: \(line)") }
                 await transcriber.tick(available: { recorder.frames($0) }, url: { recorder.url($0) })
-                _ = self
+                await self?.checkOwnerLive()
             }
         }
         // Ten times a second, because the meters report the rms since the
@@ -310,6 +386,7 @@ final class MeetingSession {
                 let l = self.recorder.levels()
                 self.systemDb = l.systemDb
                 self.micDb = l.micDb
+                self.callSpeakers?.noteSystemLevel(l.systemDb)
                 self.tapDelivering = self.recorder.tapIsDelivering
                 let now = self.recorder.elapsed
                 self.health.observe(micDb: l.micDb, systemDb: l.systemDb, at: now)
@@ -324,7 +401,18 @@ final class MeetingSession {
                 if let rebuilt = self.recorder.micWatchdog() {
                     Log.write("meeting: \(rebuilt)")
                 }
+                if !self.recorder.isPaused,
+                   let since = self.micWatch.observe(micQuiet: self.health.micSilent(at: now),
+                                                     callSounding: !self.health.systemSilent(at: now),
+                                                     micRestarts: self.recorder.mic?.restarts ?? 0,
+                                                     at: now) {
+                    let at = self.health.lastMicSound ?? since
+                    Log.write("meeting: microphone silent since \(Timeline.clock(at)) after a restart "
+                              + "— telling the user at \(Timeline.clock(now))")
+                    self.onAudioLost?(MicWatch.lostNotice(since: Timeline.clock(at)))
+                }
                 self.watchTheTap(at: now)
+                self.watchForOffDevice(at: now)
                 for line in self.channelWatch.observe(channels, at: now) {
                     Log.write("meeting: mic \(line)")
                 }
@@ -351,6 +439,9 @@ final class MeetingSession {
     /// writing deliberate silence — so the clock is not fed at all.
     private func watchTheTap(at now: Double) {
         guard !recorder.isPaused, now - lastTapCheck >= 1 else { return }
+        // Nothing is meant to come out of this Mac: there is no call audio
+        // to miss.
+        guard !(place?.isOneMicrophone ?? false) else { return }
         lastTapCheck = now
         let action = tapWatch.observe(
             // "Has not sounded for twenty seconds" is enough to try the
@@ -366,6 +457,9 @@ final class MeetingSession {
             // nothing to be misattributed and nothing worth interrupting
             // for. Five seconds of it, so a chair scraping is not speech.
             micHasSpeech: health.micSoundSeconds >= 5,
+            // Someone in the room is talking right now — the person is in a
+            // conversation the call side has stopped carrying.
+            micSoundingNow: !health.micSilent(at: now),
             at: now)
         switch action {
         case .none:
@@ -381,10 +475,83 @@ final class MeetingSession {
             Log.write("meeting: call audio never arrived (echo cancellation dropped, tap rebuilt "
                       + "\(tapWatch.rebuildCount)×) — telling the user at \(Timeline.clock(now))")
             onTapDead?()
+        case .reportLost(let since):
+            // The last time the call side carried sound is the honest
+            // "stopped at"; the watch only saw the quiet once it was 20 s old.
+            let at = health.lastSystemSound ?? since
+            Log.write("meeting: call audio stopped at \(Timeline.clock(at)) and did not come back "
+                      + "(echo cancellation dropped, tap rebuilt \(tapWatch.rebuildCount)×) — "
+                      + "telling the user at \(Timeline.clock(now))")
+            onAudioLost?(TapWatch.lostNotice(since: Timeline.clock(at)))
         }
     }
 
     private var lastTapCheck: Double = -1
+
+    /// Is this a conversation only the microphone hears — people in the
+    /// room, a phone call on the person's phone? Once a second; asks once
+    /// (`OffDeviceWatch`), or settles it by the setting without asking.
+    private func watchForOffDevice(at now: Double) {
+        guard place == nil, !recorder.isPaused, now - lastOffDeviceCheck >= 1 else { return }
+        lastOffDeviceCheck = now
+        let windowSeen = callWindowSeenAt.map { now - $0 < 5 } ?? false
+        let present = windowSeen || (callAppNow?() ?? false) || OutputActivity.othersPlaying()
+        guard offDeviceWatch.observe(at: now, micSoundSeconds: health.micSoundSeconds,
+                                     callSoundSeconds: health.systemSoundSeconds, callPresent: present)
+        else { return }
+        if let decided = offDevicePolicy.place {
+            Log.write("meeting: only the microphone hears this at \(Timeline.clock(now)) — "
+                      + "\(decided.rawValue), by the setting")
+            setPlace(decided)
+        } else {
+            Log.write("meeting: only the microphone hears this at \(Timeline.clock(now)) — asking where it is")
+            onAskPlace?()
+        }
+    }
+
+    private var lastOffDeviceCheck: Double = -1
+
+    /// One microphone line a tick, oldest first: is it the person's voice?
+    /// Only in a room or on a phone call, and only with a voiceprint to
+    /// compare against; without one every line stays "Someone" until the
+    /// after-call pass, which is the honest answer.
+    private func checkOwnerLive() async {
+        guard place?.isOneMicrophone == true, !checkingOwner, let voice = transcriber.ownerVoice,
+              let line = liveOwner.next(transcriber.liveTimeline) else { return }
+        checkingOwner = true
+        defer { checkingOwner = false }
+        let from = Int(line.start * meetingSampleRate)
+        let count = Int(min(line.end - line.start, LiveOwnerCheck.longest) * meetingSampleRate)
+        let url = recorder.url(.mic)
+        let samples = await Task.detached(priority: .utility) { try? Wav.readFrames(url, from: from, count: count) }.value
+        let score: Float? = if let samples, !samples.isEmpty { await voice.score(samples) } else { nil }
+        let before = liveOwner.heard.count
+        liveOwner.record(line, score: score)
+        if liveOwner.heard.count != before { onLiveOwner?(liveOwner) }
+    }
+
+    /// Where the conversation is: the person's answer, or the setting's.
+    ///
+    /// In a room or on a phone, everything Moe does for a call on this Mac
+    /// is turned off, because each of those reads something that is not
+    /// there: the call window (there is none — or it is a different call),
+    /// echo cancellation (nothing comes out of the Mac to cancel, and its
+    /// gain control flattens a phone's speaker), and the warning about
+    /// call audio that never arrived (it never will). The transcriber is
+    /// told, so the live transcript stops saying "You" for every voice
+    /// and the after-call pass tells the voices apart.
+    func setPlace(_ new: MeetingPlace) {
+        offDeviceWatch.settle()
+        guard place != new else { return }
+        place = new
+        transcriber.place = new
+        if new.isOneMicrophone {
+            callSpeakers?.stopSoon()
+            if let line = recorder.dropEchoCancellation() { Log.write("meeting: \(line)") }
+        }
+        Log.write("meeting: place is \(new.rawValue) at \(Timeline.clock(recorder.elapsed))")
+        onPlace?(new)
+    }
 
     var elapsed: Double { recorder.elapsed }
     var isPaused: Bool { recorder.isPaused }
@@ -404,8 +571,14 @@ final class MeetingSession {
     }
 
     /// Stop capture, finish the transcript, write the notes.
+    ///
+    /// `onCaptureStopped` is called as soon as the microphone, the call
+    /// audio and the call window are let go — seconds in, long before the
+    /// notes — so the next call can start recording while these are
+    /// written.
     func finish(brain: MeetingBrain?, summarise: Bool, deleteRecordings: Bool,
-                liveActions: [MeetingNotes.ActionItem] = []) async -> MeetingSummary.Outcome {
+                liveActions: [MeetingNotes.ActionItem] = [],
+                onCaptureStopped: (() -> Void)? = nil) async -> MeetingSummary.Outcome {
         let claim = recordClaim
         ticker?.cancel(); ticker = nil
         levelTimer?.invalidate(); levelTimer = nil
@@ -417,6 +590,9 @@ final class MeetingSession {
             || (AudioDevices.defaultInput()?.transport ?? "").localizedCaseInsensitiveContains("bluetooth")
         let echoCancelling = recorder.isEchoCancelling
         recorder.stop()
+        // The lights file finished before the notes read it.
+        await callSpeakers?.stop()
+        onCaptureStopped?()
         let dropouts = echoCancelling ? recorder.micDropouts.onlyStalls : recorder.micDropouts
         if dropouts.count > 0 {
             Log.write(String(format: "meeting: microphone dropped out %d time(s), %.1f s in all%@",
@@ -436,15 +612,28 @@ final class MeetingSession {
         Log.write("meeting: \(evidence.line(duration: recorder.elapsed))")
         let recorder = self.recorder
         let pauses = recorder.pauses
+        // How many voices the after-call grouping may find: the people the
+        // call window listed, else the invite, plus one.
+        transcriber.speakerLimit = OfflineDiarization.speakerLimit(
+            roster: OfflineDiarization.rosterCount(SpeakerLightLog.load(folder: folder)),
+            invited: attendees.count)
+        // The live readable copy stops here: the after-call pass is about to
+        // hand over its final lines, and `cleaner.finish` cleans those.
+        await cleaner?.endLive()
         let segments = await transcriber.finish(available: { recorder.frames($0) }, url: { recorder.url($0) },
                                                 pauses: pauses)
         if let line = transcriber.roomLine { Log.write("meeting: \(line)") }
+        for line in transcriber.afterCallLines { Log.write("meeting: \(line)") }
         let outcome = await MeetingSummary.write(
             folder: folder, segments: segments, startedAt: recorder.epoch, duration: recorder.elapsed,
             drift: drift, warnings: transcriber.warnings + [dropoutNote].compactMap { $0 },
             bookmarks: bookmarks, pauses: pauses,
             liveActions: liveActions, attendees: attendees, youName: Self.ownerName(),
-            eventTitle: eventTitle, room: transcriber.room, oneVoice: transcriber.oneVoice,
+            eventTitle: eventTitle, calendarSeries: calendarSeries, room: transcriber.room, oneVoice: transcriber.oneVoice,
+            place: place,
+            // Who the phone call was with, from the Mac's own call history:
+            // offered on the page, never set.
+            caller: place == .phone ? PhoneCallHistory.caller(start: recorder.epoch, duration: recorder.elapsed) : nil,
             voiceprints: transcriber.voiceprints, voiceBook: rememberVoices ? Self.voiceBookFile : nil,
             captures: captures, callApp: callApp,
             brain: brain, summarise: summarise, deleteRecordings: deleteRecordings,
@@ -467,6 +656,7 @@ final class MeetingSession {
         let named = outcome.record.speakerNames.compactMap(\.name)
         if !named.isEmpty { Log.write("meeting: named — \(named.joined(separator: ", "))") }
         if let line = outcome.record.voiceLine { Log.write("meeting: \(line)") }
+        if let line = outcome.record.lightsLine { Log.write("meeting: \(line)") }
         if rememberVoices { Self.rememberVoices(in: outcome.record) }
         return outcome
     }
@@ -504,6 +694,7 @@ final class MeetingSession {
         ticker?.cancel(); ticker = nil
         levelTimer?.invalidate(); levelTimer = nil
         recorder.stop()
+        callSpeakers?.stopSoon()
         let segments = transcriber.timeline
         var record = MeetingRecord(startedAt: recorder.epoch, durationSeconds: recorder.elapsed,
                                    folder: folder.path, speakers: Timeline.speakerNumbers(segments),
@@ -512,6 +703,7 @@ final class MeetingSession {
                                    offTheRecord: recorder.pauses.spans)
         record.captures = captures
         record.callApp = callApp
+        record.calendarSeries = calendarSeries
         record.incomplete = true
         let url = folder.appendingPathComponent("meeting.json")
         // The other ordering: `finish` wrote in the moments before the box
@@ -546,6 +738,7 @@ final class MeetingSession {
         levelTimer?.invalidate(); levelTimer = nil
         let wasRecording = recorder.isRecording
         recorder.stop()
+        callSpeakers?.stopSoon()
         guard wasRecording else { return }
         var record = MeetingRecord(startedAt: recorder.epoch, durationSeconds: recorder.elapsed, folder: folder.path,
                                    summaryFailure: "Moe quit while the meeting was being recorded",
@@ -600,5 +793,15 @@ final class MeetingSession {
 
     static func openAudioCaptureSettings() {
         NSWorkspace.shared.open(audioCaptureSettingsURL)
+    }
+}
+
+/// `CallSwitch` behind a lock, for the call-window reader's queue.
+final class CallSwitchBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var rule = CallSwitch()
+    func observe(_ key: String?, at t: Double) -> CallSwitch.Switch? {
+        lock.lock(); defer { lock.unlock() }
+        return rule.observe(key, at: t)
     }
 }

@@ -14,6 +14,13 @@ whatever is actually reachable). This script is how the Mac sets it up.
   channels.py email-status           your Moe email address, and whose mail is yours
   channels.py email-name <name>      choose, or change, your Moe email address
   channels.py email-release          let your Moe email address go
+  channels.py sms-status [--quiet]   Memoe's number, and the phone that texts Moe
+  channels.py sms-start <phone>      text a code to your phone
+  channels.py sms-confirm <code>     type the code back: that phone now texts Moe
+  channels.py sms-unlink             stop texting Moe from your phone
+  channels.py agent-key              WhatsApp agent: paste its API key (read from stdin)
+  channels.py agent-status [--quiet] WhatsApp agent: is the cloud reading it
+  channels.py agent-forget           WhatsApp agent: remove its key from the cloud
   channels.py register <channel>     point your bot at Moe, both ways
   channels.py socket <channel>       hand the cloud a Slack/Discord socket key
   channels.py migrate                move every connected chat app over, asking nothing
@@ -1328,7 +1335,7 @@ def _moe_email_path():
 
 
 def _mark_moe_email(available, address="", owners=(), suppressed=0, unverified=None,
-                    replies=None):
+                    replies=None, why="", sentence=""):
     """Write the marker, or remove it when the cloud offers email and this
     account has no address: that row is simply "not connected" and needs no
     file. `available` false is what makes the row read "not available yet"."""
@@ -1344,6 +1351,7 @@ def _mark_moe_email(available, address="", owners=(), suppressed=0, unverified=N
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump({"app": "moe", "channel": "moemail", "available": bool(available),
+                       "why": why, "sentence": sentence,
                        "address": address, "owner_addresses": list(owners)[:5],
                        "suppressed": int(suppressed or 0), "unverified": unverified,
                        "replies": replies or {}, "at": int(time.time())}, fh)
@@ -1366,6 +1374,14 @@ def cmd_email_status(quiet=False):
             return 0
         die("the cloud refused: %s" % (body or {}).get("detail", status))
     body = body or {}
+    if body.get("why") == "baa":
+        # docs/HIPAA.md: an account with a BAA is not offered Moe's email,
+        # because the mail service it runs on signs none. The cloud's own line.
+        sentence = " ".join(str(body.get("sentence") or "").split())[:160]
+        _mark_moe_email(False, why="baa", sentence=sentence)
+        if not quiet:
+            print("Moe's email is %s." % (sentence or "not offered on an account with a BAA"))
+        return 0
     address = " ".join(str(body.get("address") or "").split())[:80]
     owners = [" ".join(a.split())[:80] for a in (body.get("owner_addresses") or [])
               if isinstance(a, str)][:5]
@@ -1475,6 +1491,230 @@ USAGE = "\n".join(line for line in __doc__.split("\n")
                   if line.startswith("  channels.py"))
 
 
+#: Text Moe's marker (docs/SMS.md). **The channel is `moesms`, never `sms`**:
+#: `sms` is Hermes's own platform for a person's OWN Twilio number. Written
+#: from the cloud's answer; `hermes-connections.py` reads it offline. While
+#: the cloud has Text Moe switched off it says `available: false`, and the
+#: Connections screen draws no row at all -- the switch is the cloud's.
+MOE_SMS_MARKER = "channel-moesms.json"
+
+
+def _moe_sms_path():
+    home = os.environ.get("MOE_HOME") or os.path.expanduser("~/.moe")
+    return os.path.join(home, "cloud", MOE_SMS_MARKER)
+
+
+def _mark_moe_sms(available, number="", phone="", pending="", why="", sentence=""):
+    path = _moe_sms_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"app": "moe", "channel": "moesms", "available": bool(available),
+                       "why": why, "sentence": sentence,
+                       "number": number, "phone": phone, "pending": pending,
+                       "at": int(time.time())}, fh)
+        os.replace(tmp, path)
+    except OSError as e:
+        print("  (could not note Text Moe on this Mac: %s)" % e, file=sys.stderr)
+
+
+def _one(value, n=40):
+    return " ".join(str(value or "").split())[:n]
+
+
+def cmd_sms_status(quiet=False):
+    """Memoe's number and this account's phone, from the cloud, and the marker
+    kept in step. An edge that cannot answer changes nothing."""
+    status, body = call("GET", "/v1/channels/moesms")
+    if status == 503:
+        _mark_moe_sms(False)
+        if not quiet:
+            print("Text Moe isn't available yet.")
+        return 0
+    if status >= 400:
+        if quiet:
+            return 0
+        die("the cloud refused: %s" % (body or {}).get("detail", status))
+    body = body or {}
+    if body.get("why") == "baa":
+        # docs/HIPAA.md: an account with a BAA is not offered Text Moe, because
+        # the texting service it runs on signs none. The cloud's own line.
+        sentence = " ".join(str(body.get("sentence") or "").split())[:160]
+        _mark_moe_sms(False, why="baa", sentence=sentence)
+        if not quiet:
+            print("Text Moe is %s." % (sentence or "not offered on an account with a BAA"))
+        return 0
+    number, phone = _one(body.get("number")), _one(body.get("phone"))
+    _mark_moe_sms(True, number, phone, _one(body.get("pending")))
+    if quiet:
+        return 0
+    if phone:
+        print("✓ Text Moe at %s from %s" % (number, phone))
+    else:
+        print("No phone linked yet. channels.py sms-start <your phone number>")
+    return 0
+
+
+def cmd_sms_start(phone):
+    status, body = call("POST", "/v1/channels/moesms/start", {"phone": phone})
+    detail = (body or {}).get("detail") or ""
+    if status == 503:
+        _mark_moe_sms(False)
+        die("Text Moe isn't available yet.")
+    if status >= 400:
+        die(detail or "the cloud couldn't text that number")
+    print("✓ Sent a code to %s" % _one((body or {}).get("to")))
+    return 0
+
+
+def cmd_sms_confirm(code):
+    status, body = call("POST", "/v1/channels/moesms/confirm", {"code": code})
+    detail = (body or {}).get("detail") or ""
+    if status >= 400:
+        die(detail or "that code didn't work")
+    cmd_sms_status(quiet=True)
+    body = body or {}
+    print("✓ Text Moe at %s from %s" % (_one(body.get("number")), _one(body.get("phone"))))
+    return 0
+
+
+def cmd_sms_unlink():
+    status, body = call("POST", "/v1/channels/moesms/unlink", {})
+    if status == 503:
+        print("Text Moe isn't available.")
+        return 0
+    if status >= 400:
+        die("the cloud refused: %s" % (body or {}).get("detail", status))
+    cmd_sms_status(quiet=True)
+    print("✓ Your phone no longer texts Moe." if (body or {}).get("unlinked")
+          else "✓ No phone was linked.")
+    return 0
+
+
+# ── WhatsApp's consumer agents ─────────────────────────────────────────────
+#
+# A person makes an agent inside WhatsApp (Settings > Agents) and copies its
+# API key. There is no bot to point anywhere and nothing to run on this Mac:
+# the key goes to the cloud once, which seals it and reads the agent's
+# messages itself (the edge's WhatsApp agent reader). The key is never written
+# here, and never on a command line: `connect.sh` hands it over on stdin.
+
+WHATSAPP_AGENT = "whatsapp_agent"
+WHATSAPP_AGENT_MARKER = "channel-whatsapp_agent.json"
+
+
+def _whatsapp_agent_path():
+    home = os.environ.get("MOE_HOME") or os.path.expanduser("~/.moe")
+    return os.path.join(home, "cloud", WHATSAPP_AGENT_MARKER)
+
+
+def _mark_whatsapp_agent(body):
+    """The Connections row's facts, as the cloud said them, or no file when
+    no key is registered. Never the key: the cloud does not hand it back."""
+    path = _whatsapp_agent_path()
+    try:
+        if body and body.get("why") == "baa":
+            # docs/HIPAA.md: not offered on an account with a BAA. Kept, so
+            # the row can say why rather than offer a key to paste.
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({"app": "moe", "channel": WHATSAPP_AGENT, "registered": False,
+                           "why": "baa",
+                           "sentence": " ".join(str(body.get("sentence") or "").split())[:160],
+                           "at": int(time.time())}, fh)
+            os.replace(tmp, path)
+            return
+        if not body or not body.get("registered"):
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            return
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"app": "moe", "channel": WHATSAPP_AGENT, "registered": True,
+                       "heard_from": bool(body.get("heard_from")),
+                       "polling": bool(body.get("polling")),
+                       "open": bool(body.get("open")),
+                       "trouble": " ".join(str(body.get("stopped") or
+                                               body.get("last_error") or "").split())[:300],
+                       "at": int(time.time())}, fh)
+        os.replace(tmp, path)
+    except OSError as e:
+        print("  (could not note the WhatsApp agent on this Mac: %s)" % e, file=sys.stderr)
+
+
+def cmd_agent_key(key=None):
+    """Hand the agent's API key to the cloud. Read from stdin (`connect.sh`
+    passes ``WHATSAPP_AGENT_API_KEY=<key>``, or the bare key), never argv."""
+    if key is None:
+        for line in sys.stdin.read().splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if "=" in line and line.split("=", 1)[0].strip() == "WHATSAPP_AGENT_API_KEY":
+                line = line.split("=", 1)[1].strip()
+            key = line.strip().strip('"').strip("'")
+            break
+    if not key:
+        die("no key given: paste the agent's API key from WhatsApp "
+            "(the agent's chat › Chat info › API key)")
+    status, body = call("POST", "/v1/channels/whatsapp_agent/key", {"api_key": key})
+    if status >= 400:
+        if (body or {}).get("error") == "whatsapp_key_rejected":
+            # WhatsApp itself said no: its words, nothing kept.
+            die((body or {}).get("detail") or "WhatsApp didn't accept that key. In WhatsApp, open "
+                                              "your agent's chat, then Chat info › API key, and "
+                                              "paste the whole key again.")
+        if (body or {}).get("error") == "baa_no_whatsapp":
+            cmd_agent_status(quiet=True)
+            die((body or {}).get("detail") or "a WhatsApp agent is not offered on an account "
+                                              "with a BAA")
+        die("the cloud refused the key: %s" % (body or {}).get("detail", status))
+    cmd_agent_status(quiet=True)
+    print("✓ WhatsApp agent connected. Send it a message in WhatsApp and Moe answers there.")
+    return 0
+
+
+def cmd_agent_status(quiet=False):
+    status, body = call("GET", "/v1/channels/whatsapp_agent/key")
+    if status >= 400:
+        if quiet:
+            return 0
+        die("the cloud refused: %s" % (body or {}).get("detail", status))
+    _mark_whatsapp_agent(body or {})
+    if quiet:
+        return 0
+    body = body or {}
+    if body.get("why") == "baa":
+        print("A WhatsApp agent is %s." % (" ".join(str(body.get("sentence") or "").split())[:160]
+                                           or "not offered on an account with a BAA"))
+        return 0
+    if not body.get("registered"):
+        print("No WhatsApp agent connected.")
+        return 0
+    trouble = body.get("stopped") or body.get("last_error")
+    if trouble:
+        print("! WhatsApp agent: %s" % trouble)
+    elif body.get("heard_from"):
+        print("✓ WhatsApp agent connected, and your chat with it reaches Moe.")
+    else:
+        print("✓ WhatsApp agent connected. Send it a message to start.")
+    return 0
+
+
+def cmd_agent_forget():
+    status, body = call("DELETE", "/v1/channels/whatsapp_agent/key")
+    if status >= 400:
+        die("the cloud refused: %s" % (body or {}).get("detail", status))
+    _mark_whatsapp_agent({})
+    print("WhatsApp agent removed from Moe. You can delete the agent in WhatsApp too.")
+    return 0
+
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(USAGE)
@@ -1506,6 +1746,24 @@ def main(argv):
         return cmd_email_name(rest[0])
     if verb == "email-release":
         return cmd_email_release()
+    if verb == "sms-status":
+        return cmd_sms_status(quiet="--quiet" in rest)
+    if verb == "sms-start":
+        if not rest:
+            die("which phone? channels.py sms-start <phone number>")
+        return cmd_sms_start(rest[0])
+    if verb == "sms-confirm":
+        if not rest:
+            die("which code? channels.py sms-confirm <code>")
+        return cmd_sms_confirm(rest[0])
+    if verb == "sms-unlink":
+        return cmd_sms_unlink()
+    if verb == "agent-key":
+        return cmd_agent_key()
+    if verb == "agent-status":
+        return cmd_agent_status(quiet="--quiet" in rest)
+    if verb == "agent-forget":
+        return cmd_agent_forget()
     if verb == "register":
         if not rest:
             die("which channel? one of: %s" % ", ".join(CHANNELS))

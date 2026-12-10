@@ -13,10 +13,13 @@ import SwiftUI
 //   1. run `claude setup-token` under a pseudo-terminal (it refuses a pipe),
 //   2. open the https URL it prints (claude.ai / anthropic.com only), in the
 //      default browser,
-//   3. the CLI asks for a code ("Paste code here if prompted >"): the sheet
-//      shows a field, the user pastes what the browser page showed, and it
-//      is typed into the CLI. Some versions get the code back on their own
-//      and never ask; then the field never appears.
+//   3. the sheet offers a code field as soon as the page has been opened —
+//      never gated on the CLI's prompt wording, which has changed under us
+//      (bbd2fd4ed) and left people holding a code with nowhere to put it.
+//      A code pasted before the CLI is ready is held and typed exactly once:
+//      at its prompt, once its output goes quiet, or after `codeHoldMax`.
+//      Some versions get the code back on their own; then the token arrives
+//      with nothing pasted and the sheet finishes by itself.
 //   4. capture the `sk-ant-oat01-…` token from its output (ANSI stripped),
 //   5. store it with /usr/bin/security as service `moe-child-oauth`,
 //      account `moe`, access list = the security tool only — delete, then
@@ -478,6 +481,13 @@ enum ClaudeSignIn {
     /// line asks for a keypress ("Press Enter to continue"): one Enter, once
     /// per prompt. Never into the code prompt — that line doesn't ask for one.
     static let idleNudge: TimeInterval = 2
+    /// A pasted code waits for the CLI's prompt, but never on it alone —
+    /// recognising the prompt is the fragile part. With no output for this
+    /// long the CLI is sitting on its input, and the code is typed.
+    static let codeQuiet: TimeInterval = 1
+    /// …and however busy its output stays (a spinner redrawing, say), a held
+    /// code is typed after this long.
+    static let codeHoldMax: TimeInterval = 3
 
     /// Hosts the approval page may be on. Anything else the CLI prints
     /// (a docs link, say) is not opened.
@@ -642,13 +652,73 @@ enum ClaudeSignIn {
     private static let currentLock = NSLock()
     private static var current: PtyProcess?
 
-    /// Type the browser page's code into the running CLI.
+    /// Type the browser page's code into the running CLI — now, or as soon
+    /// as it can take it.
     static func send(code: String) {
         currentLock.lock(); let p = current; let s = currentState; currentLock.unlock()
-        guard let p else { return }
-        // The next "Invalid code" is about this code, not an earlier one.
-        s?.markCodeSent()
-        p.write(code + "\n")
+        guard let p, let s else { return }
+        offer(code: code, state: s, write: { p.write($0) })
+    }
+
+    /// Queue the code and type it if the CLI is ready. A queued code is
+    /// typed exactly once: `takeCodeIfReady` hands it out under the state's
+    /// lock, so the reader, the watchdog and the sheet can all ask and only
+    /// one of them gets it.
+    static func offer(code: String, state: RunState, now: Date = Date(), write: (String) -> Void) {
+        state.queueCode(code, at: now)
+        if !deliverPendingCode(state: state, now: now, write: write) {
+            Log.write("sign-in: code held until the sign-in tool is ready for it")
+        }
+    }
+
+    /// Types a held code if the CLI is ready for it. True when one was typed.
+    @discardableResult
+    static func deliverPendingCode(state: RunState, now: Date = Date(), write: (String) -> Void) -> Bool {
+        guard let (code, why) = state.takeCodeIfReady(now: now) else { return false }
+        Log.write("sign-in: code typed into the sign-in tool \(why)")
+        write(code + "\n")
+        return true
+    }
+
+    /// One chunk of the CLI's output: open the page, offer the code box,
+    /// capture the token, type a held code, notice a rejected one. Separate
+    /// from `run` so tests can feed it recorded output without a process.
+    static func consume(_ chunk: Data, state: RunState, now: Date = Date(),
+                        event: (Event) -> Void, write: (String) -> Void) {
+        state.append(chunk)
+        let text = state.text
+        if !state.urlSeen, let url = firstApprovedURL(in: text) {
+            state.markURLSeen()
+            Log.write("sign-in: opening \(url.host ?? "the approval page") in the browser")
+            event(.url(url))
+            // The code box goes up with the page, not when the prompt's
+            // wording is recognised: if the page shows a code, there is
+            // somewhere to put it whatever the CLI printed.
+            state.markNeedsCode()
+            Log.write("sign-in: offering the code box beside the page link")
+            event(.codeNeeded)
+        }
+        if !state.gotToken, let t = token(in: text, final: false) {
+            let typed = state.codeTyped
+            state.setToken(t)       // drops the transcript and any held code
+            Log.write("sign-in: token captured — " + (typed ? "token after code typed" : "token arrived without a code typed"))
+            event(.tokenSeen)
+            // Some versions wait for a keypress after showing it.
+            write("\n")
+            return
+        }
+        if state.urlSeen, !state.gotToken {
+            if !state.promptSeen, wantsCode(text) {
+                state.markPromptSeen()
+                Log.write("sign-in: the sign-in tool asks for the code from the page")
+            }
+            if state.codeSent, saysInvalidCode(state.textSinceCode) {
+                state.markCodeRejected()
+                Log.write("sign-in: code rejected")
+                event(.codeRejected)
+            }
+            deliverPendingCode(state: state, now: now, write: write)
+        }
     }
 
     /// Stop the running sign-in, if any (Cancel, window close, app quit).
@@ -710,6 +780,9 @@ enum ClaudeSignIn {
         watchdog.setEventHandler {
             let now = Date()
             let s = state.snapshot()
+            if s.terminatedAt == nil, !s.gotToken {
+                deliverPendingCode(state: state, now: now, write: { child.write($0) })
+            }
             if let t = s.terminatedAt {
                 if now.timeIntervalSince(t) > killGrace { child.killNow() }
             } else if s.gotToken {
@@ -732,38 +805,14 @@ enum ClaudeSignIn {
         watchdog.resume()
 
         child.read { chunk in
-            state.append(chunk)
-            let text = state.text
-            if !state.urlSeen, let url = firstApprovedURL(in: text) {
-                state.markURLSeen()
-                Log.write("sign-in: opening \(url.host ?? "the approval page") in the browser")
-                event(.url(url))
-            }
-            if !state.gotToken, let t = token(in: text, final: false) {
-                state.setToken(t)       // drops the transcript
-                Log.write("sign-in: token captured")
-                event(.tokenSeen)
-                // Some versions wait for a keypress after showing it.
-                child.write("\n")
-                return
-            }
-            if state.urlSeen, !state.gotToken {
-                if !state.needsCode, wantsCode(text) {
-                    state.markNeedsCode()
-                    Log.write("sign-in: the sign-in tool asks for the code from the page")
-                    event(.codeNeeded)
-                } else if state.codeSent, saysInvalidCode(state.textSinceCode) {
-                    state.markCodeRejected()
-                    Log.write("sign-in: code rejected")
-                    event(.codeRejected)
-                }
-            }
+            consume(chunk, state: state, event: event, write: { child.write($0) })
         }
         var code = child.wait()
         watchdog.cancel()
         if !state.gotToken, let t = token(in: state.text, final: true) {
+            let typed = state.codeTyped
             state.setToken(t)
-            Log.write("sign-in: token captured")
+            Log.write("sign-in: token captured — " + (typed ? "token after code typed" : "token arrived without a code typed"))
             event(.tokenSeen)
         }
         if state.terminated { code = 0 }
@@ -856,7 +905,7 @@ enum ClaudeSignIn {
     }
 
     /// Shared between the reader thread, the watchdog and the sheet.
-    private final class RunState: @unchecked Sendable {
+    final class RunState: @unchecked Sendable {
         private let lock = NSLock()
         private var raw = Data()
         private var _text = ""
@@ -871,6 +920,12 @@ enum ClaudeSignIn {
         private var _timedOut = false
         private var _terminatedAt: Date?
         private var _cancelled = false
+        private var _promptSeen = false
+        /// A code pasted before the CLI could take it, and when.
+        private var _pendingCode: String?
+        private var pendingSince = Date.distantPast
+        /// Some code has been typed into the CLI during this run.
+        private var _codeTyped = false
 
         struct Snapshot {
             let gotToken: Bool, tokenAt: Date, urlSeen: Bool, needsCode: Bool
@@ -886,6 +941,9 @@ enum ClaudeSignIn {
         var timedOut: Bool { lock.lock(); defer { lock.unlock() }; return _timedOut }
         var terminated: Bool { lock.lock(); defer { lock.unlock() }; return _terminatedAt != nil }
         var cancelled: Bool { lock.lock(); defer { lock.unlock() }; return _cancelled }
+        var promptSeen: Bool { lock.lock(); defer { lock.unlock() }; return _promptSeen }
+        var codeTyped: Bool { lock.lock(); defer { lock.unlock() }; return _codeTyped }
+        var hasPendingCode: Bool { lock.lock(); defer { lock.unlock() }; return _pendingCode != nil }
         /// Output since the last code was typed.
         var textSinceCode: String {
             lock.lock(); defer { lock.unlock() }
@@ -902,12 +960,37 @@ enum ClaudeSignIn {
         }
         /// Keeps the token, drops the transcript that carried it.
         func setToken(_ t: String) {
-            lock.lock(); _token = t; tokenAt = Date(); raw = Data(); _text = ""; lock.unlock()
+            lock.lock(); _token = t; tokenAt = Date(); raw = Data(); _text = ""; _pendingCode = nil; lock.unlock()
         }
         func clearToken() { lock.lock(); _token = nil; lock.unlock() }
         func markURLSeen() { lock.lock(); _urlSeen = true; lock.unlock() }
         func markNeedsCode() { lock.lock(); _needsCode = true; lock.unlock() }
-        func markCodeSent() { lock.lock(); _codeSent = true; codeMark = _text.count; lock.unlock() }
+        func markPromptSeen() { lock.lock(); _promptSeen = true; lock.unlock() }
+        /// Replaces any code still held: only the latest paste is typed.
+        func queueCode(_ c: String, at now: Date) { lock.lock(); _pendingCode = c; pendingSince = now; lock.unlock() }
+        /// The held code, handed out once, when the CLI can take it: it has
+        /// shown its prompt, or gone quiet, or the code has waited
+        /// `codeHoldMax`. `why` is for the log and never carries the code.
+        func takeCodeIfReady(now: Date) -> (code: String, why: String)? {
+            lock.lock(); defer { lock.unlock() }
+            guard let c = _pendingCode, _token == nil else { return nil }
+            let why: String
+            if _promptSeen {
+                why = "at its prompt"
+            } else if now.timeIntervalSince(lastOutput) >= ClaudeSignIn.codeQuiet {
+                why = "once its output went quiet"
+            } else if now.timeIntervalSince(pendingSince) >= ClaudeSignIn.codeHoldMax {
+                why = "after holding it \(Int(ClaudeSignIn.codeHoldMax))s"
+            } else {
+                return nil
+            }
+            _pendingCode = nil
+            _codeTyped = true
+            // The next "Invalid code" is about this code, not an earlier one.
+            _codeSent = true
+            codeMark = _text.count
+            return (c, why)
+        }
         func markCodeRejected() { lock.lock(); _codeSent = false; lock.unlock() }
         func markNudged() { lock.lock(); nudged = true; lock.unlock() }
         func markTimedOut() { lock.lock(); _timedOut = true; lock.unlock() }
@@ -924,8 +1007,9 @@ enum ClaudeSignIn {
     /// scripts/test-signin.sh. Prints the URL it would have opened and
     /// "stored" (this Mac) or "sent" (the away machine); never the token.
     /// Refuses to run without MOE_CLAUDE_BIN (debug builds only), so it can
-    /// never reach the real CLI. MOE_SIGNIN_TEST_CODE is typed in when the
-    /// fake asks for a code.
+    /// never reach the real CLI. MOE_SIGNIN_TEST_CODE is pasted the moment the
+    /// code box is offered — before the fake's prompt — and held until the
+    /// fake can take it.
     ///
     /// `destination` is the *same* value the sheets build — the away one
     /// comes from `AwayBrainSetup.signInDestination` — because a headless
@@ -943,7 +1027,10 @@ enum ClaudeSignIn {
             switch e {
             case .url(let u): opened = u
             case .codeNeeded:
-                err.write(Data("code: asked\n".utf8))
+                // Offered as soon as the page opens; a test code is pasted
+                // straight away, before the CLI's prompt, so the hold path
+                // runs on every headless paste.
+                err.write(Data("code: offered\n".utf8))
                 if let code { send(code: code) }
             case .codeRejected: err.write(Data("code: rejected\n".utf8))
             case .tokenSeen: break
@@ -1059,7 +1146,8 @@ struct ClaudeSignInSheet: View {
 
     private var title: String {
         switch flow.phase {
-        case .idle, .approving: return "Sign in with your Claude account"
+        case .idle, .approving, .code(rejected: false):
+            return "Sign in with your Claude account"
         case .installing:       return "Getting ready to sign in"
         case .code:             return "Paste the code"
         case .finishing:        return "Almost there"
@@ -1078,7 +1166,7 @@ struct ClaudeSignInSheet: View {
         case .code(let rejected):
             return rejected
                 ? "That code didn't work. Copy the whole code from the page and paste it again."
-                : "The page in your browser shows a code. Copy it and paste it here."
+                : "Approve in your browser. If the page then shows a code, copy it and paste it here."
         case .finishing:   return finishingLine
         case .done:        return doneLine
         case .failed(let m, let minted):

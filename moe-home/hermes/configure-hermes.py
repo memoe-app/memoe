@@ -71,6 +71,7 @@ import base64
 import contextlib
 import difflib
 import fcntl
+import glob
 import hashlib
 import importlib.util
 import json
@@ -425,6 +426,65 @@ def run_install_chrome_extension(hermes_home, agent_dir, dest):
     return 0
 
 
+#: Where a Hermes launcher can be, for `hermes_interpreters`.
+LAUNCHER_PATHS = ("hermes-agent/.hermes/bin/hermes", "bin/hermes", "hermes-agent/.venv/bin/hermes")
+
+
+def _launcher_pythons(path):
+    """Absolute interpreter paths a `hermes` launcher names, in its order.
+
+    The Hermes desktop app (Nous Research) installs Hermes under
+    `<home>/installs/<id>/environments/<id>/venv` and puts a small launcher at
+    `<home>/hermes-agent/.hermes/bin/hermes` that runs the managed Python with
+    `-I` -- there is no `<home>/hermes-agent/.venv` at all (ticket #32,
+    2026-12-08). A launcher is a short text file; a binary or a big file is
+    not read."""
+    try:
+        if os.path.getsize(path) > 64 * 1024:
+            return []
+        with open(path, "rb") as f:
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    found = []
+    for m in re.finditer(r"(/[^\s\"'`;:|&<>()]+/bin/python[0-9.]*)", text):
+        if m.group(1) not in found:
+            found.append(m.group(1))
+    return found
+
+
+def hermes_interpreters(home):
+    """Every Python that may be Hermes's own, best first: the venv beside
+    the checkout Memoe lays down, then what each `hermes` launcher runs, then
+    the desktop app's managed environments (newest first). Nothing here is
+    checked for PyYAML -- `ensure_venv_interpreter` does that."""
+    out = [os.path.join(home, "hermes-agent", ".venv", "bin", "python")]
+    launchers = [os.path.join(home, rel) for rel in LAUNCHER_PATHS]
+    on_path = shutil.which("hermes")
+    if on_path:
+        launchers.append(on_path)
+    for launcher in launchers:
+        out += _launcher_pythons(launcher)
+    managed = glob.glob(os.path.join(home, "installs", "*", "environments", "*", "venv", "bin", "python"))
+    managed.sort(key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0, reverse=True)
+    out += managed
+    seen, ordered = set(), []
+    for p in out:
+        if p not in seen:
+            seen.add(p)
+            ordered.append(p)
+    return ordered
+
+
+def _has_yaml(python):
+    try:
+        return subprocess.run([python, "-c", "import yaml"], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=20).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def ensure_venv_interpreter():
     try:
         import yaml  # noqa: F401
@@ -432,8 +492,14 @@ def ensure_venv_interpreter():
     except ImportError:
         pass
     home = hermes_home_from_argv(sys.argv[1:])
-    venv_py = os.path.join(home, "hermes-agent", ".venv", "bin", "python")
-    if os.path.exists(venv_py) and os.path.realpath(venv_py) != os.path.realpath(sys.executable):
+    here = os.path.realpath(sys.executable)
+    tried = []
+    for venv_py in hermes_interpreters(home):
+        if not os.path.exists(venv_py) or os.path.realpath(venv_py) == here:
+            continue
+        tried.append(venv_py)
+        if not _has_yaml(venv_py):
+            continue
         # Re-exec ONLY when this file is the program. Imported from a python
         # without PyYAML, the exec below replaces the process and re-runs this
         # script as __main__ — so `import configure_hermes` silently performed
@@ -447,10 +513,11 @@ def ensure_venv_interpreter():
                 "of %s. Import it with %s instead." % (home, venv_py))
         os.execv(venv_py, [venv_py, os.path.abspath(__file__)] + sys.argv[1:])
     sys.stderr.write(
-        "configure-hermes: needs PyYAML, and the Hermes venv was not found at\n"
-        "  %s\n"
-        "Install Hermes first (its venv provides PyYAML and the config loader),\n"
-        "or run this with: <hermes-agent>/.venv/bin/python %s\n" % (venv_py, __file__))
+        "configure-hermes: needs PyYAML, and no Hermes interpreter that has it was found.\n"
+        "  looked at: %s\n"
+        "Install Hermes first (its environment provides PyYAML and the config loader),\n"
+        "or run this with Hermes's own python: <python> %s\n"
+        % (", ".join(tried) or os.path.join(home, "hermes-agent", ".venv", "bin", "python"), __file__))
     sys.exit(1)
 
 
@@ -3488,6 +3555,73 @@ def apply_dependency_seal(cfg, report):
               "security.allow_lazy_installs")
 
 
+def apply_gateway_ownership(cfg, report):
+    """Hermes is never installed to start at login on this Mac. FORCED.
+
+    Memoe's HermesSupervisor owns the gateway in this home: it starts it,
+    restarts it and takes its lock back with `--replace`. A second owner — a
+    launchd service Hermes installed for itself — holds the gateway's pid file
+    and the Claude sign-in beside it, which is the ten-minute outage of
+    2026-09-07 by another route.
+
+    Since v1.0.0 Hermes offers to start the gateway at login, defaulting to
+    Yes, whenever `hermes setup` (or a gateway setup) runs in a terminal with
+    no recorded choice. Memoe never runs it, but the person may. Recording
+    `decline` is upstream's own answer to that question
+    (hermes_cli/gateway_setup_service.py `wants_service_install`): no prompt,
+    no service. `hermes gateway install`, typed on purpose, still installs one;
+    that is a decision, not a default."""
+    force_set(cfg, ["gateway", "service_install_choice"], "decline", report,
+              "gateway.service_install_choice")
+
+
+# What one message costs, on every provider. Measured 2026-12-08 on the
+# owner's away machine: a Telegram session open for three weeks sent ~138,000
+# input tokens with each message, because Hermes compresses at 50% of the
+# window and a 1M-token model puts that at ~500,000. On an API key every one
+# of those tokens is billed. Two keys, the same on the away machine
+# (set by its boot script):
+#
+# * compression.threshold_tokens — an absolute trigger; Hermes takes the lower
+#   of it and its own ratio, so a small model is unaffected. 80,000 leaves
+#   room above what a compaction keeps (system prompt and tools ~35k, a tail
+#   of at most 25k, the summary) so it does not fire again a turn later.
+#   Inert on claude-code-cli (the CLI compacts its own context), alive the
+#   moment the person's brain is anything else.
+# * gateway.idle_new_conversation_hours — a chat app's conversation that has
+#   been quiet this long starts fresh on the next message, said to nobody, the
+#   earlier one a session_search away (fork; never Memoe's own app socket,
+#   which Hermes exempts).
+#
+# Moe's defaults, not forced: a number the person chose is kept, and a
+# `null` Hermes wrote (its "ratio only" default) is moved to Moe's.
+MOE_CONTEXT_BUDGET = [
+    (["compression", "threshold_tokens"], 80000),
+    (["gateway", "idle_new_conversation_hours"], 6),
+]
+
+
+#: Hermes's own compression ratio. A different one in config.yaml, or
+#: compression turned off, is the person's choice about compression, and Moe's
+#: cap is not laid over it.
+HERMES_COMPRESSION_RATIO = 0.5
+
+
+def apply_context_budget(cfg, report):
+    """The two keys in MOE_CONTEXT_BUDGET, as Moe's defaults."""
+    for path, value in MOE_CONTEXT_BUDGET:
+        if path == ["compression", "threshold_tokens"]:
+            comp = cfg.get("compression")
+            comp = comp if isinstance(comp, dict) else {}
+            ratio = comp.get("threshold", HERMES_COMPRESSION_RATIO)
+            if comp.get("enabled") is False or ratio != HERMES_COMPRESSION_RATIO:
+                report.kept.append("compression.threshold_tokens not set: compression is the "
+                                   "person's own (threshold %r, enabled %r)"
+                                   % (ratio, comp.get("enabled", True)))
+                continue
+        raise_moe_default(cfg, path, None, value, report, ".".join(path))
+
+
 def apply_quiet_display(cfg, report):
     """Write the quiet-display posture. One function so the suite that proves
     it can drive the code that does it, rather than a second copy that agrees
@@ -4834,7 +4968,7 @@ def carried_toolset_entries(cfg, platform):
     `platform_toolsets.<platform>` is not only a list of toolsets. Hermes reads
     a bare MCP SERVER name there as a per-platform allowlist for that server,
     and the sentinel `no_mcp` as "this platform gets no MCP servers at all"
-    (hermes_cli/tools_config.py, _get_platform_tools). Hermes's own writer,
+    (tools/toolsets.py, _get_platform_tools). Hermes's own writer,
     _save_platform_tools, is careful about it — it recomputes the toolset half
     and unions the rest back in, with the comment "Preserves any
     non-configurable toolset entries (like MCP server names)".
@@ -5364,10 +5498,11 @@ def apply_auxiliary_text(cfg, hermes_home, report):
 
 #: Hermes's own auxiliary tasks that nobody waits on: a watch job's triage,
 #: naming a conversation, judging a finished turn, describing a learning
-#: profile, inbox triage. Not the in-conversation ones (compression,
-#: session_search, mcp, approval, tts_audio_tags, call), whose quality or
-#: latency the person feels, and not background_review, which the owner put
-#: back on the conversation's model (2026-09-20, apply_background_review_model).
+#: profile, inbox triage. Not the in-conversation ones (session_search, mcp,
+#: approval, tts_audio_tags, call), whose quality or latency the person feels
+#: (compression is the exception, see CHEAP_TIER_AUX_TASKS), and not
+#: background_review, which the owner put back on the conversation's model
+#: (2026-09-20, apply_background_review_model).
 #: The one brain whose auxiliary calls have no HTTP client: the Claude Code
 #: CLI lane serves its text tasks itself (a ChatGPT plan, openai-codex, is an
 #: ordinary HTTP provider here and IS pinned).
@@ -5375,11 +5510,23 @@ CLAUDE_CLI_PROVIDERS = ("claude-code-cli", "claude-code")
 BACKGROUND_AUX_TASKS = (
     "monitor", "title_generation", "goal_judge", "profile_describer", "triage_specifier",
 )
+#: The one in-conversation task that goes on the cheap tier too: the summary a
+#: context compaction writes. It fires at most once per ~80k tokens
+#: (MOE_CONTEXT_BUDGET), but each call reads the whole conversation so far —
+#: unpinned, that is ~80,000 input tokens on the person's MAIN model, billed
+#: per call on an API key, for a summary nobody reads word for word. The
+#: cheapest model each provider serves has a window well above the cap
+#: (the smallest in model-tiers.json is 200k), so it can read what it is asked
+#: to summarise. Same rules as the background tasks: not on a Claude Code
+#: brain (the CLI compacts its own context; Hermes never calls this lane
+#: there), not over the DeepSeek lane, not over a value the person set.
+CHEAP_TIER_AUX_TASKS = BACKGROUND_AUX_TASKS + ("compression",)
 
 
 def apply_background_aux_tier(cfg, report):
-    """Hermes's background auxiliary tasks run on the cheapest model the
-    person's provider serves (model-tiers.json), never their chosen one.
+    """Hermes's background auxiliary tasks, and the compaction summary
+    (CHEAP_TIER_AUX_TASKS), run on the cheapest model the person's provider
+    serves (model-tiers.json), never their chosen one.
 
     Unpinned, Hermes routes an auxiliary call to its auto chain, whose first
     step is the MAIN provider and the MAIN model (agent/auxiliary_client.py)
@@ -5400,7 +5547,7 @@ def apply_background_aux_tier(cfg, report):
         report.skipped.append("auxiliary background tier (the Claude Code CLI lane serves it)")
         return
     cheap = cheapest_model_for(provider) if provider else None
-    for task in BACKGROUND_AUX_TASKS:
+    for task in CHEAP_TIER_AUX_TASKS:
         aux = cfg.get("auxiliary") if isinstance(cfg.get("auxiliary"), dict) else {}
         sec = aux.get(task) if isinstance(aux.get(task), dict) else {}
         cur_provider = str(sec.get("provider") or "").strip()
@@ -5809,8 +5956,12 @@ def build_config(cfg, args, api_key, telegram_found, moe_deny, hermes_home, repo
     # values these replace were never chosen by anybody — they are the defaults
     # an unknown platform name falls through to.
     apply_quiet_display(cfg, report)
+    # What a message costs on any provider (see MOE_CONTEXT_BUDGET).
+    apply_context_budget(cfg, report)
     # Hermes does not install its own dependencies on this Mac (see the function).
     apply_dependency_seal(cfg, report)
+    # Hermes never starts itself at login beside Memoe's supervisor (see the function).
+    apply_gateway_ownership(cfg, report)
 
     # api_server: Moe's HermesBrain talks to this. enabled and key are forced
     # (a disabled or keyless api_server means Moe has no brain); host/port

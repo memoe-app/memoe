@@ -290,6 +290,7 @@ actor AssemblyAIBackend: SttBackend {
         switch error {
         case let e as AssemblyAIError: return e.description
         case CloudVoiceUnavailable.notEntitled: return "not entitled"
+        case CloudVoiceUnavailable.onDeviceOnly: return "on this Mac only"
         case CloudVoiceUnavailable.allowanceSpent: return "allowance spent"
         case CloudVoiceUnavailable.notConfigured(let why): return "not configured: \(why)"
         case CloudVoiceUnavailable.offline: return "offline"

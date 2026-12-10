@@ -53,10 +53,11 @@ struct MeetingBrainSessionTests {
         }
     }
 
-    @Test("only the notes get a clean session every time")
+    @Test("the notes and the cleanup get a clean session every time")
     func onlyNotesStartFresh() {
         #expect(!MeetingBrainPurpose.notes.isContinuous)
-        for purpose in MeetingBrainPurpose.allCases where purpose != .notes {
+        #expect(!MeetingBrainPurpose.cleanup.isContinuous)
+        for purpose in MeetingBrainPurpose.allCases where purpose != .notes && purpose != .cleanup {
             #expect(purpose.isContinuous, "\(purpose) should keep its session warm")
         }
     }

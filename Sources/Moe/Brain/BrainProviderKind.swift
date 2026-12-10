@@ -38,6 +38,14 @@ enum BrainProviderKind: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    /// Hermes runs this brain as a separate process it has to start — the
+    /// Claude Code child — so a silent warm-up turn pays that start before
+    /// anybody asks. Every other brain Hermes answers in its own process: a
+    /// warm-up there starts nothing, is one more full model call (billed, on
+    /// a key), and puts the person's first turn in a queue behind it
+    /// (`FirstAnswer`).
+    var hasChildToWarm: Bool { self == .claudeCode }
+
     /// The row in the picker. Says what the person is choosing, in words
     /// that assume nothing: "API key" is a term a first-time reader does not
     /// have, so the row says how you pay instead and BrainGuide explains it.

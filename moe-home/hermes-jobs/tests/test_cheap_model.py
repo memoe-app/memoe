@@ -95,6 +95,104 @@ class CheapModelTest(unittest.TestCase):
                                                               "model": "installed-small"})
 
 
+class Unavailable(RuntimeError):
+    pass
+
+
+Unavailable.__name__ = "AuxiliaryClientUnavailable"
+
+
+class ThroughTheGatewayTest(unittest.TestCase):
+    """2026-12-08: on a Claude plan the brain's credential lives only in the
+    gateway's environment, and Hermes runs cron scripts with credentials
+    scrubbed — every background model call from a job failed with
+    AuxiliaryClientUnavailable (Drive, LinkedIn and Reddit reads, all day).
+    The script asks the gateway, which makes the same call itself."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="cm-")
+        os.environ["MOE_HOME"] = self.home
+        os.environ.pop("MOE_MODEL_TIERS", None)
+        sys.modules.pop("cheap_model", None)
+        # Two loads of the module: one is the gateway (it serves), one the script.
+        self.gateway = load("cheap_model_gateway", os.path.join(LIB, "cheap_model.py"))
+        self.script = load("cheap_model_script", os.path.join(LIB, "cheap_model.py"))
+        self.sock = os.path.join(self.home, "m.sock")
+        self.served = Recorder()
+        self.server = self.gateway.serve(self.sock, llm=self.served)
+        self.msgs = [{"role": "user", "content": "plan this"}]
+
+    def tearDown(self):
+        if self.server is not None:
+            self.server.close()
+
+    def unreachable(self, task=None, **kw):
+        raise Unavailable("Provider 'claude-code-cli' is set in config.yaml but no credentials "
+                          "were found.")
+
+    def test_a_script_that_cannot_reach_the_brain_asks_the_gateway(self):
+        self.assertEqual(oct(os.stat(self.sock).st_mode & 0o777), "0o600")
+        out = self.script.call(self.msgs, 100, 10, llm=self.unreachable,
+                               provider="claude-code-cli", model="m", relay=self.sock)
+        self.assertEqual(out, "[]")
+        self.assertEqual(len(self.served.calls), 1)
+        self.assertEqual(self.served.calls[0]["task"], "classify")
+        self.assertEqual(self.served.calls[0]["messages"], self.msgs)
+
+    def test_the_chosen_model_is_relayed_as_the_chosen_model(self):
+        self.script.call_chosen(self.msgs, 100, 10, llm=self.unreachable, provider="x",
+                                model="y", relay=self.sock)
+        self.assertEqual(len(self.served.calls), 1)
+
+    def test_a_brain_the_script_can_reach_never_uses_the_relay(self):
+        # An API key in .env, a ChatGPT sign-in in auth.json, a custom endpoint:
+        # every provider in the table, and one it does not know.
+        for provider in list(self.script.cheapest_models()) + ["custom"]:
+            if provider.startswith("claude-code"):
+                continue
+            llm = Recorder()
+            self.script.call(self.msgs, 100, 10, llm=llm, provider=provider, model="chosen",
+                             relay=self.sock)
+            self.assertEqual(len(llm.calls), 1, provider)
+        self.assertEqual(self.served.calls, [], "nothing went through the gateway")
+
+    def test_a_limit_or_an_outage_is_not_relayed(self):
+        def outage(task=None, **kw):
+            raise TimeoutError("read timed out")
+        with self.assertRaises(TimeoutError):
+            self.script.call(self.msgs, 100, 10, llm=outage, provider="openrouter", model="m",
+                             relay=self.sock)
+        self.assertEqual(self.served.calls, [])
+
+    def test_with_no_gateway_the_original_failure_is_raised(self):
+        with self.assertRaises(Unavailable):
+            self.script.call(self.msgs, 100, 10, llm=self.unreachable, provider="claude-code-cli",
+                             model="m", relay=os.path.join(self.home, "absent.sock"))
+
+    def test_the_gateway_never_relays_to_itself(self):
+        with self.assertRaises(Unavailable):
+            self.gateway.call(self.msgs, 100, 10, llm=self.unreachable, provider="claude-code-cli",
+                              model="m", relay=self.sock)
+
+    def test_a_request_that_is_not_a_background_call_is_refused(self):
+        self.assertIn("error", self.gateway.answer_request(b'{"kind": "shell", "messages": [1]}',
+                                                          llm=self.served))
+        self.assertIn("error", self.gateway.answer_request(b"nonsense", llm=self.served))
+        self.assertEqual(self.served.calls, [])
+
+    def test_the_gateways_failure_still_reads_as_unreachable_to_the_engine(self):
+        def gateway_cannot_either(task=None, **kw):
+            raise Unavailable("no credentials were found")
+        self.server.close()
+        os.unlink(self.sock)
+        g = load("cheap_model_gateway2", os.path.join(LIB, "cheap_model.py"))
+        self.server = g.serve(self.sock, llm=gateway_cannot_either)
+        with self.assertRaises(RuntimeError) as caught:
+            self.script.call(self.msgs, 100, 10, llm=self.unreachable,
+                             provider="claude-code-cli", model="m", relay=self.sock)
+        self.assertIn("AuxiliaryClientUnavailable", str(caught.exception))
+
+
 class EveryBackgroundReaderUsesIt(unittest.TestCase):
     """The four readers the owner named (2026-09-24), each through its own
     default_call, on a brain that is not Claude."""

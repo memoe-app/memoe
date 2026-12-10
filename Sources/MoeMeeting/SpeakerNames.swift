@@ -136,14 +136,18 @@ public struct CalendarEventInfo: Equatable, Codable, Sendable {
     public var end: Date
     public var isAllDay: Bool
     public var attendees: [MeetingAttendee]
+    /// The event's iCalendar UID (`calendarItemExternalIdentifier`), shared
+    /// by every occurrence of a recurring event. Sharing rules match on it.
+    public var seriesID: String?
 
     public init(title: String, start: Date, end: Date, isAllDay: Bool = false,
-                attendees: [MeetingAttendee] = []) {
+                attendees: [MeetingAttendee] = [], seriesID: String? = nil) {
         self.title = title
         self.start = start
         self.end = end
         self.isAllDay = isAllDay
         self.attendees = attendees
+        self.seriesID = seriesID
     }
 }
 
@@ -255,6 +259,9 @@ public enum SpeakerNameSource: String, Codable, Sendable {
     /// Recognised by its sound, from a meeting where it was named
     /// (`VoiceBook`). Never learned back from.
     case voice
+    /// The call window's own "who is speaking" light, lined up with the
+    /// voice (`SpeakerLightMatch`). Second only to the user.
+    case platform
 }
 
 /// One diarized voice and what is known about whose it is.
@@ -270,14 +277,26 @@ public struct SpeakerName: Equatable, Codable, Sendable {
     public var candidates: [String]
     public var confidence: SpeakerNameConfidence
     public var source: SpeakerNameSource
+    /// How much of the call window's light was behind a `.platform` name:
+    /// the winner's share of this voice's lit time, and the seconds. What
+    /// the voice book reads before it learns a voice from the light.
+    public var light: Light?
+
+    public struct Light: Equatable, Codable, Sendable {
+        public var share: Double
+        public var seconds: Double
+        public init(share: Double, seconds: Double) { self.share = share; self.seconds = seconds }
+    }
 
     public init(speaker: Int, name: String? = nil, candidates: [String] = [],
-                confidence: SpeakerNameConfidence = .unsure, source: SpeakerNameSource = .calendar) {
+                confidence: SpeakerNameConfidence = .unsure, source: SpeakerNameSource = .calendar,
+                light: Light? = nil) {
         self.speaker = speaker
         self.name = name
         self.candidates = candidates
         self.confidence = confidence
         self.source = source
+        self.light = light
     }
 
     /// What a person sees for this voice: the name once there is one,
@@ -697,11 +716,14 @@ public enum SpeakerRename {
                 var item = item
                 // The owner field is a label, so the old *name* counts here
                 // as well as the numbered form.
+                let was = item.who
                 if let previous, MeetingAttendee.fold(item.who) == MeetingAttendee.fold(previous) {
                     item.who = name
                 } else {
                     item.who = replacing(item.who, speaker: n, with: name)
                 }
+                // The person said whose voice it is: as sure as it gets.
+                if item.who != was { item.ownerConfidence = .sure }
                 item.what = replacing(item.what, speaker: n, with: name)
                 item.when = replacing(item.when, speaker: n, with: name)
                 return item
@@ -751,6 +773,7 @@ public enum SpeakerRename {
                 var item = item
                 let who = mine(item.who)
                 item.who = who.lowercased() == "you" ? "you" : who
+                if item.who == "you" { item.ownerConfidence = .sure }
                 item.what = mine(item.what)
                 return item
             }

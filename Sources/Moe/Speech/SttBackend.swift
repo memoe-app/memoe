@@ -271,11 +271,16 @@ final class SpeechRouter: Sendable {
     /// list the dictation path uses and has no business holding its own copy.
     func termsForBoost() -> [String] { VocabularyBoost.usable(terms()) }
     /// The same, with a meeting's own terms first so the cap never drops them.
+    /// The meeting's own terms may be three letters (`VocabularyBoost
+    /// .meetingMinTermLength`: a name on the invite, the owner's); the
+    /// person's standing vocabulary keeps dictation's floor of four.
     func termsForBoost(adding first: [String]) -> [String] {
         // `MOE_MEETING_BOOST=all` (debug builds): the whole vocabulary, as
         // before 2026-12-03, for measuring one against the other.
         let standing = TestHooks.env("MOE_MEETING_BOOST") == "all" ? terms() : meetingStanding()
-        return VocabularyBoost.usable(first + standing)
+        let own = VocabularyBoost.usable(first, minLength: VocabularyBoost.meetingMinTermLength)
+        return VocabularyBoost.usable(own + VocabularyBoost.usable(standing),
+                                      minLength: VocabularyBoost.meetingMinTermLength)
     }
 
     /// A router wired to the user's vocabulary — what every path that
@@ -728,10 +733,16 @@ struct SpeechModels: MeetingAsr {
     var meetingTerms: MeetingTerms? = nil
 
     func transcribeTimed(_ samples16k: [Float]) async throws -> [TimedToken] {
-        // Meetings run on Parakeet regardless of the voice's language:
-        // it is the engine with token times, and it is already loaded.
-        // A Whisper-only language gets English-model output for now
-        // (MEETING-MODE.md, Phase A status).
+        // A language Parakeet was not trained on is read by Whisper, with
+        // its word times. It used to go to Parakeet anyway, which turned a
+        // Hebrew meeting into transliterated nonsense (measured 2026-12-08:
+        // "Shalom, Bokertov, Hapgishhayomoseket…"). Parakeet's own 25 stay on
+        // Parakeet: it reads them whatever the setting says (a Spanish and a
+        // French clip came back word for word with the language on English).
+        if SpeechLanguages.usesWhisper(locale) {
+            return try await router.whisper.transcribeTimed(samples16k: samples16k,
+                                                            language: router.hint(for: locale))
+        }
         let hint = router.hint(for: locale)
         let result = try await router.parakeet.transcribeDetailed(samples16k: samples16k, language: hint)
         let tokens = result.timings.map(TimedToken.init)
@@ -872,6 +883,27 @@ actor WhisperBackend: SttBackend {
         options.chunkingStrategy = .vad
         let results = try await kit.transcribe(audioArray: samples16k, decodeOptions: options)
         return results.map(\.text).joined(separator: " ")
+    }
+
+    /// Word times, for a meeting held in a language only Whisper reads.
+    /// One decode, chunked on silence like a long voice note; the words'
+    /// times become the timeline's tokens (`TimedToken.fromWords`).
+    func transcribeTimed(samples16k: [Float], language: String?) async throws -> [TimedToken] {
+        try await warmUp(progress: nil)
+        guard let kit else { return [] }
+        idleTimer?.cancel(); idleTimer = nil
+        defer { touch() }
+        var options = DecodingOptions()
+        options.language = language
+        options.detectLanguage = language == nil
+        options.skipSpecialTokens = true
+        options.withoutTimestamps = false
+        options.wordTimestamps = true
+        options.chunkingStrategy = .vad
+        let results = try await kit.transcribe(audioArray: samples16k, decodeOptions: options)
+        return TimedToken.fromWords(results.flatMap(\.allWords).map {
+            (word: $0.word, start: Double($0.start), end: Double($0.end))
+        })
     }
 
     /// How many tokens of vocabulary the prompt may spend. WhisperKit itself

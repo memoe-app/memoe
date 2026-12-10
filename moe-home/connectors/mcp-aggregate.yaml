@@ -1,0 +1,49 @@
+# Moe's own MCP catalog entry: Aggregate, the owner's finance server.
+#
+# Same format as a Hermes `optional-mcps/<name>/manifest.yaml`, on purpose:
+# connect.sh lays this file out as `<tmp>/aggregate/manifest.yaml` and runs
+# Hermes's own installer against it (`HERMES_OPTIONAL_MCPS=<tmp> hermes mcp
+# install aggregate`), so it is parsed and validated by the fork's
+# `_parse_manifest` exactly as a Hermes entry would be, and written to
+# config.yaml by the same code. hermes-catalog.py lists it beside Hermes's
+# catalog; if the pinned Hermes ever ships its own `aggregate` entry, that
+# one wins and this file is ignored.
+#
+# OAuth, measured on 2026-12-09 (read-only GETs, nobody signed in):
+#   /.well-known/oauth-protected-resource/mcp → resource
+#     https://app.aggregate.finance/mcp, authorization_servers
+#     [https://app.aggregate.finance], scopes finance:read records:write
+#     offline_access
+#   /.well-known/oauth-authorization-server → registration_endpoint
+#     /api/auth/oauth2/register (Dynamic Client Registration), PKCE S256,
+#     token_endpoint_auth_methods_supported includes "none"
+#   GET /mcp with no token → 401, WWW-Authenticate: Bearer resource_metadata=…
+# So this is the Cloudflare / Linear path (discover → register → PKCE), not
+# GitHub's: nothing to pre-register, no client id shipped, no key to paste.
+# The API-key route (AGFN_KEY + `npx aggregate-finance mcp`) exists for bots
+# that cannot sign in; a person never needs it here.
+manifest_version: 1
+
+name: aggregate
+description: 'Banks, cards, invoices, books and payroll in one place. It cannot move money.'
+source: https://aggregate.finance
+
+transport:
+  type: http
+  url: https://app.aggregate.finance/mcp
+
+auth:
+  type: oauth
+
+# No `tools:` block. Aggregate annotates every tool (its own build fails a
+# tool without explicit hints — packages/mcp/src/annotations.test.ts): the
+# reads readOnlyHint true, every write false, and the six that change or
+# remove an existing record destructiveHint. Moe's send gate also files the
+# whole list by name (confirm-send.sh, SERVER_TOOLS["aggregate"]), so the
+# writes ask before they run even before the server's labels are cached.
+
+post_install: |
+  Sign in to Aggregate in the browser window that opens, and choose which
+  companies and data Moe may see. Nothing here moves money: Moe can read
+  your balances, transactions, invoices and reports, and it asks you before
+  any change to your records.

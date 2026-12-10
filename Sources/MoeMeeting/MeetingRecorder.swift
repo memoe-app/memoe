@@ -99,6 +99,10 @@ public final class MeetingRecorder {
     public var isolatedRanges: [ClosedRange<Double>] {
         isolationLock.withLock { isolation.ranges(until: elapsed) }
     }
+    /// When the call has been on loudspeakers, read and known.
+    public var exposedRanges: [ClosedRange<Double>] {
+        isolationLock.withLock { isolation.exposed(until: elapsed) }
+    }
     /// Read the output route and note it. Cheap; called every couple of
     /// seconds, because plugging into the built-in jack changes the
     /// device's data source and not the default device, so no

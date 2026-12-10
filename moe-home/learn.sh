@@ -28,6 +28,11 @@
 # Logs to ~/.moe/logs/learn.log, like sync.sh and the rest.
 set -uo pipefail
 
+# A background pass: a Calendar, Reminders or Contacts read that macOS has not
+# been asked about yet is skipped, never asked (EventKitBridge.ensureAccess).
+# The ask is Connections' "Turn on", behind a card that says what it is for.
+export MOE_EVENTKIT_NO_PROMPT=1
+
 MOE="${MOE_HOME:-$HOME/.moe}"
 CONN="${CONN:-$MOE/connectors}"
 LEARN="$MOE/learn"

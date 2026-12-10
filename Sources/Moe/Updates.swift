@@ -73,16 +73,9 @@ enum Updates {
     /// `checkForUpdates(_:)` — it knows when a check is already running.
     static func menuItem() -> NSMenuItem? {
         guard let controller else { return nil }
-        // …and not on a Mac that only runs Moe. Settings › About hides the
-        // same button behind the same predicate, and an item that survives
-        // here would make that hiding a lie — the app menu is the first
-        // place a Mac user looks for "Check for Updates…", so leaving it
-        // would have been the half-fix that reads as a bug.
-        //
-        // Sparkle itself is untouched: `start()` above has already run, the
-        // scheduled check still happens, and a new release is still offered
-        // to everybody. What goes is the way to ask, not the answer.
-        guard BuildInfo.isMaintainerMac else { return nil }
+        // On every Mac with a feed, not only a maintainer's (owner,
+        // 2026-12-08): the app menu is the first place a Mac user looks for
+        // it, and Settings › About shows the same button to everyone.
         let item = NSMenuItem(title: "Check for Updates…",
                               action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
                               keyEquivalent: "")

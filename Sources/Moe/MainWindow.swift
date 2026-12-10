@@ -413,6 +413,11 @@ struct FirstOpenNotice: View {
                          + "asked for again the first time it is needed. Those are "
                          + "macOS asking on your behalf, not warnings about Memoe — it "
                          + "cannot hear you or act for you until you say yes.")
+                    Text("macOS may also tell you that software from “\(Publisher.signedName)” "
+                         + "can run in the background. That is Memoe: it is published "
+                         + "under its founder's name, and the background item is Memoe "
+                         + "starting when you sign in and keeping up with what you have "
+                         + "connected.")
                 }
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)

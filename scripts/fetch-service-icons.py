@@ -102,6 +102,12 @@ SLUGS = {
     "bluebubbles": "imessage", "irc": "internetcomputer",
 }
 
+# Marks copied by hand from the brand's own source tree and committed, never
+# fetched: a full run must not replace them with a scraped favicon.
+# aggregate.svg is ~/aggregate/apps/site/brand/favicon.svg verbatim (the gold
+# mark on its own dark tile, so it reads the same in light and dark).
+LOCAL = {"aggregate"}
+
 # Explicit URLs for the products whose domain serves someone else's mark.
 OVERRIDE = {
     "chrome": "https://www.google.com/chrome/static/images/favicons/apple-touch-icon.png",
@@ -203,7 +209,7 @@ def main():
     for name in names:
         have = [e for e in ("png", "svg", "pdf")
                 if os.path.exists(os.path.join(OUT, f"{name}.{e}"))]
-        if have and only_missing:
+        if have and (only_missing or name in LOCAL):
             got += 1
             continue
         ext = fetch(name)

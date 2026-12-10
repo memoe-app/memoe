@@ -29,7 +29,7 @@ from typing import Optional
 #: less Slack: the owner's rule keeps no copy of Slack words (§5b).
 CHANNELS = frozenset({
     "telegram", "whatsapp", "whatsapp_cloud", "signal", "discord", "sms", "email",
-    "imessage", "bluebubbles", "photon", "line", "moemail",
+    "imessage", "bluebubbles", "photon", "line", "moemail", "moesms",
 })
 PRIVATE_CHAT_TYPES = frozenset({"private", "dm"})
 WRITE_CONTEXTS = frozenset({"primary", ""})

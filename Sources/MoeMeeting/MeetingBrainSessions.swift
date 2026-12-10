@@ -57,7 +57,13 @@ public enum MeetingBrainPurpose: String, CaseIterable, Sendable {
     /// which keeps Hermes's child warm and is what they had before. The
     /// notes take a clean one every time: the whole transcript is in the
     /// prompt, there is nothing to carry over, and nothing may leak in.
-    public var isContinuous: Bool { self != .notes }
+    ///
+    /// Not the cleanup either: each of its requests carries the lines it is
+    /// about, a line either side and the meeting's names, and nothing else.
+    /// A continuous session would carry the whole transcript so far in its
+    /// history, billed on every request on an API key, and teach the model
+    /// the shape of its last ten answers.
+    public var isContinuous: Bool { self != .notes && self != .cleanup }
 
     /// Whether this job runs on the provider's cheapest model
     /// (`MoeBrain.ModelTiers`) rather than the one the person chose.

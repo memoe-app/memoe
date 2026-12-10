@@ -435,19 +435,46 @@ enum HermesUpgrade {
     /// needs the network (fetching uv, or a refresh whose lock files match).
     /// A new pin is a new pair, so a new release never waits out an old failure.
     static let retryAfter: TimeInterval = 86_400
-    static func triedBefore(head: String, pin: String) -> String? {
+    ///
+    /// **The Hermes this Memoe carries is part of the pair.** A failure is
+    /// remembered as `<head> <pin> <when> <bundled seed>`, and a different
+    /// bundle is a different attempt. On 2026-12-09 a build failed to move
+    /// 769e0c1 → a95b46d without ever considering its bundle; eight minutes
+    /// later a build that carried the a95b46d seed launched, read "same
+    /// commits, failed at 11:47", and sat the day out — with the one thing
+    /// that could move it inside its own Resources. A record without the
+    /// fourth field (written before this rule) is not trusted to say which
+    /// bundle failed, so it never holds a launch back.
+    static func triedBefore(head: String, pin: String,
+                            bundle: String? = HermesSeed.bundledCommit(),
+                            now: Date = Date()) -> String? {
         let url = Paths.logs.appendingPathComponent(triedName)
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        return triedRecordHolds(text, head: head, pin: pin, bundle: bundle, now: now)
+    }
+
+    /// The record's rule, apart from the file, so it can be tested on text.
+    static func triedRecordHolds(_ text: String, head: String, pin: String,
+                                 bundle: String?, now: Date = Date()) -> String? {
         let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ").map(String.init)
-        guard parts.count == 3, parts[0] == head, parts[1] == pin else { return nil }
+        guard parts.count == 4, parts[0] == head, parts[1] == pin,
+              parts[3] == (bundle ?? noBundle) else { return nil }
         guard let when = ISO8601DateFormatter().date(from: parts[2]),
-              Date().timeIntervalSince(when) < retryAfter else { return nil }
+              now.timeIntervalSince(when) < retryAfter else { return nil }
         return parts[2]
+    }
+
+    /// What the record says when this build carries no readable seed.
+    static let noBundle = "no-bundle"
+
+    static func triedRecord(head: String, pin: String, bundle: String?, at when: Date = Date()) -> String {
+        "\(head) \(pin) \(ISO8601DateFormatter().string(from: when)) \(bundle ?? noBundle)\n"
     }
 
     private static func rememberFailure(head: String, pin: String) {
         let url = Paths.logs.appendingPathComponent(triedName)
-        try? "\(head) \(pin) \(ISO8601DateFormatter().string(from: Date()))\n".write(to: url, atomically: true, encoding: .utf8)
+        try? triedRecord(head: head, pin: pin, bundle: HermesSeed.bundledCommit())
+            .write(to: url, atomically: true, encoding: .utf8)
     }
 
     private static func forgetFailure() {
@@ -978,6 +1005,11 @@ enum HermesUpgrade {
         }
 
         let started = Date()
+        // A refresh rewrites files inside hermes-agent/; laying the bundle
+        // (reseed-hermes.sh) puts a different directory there. The inode says
+        // which happened, so the receipt never claims ".venv untouched" about
+        // a venv that was replaced.
+        let inodeBefore = inode(agent)
         let r = runInstaller(installer, home: home, timeout: installerTimeout, onLine: { line in
             let t = line.trimmingCharacters(in: .whitespaces)
             if t.hasPrefix("✓") || t.hasPrefix("✗") || t.hasPrefix("›") { onLine?(t) }
@@ -990,8 +1022,13 @@ enum HermesUpgrade {
         let runnable = fm.isExecutableFile(atPath: hermesBin)
         if r.status == 0, !r.timedOut, !cancelled, after == to, runnable {
             forgetFailure()
+            let laid = inodeBefore != nil && inode(agent) != inodeBefore
             return Outcome(moved: true,
-                           line: "hermes upgrade: refreshed the seed at \(agent.path) from \(HermesPin.short(from)) "
+                           line: laid
+                               ? "hermes upgrade: laid the Hermes this Memoe carries over the seed at \(agent.path), "
+                                 + "\(HermesPin.short(from)) → \(HermesPin.short(to)), in \(secs)s (code, venv and tool store replaced; "
+                                 + "config, sign-ins, sessions and memories kept)"
+                               : "hermes upgrade: refreshed the seed at \(agent.path) from \(HermesPin.short(from)) "
                                  + "to \(HermesPin.short(to)) in \(secs)s (.venv untouched)",
                            notify: .always)
         }
@@ -1013,6 +1050,11 @@ enum HermesUpgrade {
                        line: "hermes upgrade: FAILED to refresh the seed at \(agent.path) to \(HermesPin.short(to)) — \(why); "
                              + state + " (details: \(Paths.logs.appendingPathComponent("install-hermes.log").path))",
                        notify: after == from ? .once("failed-seed \(from) \(to)", banner: true) : .always)
+    }
+
+    static func inode(_ url: URL) -> UInt64? {
+        var st = stat()
+        return lstat(url.path, &st) == 0 ? UInt64(st.st_ino) : nil
     }
 
     static func installerReason(_ output: String) -> String {
@@ -1172,7 +1214,32 @@ enum HermesUpgrade {
         moved || now != from
     }
 
+    /// How long a launch waits for the conversation to go quiet before it
+    /// starts moving Hermes, and again before it restarts the gateway onto
+    /// the moved tree. Past the first, the move waits for the next launch;
+    /// past the second the restart happens anyway, because the files under
+    /// the running gateway have already changed and every turn on it is at
+    /// risk until it re-reads them.
+    static var idleWait: TimeInterval {
+        TestHooks.env("MOE_HERMES_IDLE_WAIT").flatMap(Double.init) ?? 600
+    }
+
+    /// Polls `busy` (read on the main thread, where the conversation lives)
+    /// until it is false or `limit` passes. True when it went quiet.
+    static func waitForQuiet(_ busy: @escaping @MainActor () -> Bool, limit: TimeInterval,
+                             every: TimeInterval = 2) -> Bool {
+        let deadline = Date().addingTimeInterval(limit)
+        while true {
+            if quitting { return false }
+            let now = DispatchQueue.main.sync { MainActor.assumeIsolated { busy() } }
+            if !now { return true }
+            if Date() >= deadline { return false }
+            Thread.sleep(forTimeInterval: every)
+        }
+    }
+
     static func checkAtLaunch(gatewayUp: @escaping (@escaping (Bool, String) -> Void) -> Void,
+                              busy: @escaping @MainActor () -> Bool = { false },
                               reload: @escaping (String) -> Void) {
         queue.async {
             guard !running else { return }
@@ -1195,11 +1262,29 @@ enum HermesUpgrade {
                 return
             }
             Log.write(decision.line + " — once Moe's own gateway is up")
+            // A seed whose pin changes what the venv contains is not refreshed
+            // but replaced by the seed inside this app (reseed-hermes.sh, via
+            // the installer). Said here, because decision.line describes the
+            // refresh, and the log should say what is about to happen.
+            if isSeed, HermesSeed.bundledCommit() == move.to,
+               bundleWouldBeLaid(home: home, pin: move.to, installer: installer) {
+                Log.write("hermes upgrade: \(HermesPin.short(move.from)) → \(HermesPin.short(move.to)) changes what the venv contains; "
+                          + "the Hermes this Memoe carries will be laid instead (config, sign-ins, sessions and memories are kept)")
+            }
             DispatchQueue.main.async {
                 gatewayUp { ok, why in
                     queue.async {
                         guard ok, !quitting else {
                             Log.write("hermes upgrade: not moving Hermes this launch — \(quitting ? "Moe is quitting" : why)")
+                            running = false
+                            return
+                        }
+                        // Never under a turn: the move rewrites (or replaces)
+                        // the tree the running gateway imports from, and the
+                        // restart afterwards ends whatever it is doing.
+                        guard waitForQuiet(busy, limit: idleWait) else {
+                            Log.write("hermes upgrade: not moving Hermes this launch — "
+                                      + (quitting ? "Moe is quitting" : "a conversation stayed busy for \(Int(idleWait))s; the next launch tries again"))
                             running = false
                             return
                         }
@@ -1215,6 +1300,11 @@ enum HermesUpgrade {
                                 : "the Hermes move failed but left \(now.map(HermesPin.short) ?? "an unreadable tree") on disk, "
                                   + "not the \(HermesPin.short(move.from)) the gateway booted on"
                             if !outcome.moved { Log.write("hermes upgrade: reloading the gateway — " + why) }
+                            // A turn that started while the installer ran
+                            // finishes first, within the same bound.
+                            if !waitForQuiet(busy, limit: idleWait) && !quitting {
+                                Log.write("hermes upgrade: a conversation is still busy after \(Int(idleWait))s; restarting the gateway anyway — the tree under it has changed")
+                            }
                             DispatchQueue.main.async { reload(why) }
                         }
                         running = false

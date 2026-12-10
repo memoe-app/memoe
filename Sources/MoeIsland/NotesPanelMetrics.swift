@@ -39,11 +39,15 @@ public enum NotesPanel {
         public var delivery: String
         /// The "Open notes" pill at the foot.
         public var hasOpenButton: Bool
+        /// The sharing strip (docs/MEETING-SHARING.md §5.2): its line, and
+        /// whether its row of buttons is drawn under it. Nil: no strip.
+        public var share: String?
+        public var shareButtons: Bool
 
         public init(title: String = "", summary: String = "",
                     decisions: [String] = [], actionItems: [String] = [],
                     audioNote: String? = nil, delivery: String = "",
-                    hasOpenButton: Bool = false) {
+                    hasOpenButton: Bool = false, share: String? = nil, shareButtons: Bool = false) {
             self.title = title
             self.summary = summary
             self.decisions = decisions
@@ -51,6 +55,8 @@ public enum NotesPanel {
             self.audioNote = audioNote
             self.delivery = delivery
             self.hasOpenButton = hasOpenButton
+            self.share = share
+            self.shareButtons = shareButtons
         }
     }
 
@@ -89,6 +95,8 @@ public enum NotesPanel {
         public static let footLineLimit = 3
         public static let pill = 21.0               // 9/10.5 pt glyphs + 4 pt padding either side
         public static let hint = 11.0               // the overflow cue, an 8 pt small-caps row
+        public static let shareLine = 14.0          // the sharing strip's line, 11 pt
+        public static let shareLineLimit = 2
 
         // The scrolling body.
         public static let bodyGap = 10.0            // VStack(spacing: 10)
@@ -170,6 +178,12 @@ public enum NotesPanel {
             // A rule and a paragraph, each its own child of the VStack.
             h += Metric.blockGap + Metric.rule + Metric.blockGap
                  + Double(lines) * Metric.footLine
+        }
+        if let share = n.share {
+            // A rule, the line, and the row of pills under it when there is one.
+            let lines = min(wraps(share, width: 400, size: 11, serif: false), Metric.shareLineLimit)
+            h += Metric.blockGap + Metric.rule + Metric.blockGap + Double(lines) * Metric.shareLine
+            if n.shareButtons { h += Metric.blockGap + Metric.pill }
         }
         if n.hasOpenButton { h += Metric.blockGap + Metric.pill }
         return h

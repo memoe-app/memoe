@@ -50,7 +50,10 @@ struct NoProgressTests {
     @Test func keepalivesAloneEndTheTurnAfterFiveMinutes() async throws {
         let (brain, events) = try Self.brain()
         let start = Date().addingTimeInterval(-360)
-        brain.holdStreamForTesting(Self.keepalive, startedAt: start)
+        // Already sent again once: a first try that hears nothing from the
+        // model is re-sent at 90 s (`FirstAnswer`, FirstAnswerWiringTests),
+        // and it is the second that the stall ends.
+        brain.holdStreamForTesting(Self.keepalive, startedAt: start, retried: true)
         for _ in 0..<12 { brain.feedHeldStreamForTesting(Self.keepalive) }
         let stillGoing = brain.stallCheckForTesting(at: Date())
         try await Self.settle()

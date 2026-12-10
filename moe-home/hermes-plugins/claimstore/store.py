@@ -933,16 +933,24 @@ class ClaimStore(object):
         except OSError:
             return []
 
-    @staticmethod
-    def _decode(line: str) -> Optional[Dict[str, Any]]:
+    @classmethod
+    def _decode(cls, line: str) -> Optional[Dict[str, Any]]:
         try:
             record = json.loads(line)
         except ValueError:
             # A torn or hand-mangled line. Skip it; a later refresh sees the
             # completed write. Never abort the replay over one line.
             return None
-        if not isinstance(record, dict):
+        return cls._decode_object(record)
+
+    @staticmethod
+    def _decode_object(obj: Any) -> Optional[Dict[str, Any]]:
+        """One parsed line to this store's record shape. Works on a shallow
+        copy: the parsed line may be ledgercache's, shared with every other
+        reader in the process, and must not gain ``_at`` under them."""
+        if not isinstance(obj, dict):
             return None
+        record = dict(obj)
         for field in ("id", "kind", "at", "device"):
             if not isinstance(record.get(field), str) or not record[field]:
                 return None
@@ -960,6 +968,12 @@ class ClaimStore(object):
 
     @classmethod
     def _read_file(cls, path: Path) -> List[Dict[str, Any]]:
+        lib = _moeledger()
+        cache = getattr(lib, "ledgercache", None) if lib is not None else None
+        if cache is not None:
+            # Parsed once per process; only decoded here (ledgercache).
+            return [d for d in (cls._decode_object(o) for o in cache.objects(path))
+                    if d is not None]
         try:
             raw = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -996,15 +1010,25 @@ class ClaimStore(object):
         if self._loaded and signature == {k: v["stat"] for k, v in self._files.items()}:
             return False
 
+        # Only the files that changed are read again, and of those only what
+        # was appended (moeledger's ledgercache, when the sibling is here):
+        # on the owner's away machine every append re-read all 190 MB of the
+        # ledger into this store's own copy — ledgercache's docstring has the
+        # measurement. The sort below still runs over everything; it is the
+        # parse that cost seconds.
         seen: Set[str] = set()
         records: List[Dict[str, Any]] = []
         fresh: Dict[str, Dict[str, Any]] = {}
         for path in files:
             if path.name not in signature:
                 continue
-            parsed = self._read_file(path)
-            fresh[path.name] = {"stat": signature[path.name], "records": parsed}
-            for record in parsed:
+            held = self._files.get(path.name)
+            if held is not None and held["stat"] == signature[path.name]:
+                entry = dict(held)
+            else:
+                entry = self._refresh_file(path, held, signature[path.name])
+            fresh[path.name] = entry
+            for record in entry["records"]:
                 if record["id"] in seen:
                     continue
                 seen.add(record["id"])
@@ -1016,6 +1040,19 @@ class ClaimStore(object):
         self._generation += 1
         self.full_reads += 1
         return True
+
+    def _refresh_file(self, path: Path, held: Optional[Dict[str, Any]],
+                      stat: Tuple[int, int]) -> Dict[str, Any]:
+        """One changed file's records, and where to resume next time."""
+        lib = _moeledger()
+        cache = getattr(lib, "ledgercache", None) if lib is not None else None
+        if cache is None:
+            return {"stat": stat, "records": self._read_file(path)}
+        epoch, total, new, restarted = cache.objects_since(
+            path, held.get("epoch") if held else None, held.get("seen", 0) if held else 0)
+        decoded = [d for d in (self._decode_object(o) for o in new) if d is not None]
+        parsed = decoded if restarted or held is None else held["records"] + decoded
+        return {"stat": stat, "records": parsed, "epoch": epoch, "seen": total}
 
     def records(self) -> List[Dict[str, Any]]:
         """Every readable record from every device, in ledger order."""
@@ -1215,6 +1252,11 @@ class ClaimStore(object):
             self._loaded = False
             return
         entry["records"].append(decoded)
+        # Folded in by hand, so the count of the file's lines this entry has
+        # decoded no longer says where to resume: someone else may have
+        # appended in between. The next refresh of this file decodes it from
+        # its first line again (ledgercache still parses nothing twice).
+        entry.pop("epoch", None)
         try:
             st = self.path.stat()
             entry["stat"] = (st.st_size, st.st_mtime_ns)

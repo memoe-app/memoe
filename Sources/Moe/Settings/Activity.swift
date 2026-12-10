@@ -442,6 +442,16 @@ enum Activity {
     /// incident, because it is a thing that did not finish; never folded
     /// away as upkeep, because it was somebody's question.
     static func event(stall: TurnStalls.Entry) -> Event {
+        if stall.wasRetried {
+            return Event(id: "stall:\(Int(stall.at.timeIntervalSince1970))",
+                         at: stall.at,
+                         kind: .incident,
+                         title: "Moe asked again",
+                         detail: "No answer had started after \(TurnProgress.clock(TimeInterval(stall.quietSeconds))), "
+                            + "so Moe sent your message again.",
+                         note: "The chat said so while it happened.",
+                         thread: stall.thread)
+        }
         let minutes = max(1, stall.quietSeconds / 60)
         let span = minutes == 1 ? "a minute" : "\(minutes) minutes"
         return Event(id: "stall:\(Int(stall.at.timeIntervalSince1970))",

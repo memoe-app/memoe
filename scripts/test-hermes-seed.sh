@@ -234,6 +234,15 @@ else
   sed 's/^/      /' "$SCRATCH/out.log" | tail -5
 fi
 
+make_src "$SRC"
+printf '# a ticker slug is not a key: ``sk-hynix-earnings-2026-12-04``\n' > "$SRC/agent/slug.py"; commit_src "$SRC"
+if stage "$SRC"; then
+  ok "a hyphenated slug that starts sk- is not treated as a key"
+else
+  bad "the gate fired on a word slug — Hermes v1's redaction docstring trips it"
+  sed 's/^/      /' "$SCRATCH/out.log" | tail -5
+fi
+
 echo "5. what cannot become a seed is refused before anything is touched"
 make_src "$SRC"
 if FAKE_VENV_HOME=/opt/homebrew/opt/python@3.14/bin stage "$SRC"; then

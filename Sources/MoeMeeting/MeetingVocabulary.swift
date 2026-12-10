@@ -21,11 +21,30 @@ public enum MeetingVocabulary {
     ]
 
     /// At most `limit` terms, invite names first: full names, then each part
-    /// of them, then the title's own words, then names the owner gave voices.
-    /// Nothing from an email address — a local part is not how anyone says
-    /// a name.
+    /// of them, then the owner's own name, then the title's own words, then
+    /// the names the owner gave voices — only those the invite backs up.
+    ///
+    /// An invitee with no display name is named from their address the way
+    /// speaker naming already does it (`MeetingAttendee.displayName`:
+    /// `dan.levy@…` → "Dan Levy", and never a role address like `hello@`).
+    /// On 2026-12-07 a stand-up whose invite was nothing but addresses gave
+    /// the recogniser and the cleanup one usable term, a word from the
+    /// title, while the same addresses gave speaker naming four first names.
+    ///
+    /// The owner is in every meeting they record, and their name is said in
+    /// most of them; with it missing, the stand-up's "surely" stood where
+    /// their name was spoken five times.
+    ///
+    /// A remembered voice joins only when this invite names it too. The book
+    /// holds everyone the owner ever named, and a name boosted into a call
+    /// that person is not in becomes a word: on 2026-12-07 one such name
+    /// replaced "closing", "scoping", "columns" and "cousins" — six times in
+    /// one call, against none heard by another notetaker. A voice matched
+    /// in this meeting, or a name read off the call's own roster, is the
+    /// other corroboration, and arrives with those (docs/MEETING-ACCURACY.md).
     public static func terms(attendees: [MeetingAttendee], eventTitle: String?,
-                             known: [String] = [], limit: Int = 60) -> [String] {
+                             known: [String] = [], owner: String? = nil,
+                             limit: Int = 60) -> [String] {
         var out: [String] = []
         var seen = Set<String>()
         func add(_ raw: String) {
@@ -34,9 +53,16 @@ public enum MeetingVocabulary {
                   !t.contains("@"), seen.insert(t.lowercased()).inserted else { return }
             out.append(t)
         }
-        let names = attendees.compactMap { $0.name.flatMap(SpeakerNameBook.clean) }
+        func parts(_ name: String) -> [String] {
+            name.split(separator: " ").map(String.init).filter { $0.count >= 3 }
+        }
+        let names = attendees.compactMap(\.displayName)
         for name in names { add(name) }
-        for name in names { for part in name.split(separator: " ") where part.count >= 3 { add(String(part)) } }
+        for name in names { for part in parts(name) { add(part) } }
+        if let owner = owner.flatMap(SpeakerNameBook.clean) {
+            add(owner)
+            for part in parts(owner) { add(part) }
+        }
         for word in (eventTitle ?? "").split(whereSeparator: { $0.isWhitespace || "/|:·,()[]".contains($0) }) {
             let w = String(word)
             // Capitalised words only: in a title those are the names —
@@ -44,7 +70,15 @@ public enum MeetingVocabulary {
             guard let first = w.first, first.isUppercase, !generic.contains(w.lowercased()) else { continue }
             add(w)
         }
-        for name in known { add(name) }
+        // Every part of a remembered name must be on the invite (or be the
+        // owner's): "Brisa" with "Brisa Tolm" invited, yes; a name nobody
+        // invited, no.
+        let invited = Set((names + [owner].compactMap { $0 }).flatMap(parts).map { $0.lowercased() })
+        for name in known {
+            let p = parts(name).map { $0.lowercased() }
+            guard !p.isEmpty, p.allSatisfy(invited.contains) else { continue }
+            add(name)
+        }
         return Array(out.prefix(limit))
     }
 }

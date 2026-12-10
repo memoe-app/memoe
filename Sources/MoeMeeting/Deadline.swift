@@ -25,14 +25,17 @@ import Foundation
 public enum MeetingFinishBudget {
     /// Model load + the summary's own 180 s ceiling + slack.
     public static let base: Double = 240
-    /// Three times the measured 0.03× realtime diarization.
-    public static let perRecordedSecond: Double = 0.1
+    /// Three times the measured 0.03× realtime diarization, plus the
+    /// after-call pass: the whole of each of the two streams read again,
+    /// each allowed `MeetingTranscriber.afterCallSeconds` (0.05× realtime;
+    /// measured 0.024× per stream in a debug build on the owner's Mac).
+    public static let perRecordedSecond: Double = 0.2
     /// However long the recording, an hour of waiting is past the point
     /// where this is a hang detector — and an hour still covers ten hours
     /// of diarization at the measured rate.
     public static let ceiling: Double = 3600
 
-    /// 10 min of meeting → 5 min; 1 h → 10 min; 2 h → 16 min.
+    /// 10 min of meeting → 6 min; 1 h → 16 min; 2 h → 28 min.
     ///
     /// `duration` comes from `recorder.elapsed`, a clock difference: a
     /// negative, a NaN or an infinity must give the base rather than a

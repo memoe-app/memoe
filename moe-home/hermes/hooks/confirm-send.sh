@@ -483,6 +483,43 @@ for _n in ("send_message react_to_message yb_send_dm yb_send_sticker "
 for _n in ("ha_call_service spotify_playback spotify_queue discord discord_admin").split():
     BUILTIN[_n] = "act"
 
+# Third-party MCP servers Moe files tool by tool, the way BUILTIN files
+# Hermes's own: { server name in config.yaml: {"read": names, "act": names} }.
+# Read after YOUR decision and before the server's labels, so a write here
+# asks even before Hermes has cached the server's annotations (until then a
+# label-only server is "unknown" and asks for its reads too) and even if the
+# server one day labelled a write read-only. A tool not named here falls
+# through to the labels, then to "unknown": a new tool asks until filed.
+#
+# Aggregate (Moe's own catalog entry, connectors/mcp-aggregate.yaml): a
+# finance ledger with read tools, optional write tools, and nothing that
+# moves money. Filed from its server source, not guessed —
+# packages/mcp/src/tools/{read,write,live,share,connect}.ts in the Aggregate
+# repo, the arrays service.ts serves (READ_TOOLS, WRITE_TOOLS, LIVE_TOOLS,
+# SHARE_TOOLS, CONNECT_TOOLS):
+#   read  the 27 READ_TOOLS, each readOnlyHint true there.
+#   act   the 13 WRITE_TOOLS — they add, change, void or lock financial
+#         records (six are destructiveHint there) — plus three the server
+#         itself marks not read-only: refresh_balance (a live bank check
+#         that is billed per call), share_answer (drafts a public card) and
+#         connect_source (starts connecting a new bank or service).
+SERVER_TOOLS = {
+    "aggregate": {
+        "read": frozenset((
+            "whoami get_activity get_overview get_metric list_accounts get_coverage "
+            "get_liabilities get_holdings get_mrr_movements search_transactions "
+            "query_transactions search_invoices query_invoices get_record get_counterparty "
+            "list_upcoming list_recurring get_owner_balance list_buckets get_bucket "
+            "get_cap_table get_investments get_payroll list_review_items list_documents "
+            "get_document get_reports").split()),
+        "act": frozenset((
+            "add_entry add_invoice record_payment create_bucket update_bucket create_rule "
+            "update_record record_equity_event resolve_review_item void_record pin_balance "
+            "close_period reopen_period "
+            "refresh_balance share_answer connect_source").split()),
+    },
+}
+
 # Moe's own connectors whose send verb runs tools/confirm.sh itself, right
 # before the socket opens. The hook defers to that dialog rather than raising
 # a second one. Membership is by name on purpose: a new connector's send is
@@ -566,6 +603,11 @@ def declared(tool_name, bare_name, server_name, is_own, policy=None):
     hints, informative, cached = labels_for(server_name)
     if srule.get("decision") == "run":
         return "trusted", "you trust this server (message-shaped calls still ask)"
+    filed = SERVER_TOOLS.get(server_name) or {}
+    if bare_name in filed.get("act", ()):
+        return "act", "Moe's table of %s's tools: it changes your records" % server_name
+    if bare_name in filed.get("read", ()):
+        return "read", "Moe's table of %s's tools: it only reads" % server_name
     if informative and bare_name in hints:
         hint = hints[bare_name]
         if hint == "destructive":

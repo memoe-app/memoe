@@ -32,7 +32,11 @@ final class NotchIsland {
     /// Whether `window` is the island's own panel (Esc in it may stop Moe).
     func owns(_ window: NSWindow?) -> Bool { window != nil && window === panel }
     private var hosting: IslandHostingView?
-    private(set) var presentation: Presentation = .hidden
+    private(set) var presentation: Presentation = .hidden {
+        // The end-of-meeting strip is drawn only in the open panel: its
+        // countdown runs only while that is on screen.
+        didSet { conductor.meetingShareStrip(.island, seen: presentation.isOpen) }
+    }
     /// The draft in the ask field, held out here rather than in the view's
     /// `@State`, because the clock that folds a self-opened panel has to know
     /// whether something is half-typed — §7.
@@ -174,7 +178,9 @@ final class NotchIsland {
         // had gone.
         bannerObserver = Publishers.CombineLatest3(
             conductor.$pendingNudge.removeDuplicates(),
-            conductor.$meetingOffer.map { $0 != nil }.removeDuplicates(),
+            conductor.$meetingOffer.map { $0 != nil }
+                .combineLatest(conductor.$meetingStartAsk.map { $0 != nil })
+                .map { $0 || $1 }.removeDuplicates(),
             AccessibilityWatch.shared.$granted.removeDuplicates())
             .dropFirst()
             .receive(on: RunLoop.main)

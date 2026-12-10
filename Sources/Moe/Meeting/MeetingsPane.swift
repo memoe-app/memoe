@@ -49,6 +49,18 @@ struct MeetingsPane: View {
         // The pane draws its own header now.
         .onAppear(perform: reload)
         .onChange(of: conductor.meeting) { _, _ in reload() }
+        // The notes panel's Edit opens that meeting; its page opens the sheet.
+        .onAppear { openAskedMeeting() }
+        .onChange(of: conductor.meetingShareEditFolder) { _, _ in openAskedMeeting() }
+    }
+
+    private func openAskedMeeting() {
+        guard posed == nil, let asked = conductor.meetingShareEditFolder else { return }
+        reload()
+        let path = URL(fileURLWithPath: asked).standardizedFileURL.path
+        if let hit = past.first(where: { URL(fileURLWithPath: $0.folder).standardizedFileURL.path == path }) {
+            openFolder = hit.folder
+        }
     }
 
     // MARK: - The list
@@ -78,6 +90,7 @@ struct MeetingsPane: View {
                             .foregroundStyle(Theme.warn)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    SharedWithMeSection(conductor: conductor)
                     meetingList
                     MeetingAdvanced(conductor: conductor)
                 }
@@ -122,7 +135,7 @@ struct MeetingsPane: View {
     }
 
     private var startButton: some View {
-        Button { conductor.requestMeeting() } label: {
+        Button { conductor.requestMeeting(from: .page) } label: {
             Text(conductor.meeting.isRecording ? "Stop" : "Start meeting")
                 .font(Theme.Typo.ui(12, weight: .semibold))
                 .foregroundStyle(Theme.onAccent)
@@ -247,6 +260,10 @@ struct MeetingsPane: View {
                 .toggleStyle(.switch)
                 .font(Theme.Typo.ui(12))
                 .padding(.top, Theme.Space.tight)
+            Text(MeetingStart.askDetail)
+                .font(Theme.Typo.ui(11))
+                .foregroundStyle(Theme.ink3)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(Theme.Space.cosy)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -447,12 +464,17 @@ private struct MeetingDetail: View {
     @State private var myNotesOpen = false
     @State private var peopleOpen = false
     @State private var confirmingDelete = false
+    @State private var sharing = false
+    /// Bumped after a share so "Shared with" reads its file again.
+    @State private var shareGeneration = 0
     /// Items whose Reminder is being created. `record` is a value read off
     /// disk, so it still says `reminded == false` until the reload lands —
     /// without this a second click on the same box makes a second Reminder.
     @State private var ticking: Set<Int> = []
     /// The voice whose name is being typed by hand, and what has been typed.
     @State private var typingFor: Int?
+    /// The voice whose "Remember their voice…" consent line is open.
+    @State private var consentingFor: Int?
     @State private var typed = ""
     /// Voices whose rename is still being written to disk.
     @State private var renaming: Set<Int> = []
@@ -485,12 +507,25 @@ private struct MeetingDetail: View {
 
     private var folder: URL { URL(fileURLWithPath: record.folder, isDirectory: true) }
 
+    private func openShareIfAsked() {
+        guard !isPosed, let asked = conductor.meetingShareEditFolder,
+              URL(fileURLWithPath: asked).standardizedFileURL.path == folder.standardizedFileURL.path else { return }
+        conductor.meetingShareEditFolder = nil
+        sharing = true
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             header
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Space.roomy) {
                     title
+                    if !isPosed {
+                        ParkedSharesNotice(folder: folder,
+                                           generation: shareGeneration * 1000 + conductor.meetingSharesParked,
+                                           share: { sharing = true })
+                        MeetingSharedWith(folder: folder, generation: shareGeneration)
+                    }
                     audioNotes
                     summary
                     writeNotes
@@ -518,6 +553,14 @@ private struct MeetingDetail: View {
             let record = record
             notesOffered = await Task.detached { MeetingNotesWriter.isOffered(for: record) }.value
         }
+        .sheet(isPresented: $sharing) {
+            MeetingShareSheet(conductor: conductor, record: record,
+                              close: { sharing = false; shareGeneration += 1 },
+                              onShared: { shareGeneration += 1 })
+        }
+        // The notes panel's Edit: this meeting's share sheet, once.
+        .onAppear { openShareIfAsked() }
+        .onChange(of: conductor.meetingShareEditFolder) { _, _ in openShareIfAsked() }
         .confirmationDialog("Delete this meeting?", isPresented: $confirmingDelete) {
             Button("Delete", role: .destructive) {
                 conductor.deleteMeeting(folder: folder)
@@ -619,6 +662,10 @@ private struct MeetingDetail: View {
 
                 Spacer()
 
+                if record.notes != nil {
+                    PaneButton(title: "Share…", symbol: "person.badge.plus") { sharing = true }
+                        .help("Send these notes to someone, once or every time")
+                }
                 PaneButton(title: "Ask Moe about this", symbol: "bubble.left", prominent: true) {
                     conductor.askAboutMeeting(record)
                 }
@@ -1046,6 +1093,21 @@ private struct MeetingDetail: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
+                // A phone call, and the Mac's call history has one call that
+                // fits it. Offered, never set: the history says a call
+                // happened, not whose voice this is.
+                if let caller = callerOffer {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("A phone call — your call history has one with **\(caller.name)** at this time.")
+                            .font(Theme.Typo.ui(12))
+                            .foregroundStyle(Theme.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: Theme.Space.small)
+                        Button("Name the caller \(caller.name)") { rename(caller.speaker, to: caller.name) }
+                            .disabled(renaming.contains(caller.speaker))
+                    }
+                }
+
                 ForEach(voices, id: \.speaker) { entry in
                     VStack(alignment: .leading, spacing: Theme.Space.snug) {
                         HStack {
@@ -1056,6 +1118,25 @@ private struct MeetingDetail: View {
                                 Text("recognised by voice")
                                     .font(Theme.Typo.ui(11))
                                     .foregroundStyle(Theme.ink3)
+                            }
+                            if entry.source == .platform, entry.name != nil {
+                                Text("from the call")
+                                    .font(Theme.Typo.ui(11))
+                                    .foregroundStyle(Theme.ink3)
+                            }
+                            // In a room or on a phone call: a voice is kept
+                            // for next time only with its owner's OK.
+                            if let name = entry.name, record.place?.isOneMicrophone == true,
+                               record.voiceprints?.contains(where: { $0.speaker == entry.speaker }) == true {
+                                if record.voicesConsented.contains(entry.speaker) {
+                                    Text("voice remembered on this Mac")
+                                        .font(Theme.Typo.ui(11))
+                                        .foregroundStyle(Theme.ink3)
+                                } else {
+                                    Button("Remember \(name)'s voice…") { consentingFor = entry.speaker }
+                                        .buttonStyle(.link)
+                                        .font(Theme.Typo.ui(11))
+                                }
                             }
                             Spacer(minLength: Theme.Space.small)
                             Menu(entry.name == nil ? "Give this voice a name" : "Change") {
@@ -1077,6 +1158,18 @@ private struct MeetingDetail: View {
                             }
                             .fixedSize()
                             .disabled(renaming.contains(entry.speaker))
+                        }
+                        if consentingFor == entry.speaker, let name = entry.name {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text("Only if \(name) agreed. Moe keeps their voice on this Mac, so it can name them in your next meeting. Forget it any time in Settings › Meetings.")
+                                    .font(Theme.Typo.ui(11))
+                                    .foregroundStyle(Theme.ink2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: Theme.Space.small)
+                                Button("\(name) agreed") { consent(entry.speaker) }
+                                Button("Cancel") { consentingFor = nil }
+                            }
+                            .font(Theme.Typo.ui(12))
                         }
                         if typingFor == entry.speaker {
                             HStack {
@@ -1105,6 +1198,16 @@ private struct MeetingDetail: View {
             }
             }
         }
+    }
+
+    /// The caller from the call history, for the one voice that is not
+    /// the person's — and only while that voice has no name and the name
+    /// is on no other voice.
+    private var callerOffer: (speaker: Int, name: String)? {
+        guard record.place == .phone, let name = record.callerSuggestion,
+              voices.count == 1, let only = voices.first, only.name == nil,
+              !voices.contains(where: { $0.name == name }) else { return nil }
+        return (only.speaker, name)
     }
 
     /// "Eli, Justin · 2 voices without a name"
@@ -1137,6 +1240,17 @@ private struct MeetingDetail: View {
             out.append(name)
         }
         return out
+    }
+
+    private func consent(_ speaker: Int) {
+        consentingFor = nil
+        guard !renaming.contains(speaker) else { return }
+        renaming.insert(speaker)
+        Task {
+            _ = await Conductor.consentToVoice(in: record, speaker: speaker)
+            renaming.remove(speaker)
+            onChanged()
+        }
     }
 
     private func saveTyped(_ speaker: Int) {

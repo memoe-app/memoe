@@ -72,6 +72,7 @@
 #   the comparison below accepts a pure line-ending difference and only that.
 #   bc7d807e → af69bf56 is 9 paths: 7 modified, 2 deleted, no uv.lock.
 set -u
+unset CDPATH   # an exported CDPATH makes `cd` print, and $(cd … && pwd) then reads two paths
 
 # The files whose change means "the venv's contents change", so this route
 # refuses (exit 3). **The only copy of the list.** reseed-hermes.sh --needed

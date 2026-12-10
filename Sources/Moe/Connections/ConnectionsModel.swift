@@ -115,6 +115,10 @@ struct Connection: Identifiable, Equatable {
     /// retried, and the message saying so used to name a button that a
     /// not-connected row did not have.
     var cleanupPending: Bool = false
+    /// A Mac source macOS has never been asked about (its status said
+    /// "not-asked:"). Off, not broken: its button is "Turn on", which shows
+    /// Memoe's card and then the one macOS sheet (`MacAccessAsk`).
+    var askFirst: Bool = false
 
     /// Moe's own email address, for the Email row's Copy button (slice G3):
     /// `name@in.moebot.app`, from `hermes-connections.py`'s `address`. Empty
@@ -474,6 +478,7 @@ enum ConnectionsCatalog {
     /// Its position here only matters on a Mac with no broker row at all —
     /// swapping the two Gmail entries changes nothing a person sees.
     static let popular = [
+        "mcp/aggregate",
         "composio/gmail", "mac/gmail", "composio/googlecalendar", "composio/googledrive",
         "composio/outlook", "platform/whatsapp", "platform/telegram",
         "composio/notion", "mcp/notion", "composio/dropbox", "mcp/dropbox",
@@ -482,6 +487,18 @@ enum ConnectionsCatalog {
         "composio/zoom", "composio/instagram", "composio/linkedin", "composio/reddit",
         "composio/discord", "composio/canva", "composio/splitwise", "composio/ynab",
     ]
+
+    /// Rows that lead the Popular shelf whatever the ranking says, in this
+    /// order. The owner asked on 2026-12-09 for Aggregate — his own finance
+    /// server, a Moe catalog entry (`connectors/mcp-aggregate.yaml`) — to be
+    /// the first card, above Google. The ranking cannot put it there: it
+    /// scores Composio's services on a 0–100 scale Aggregate is not on, and
+    /// Gmail and Google Calendar sit at the top of it. So this is an explicit
+    /// pin applied after the sort, not a made-up score, and it moves nothing
+    /// else: the Google three still lead everything after it, in their order
+    /// (`firstGoogle`, docs/DEFAULTS.md row 34), and the Mac's four still
+    /// come before the shelf.
+    static let pinnedPopular = ["mcp/aggregate"]
 
     /// The popular ones at work, shown under `popular`. Same rule: the
     /// broker's row leads its pair.
@@ -518,7 +535,8 @@ enum ConnectionsCatalog {
     /// (Messages, the other Mac sources, the shelves below) stays in the
     /// list under them. An explicit order rather than a reshuffle of
     /// `popular`: `Sections.macFirst` takes these four out of "Your Mac" in
-    /// this order, `popular` already leads with the Google three, and
+    /// this order, `popular` leads with the Google three (after the one
+    /// pinned row, `pinnedPopular`), and
     /// `Sections.inOrder` is the one place the screen's order is written.
     ///
     /// `mac/contacts` was listed here for a day it had no row, and the
@@ -681,8 +699,8 @@ enum ConnectionsCatalog {
             mac.filter { !ConnectionsCatalog.firstMac.contains($0.id) }
         }
         /// Every listed row in the order the Connections screen draws it:
-        /// what needs you, yours, the Mac's four, Google (the head of
-        /// `popular`), then everything else. `searchOnly` is never drawn.
+        /// what needs you, yours, the Mac's four, Popular (Aggregate, then
+        /// Google at its head), then everything else. `searchOnly` is never drawn.
         var inOrder: [Connection] {
             attention + connected + macFirst + popular + macMore + work + rest + advanced
         }
@@ -866,6 +884,10 @@ enum ConnectionsCatalog {
             return a.label.localizedCaseInsensitiveCompare(b.label) == .orderedAscending
         } }
         g.popular.sort(by: ranked(popular))
+        // The pinned rows, ahead of the sorted rest (`pinnedPopular`). A
+        // stable move: everything else keeps the order the ranking gave it.
+        let pinned = pinnedPopular.compactMap { id in g.popular.first { $0.id == id } }
+        g.popular = pinned + g.popular.filter { !pinnedPopular.contains($0.id) }
         g.work.sort(by: ranked(work))
         // One card per name on a shelf. Where two routes to one brand both
         // exist (Notion's own server and Composio's), the one listed first
@@ -1245,6 +1267,40 @@ enum ConnectionsCatalog {
         emailRow.address = addresses["platform/moemail"] ?? ""
         rows.append(emailRow)
 
+        // Text Moe (docs/SMS.md): Memoe's own phone number, `platform/moesms`.
+        // Never `platform/sms`, Hermes's platform for a person's OWN Twilio.
+        // Listed only when the connections script lists it -- that is, only
+        // while Moe's cloud has it switched on -- unlike Email above: until
+        // the number is registered with the carriers there is nothing to offer.
+        if let (smsState, smsDetail) = states["platform/moesms"] {
+            var smsRow = Connection(
+                id: "platform/moesms", kind: .platform, name: "moesms", label: "Text Moe",
+                blurb: "Text Moe from your phone, at Memoe's number. Moe texts back.",
+                authKind: .oneClick, state: smsState, detail: smsDetail, envKeys: [],
+                allowedUsersKey: "", prompts: [:], docs: "", connectName: "platform/moesms",
+                setupScript: "")
+            smsRow.address = addresses["platform/moesms"] ?? ""
+            rows.append(smsRow)
+        }
+        // WhatsApp's consumer agents: `platform/whatsapp_agent`. Not a Hermes
+        // platform -- the cloud reads the agent with the person's own key
+        // (the edge's WhatsApp agent reader) -- so it is not in the catalog,
+        // and is always listed, like LINE: a key to paste, nothing on this
+        // Mac. The blurb carries the one thing a person must hear before they
+        // paste: these chats are not end-to-end encrypted.
+        let (waState, waDetail) = states["platform/whatsapp_agent"] ?? (.notConnected, "")
+        rows.append(Connection(
+            id: "platform/whatsapp_agent", kind: .platform, name: "whatsapp_agent",
+            label: "WhatsApp agent",
+            blurb: "Chat with Moe as an agent you make in WhatsApp. Agent chats are not end-to-end encrypted.",
+            authKind: .apiKey, state: waState, detail: waDetail,
+            envKeys: ["WHATSAPP_AGENT_API_KEY"], allowedUsersKey: "",
+            prompts: ["WHATSAPP_AGENT_API_KEY":
+                      "In WhatsApp, make an agent (Settings › Agents), open its chat, tap Chat info "
+                      + "and copy its key. It reaches Moe through Moe's cloud, so sign in to Moe first."],
+            docs: "", connectName: "platform/whatsapp_agent", setupScript: ""))
+
+
         // Spotify is neither a server nor a skill: its own sign-in, kept by
         // the engine (connect.sh spotify). The connections script lists it as auth/spotify.
         let (spState, spDetail) = states["auth/spotify"] ?? (.notConnected, "")
@@ -1266,6 +1322,9 @@ enum ConnectionsCatalog {
         // land there, and a connector saying so should read as a decision
         // here rather than as a string that happened to miss every case.
         case "not-connected": return .notConnected
+        // A Mac source nobody has been asked about yet (MacAccess): off,
+        // never amber. Its button asks, with a card first.
+        case "not-asked": return .notConnected
         default: return .notConnected
         }
     }
@@ -1428,11 +1487,13 @@ enum MacSources {
                 envKeys: [], allowedUsersKey: "", prompts: [:], docs: "", connectName: "",
                 setupScript: spec.setupScript))
         }
-        return Connection(
+        var c = Connection(
             id: "mac/\(spec.key)", kind: .mac, name: spec.key, label: spec.label, blurb: spec.blurb,
             authKind: auth, state: statusLine.isEmpty ? .unavailable : state, detail: detail,
             envKeys: [], allowedUsersKey: "", prompts: [:], docs: "", connectName: spec.connectName,
             setupScript: spec.setupScript, alternates: extras)
+        c.askFirst = prefix == "not-asked" && auth == .macPermission
+        return c
     }
 
     /// One Mac connector's `status` line, or "" when there is no connector
@@ -1689,6 +1750,13 @@ enum ScriptRunner {
         return installed
     }
 
+    /// This app's own binary, when running from a bundle (never a test
+    /// runner's or a bare `swift build` executable).
+    nonisolated static var appExecutable: String? {
+        guard Bundle.main.bundlePath.hasSuffix(".app") else { return nil }
+        return Bundle.main.executablePath
+    }
+
     static func environment(_ extra: [String: String] = [:]) -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         env["HOME"] = env["HOME"] ?? NSHomeDirectory()
@@ -1702,6 +1770,11 @@ enum ScriptRunner {
         // is set — so a hand-run list can never make Calendar vanish from
         // Settings › Background.
         env["MOE_FROM_APP"] = "1"
+        // The Mac connectors ask THIS app about Calendar, Reminders,
+        // Contacts and Notes (`Moe --calendar --status`, `--automation-status`).
+        // Their default is /Applications/Memoe.app, which from Memoe Dev is
+        // a different app with different grants.
+        if env["MOE_BIN"] == nil, let bin = Self.appExecutable { env["MOE_BIN"] = bin }
         // Moe's own Python first: 123 helpers start by `#!/usr/bin/env
         // python3` and their shell scripts say `python3` 183 times more, and
         // whichever Python this Mac has in /usr/local/bin is not one Moe can

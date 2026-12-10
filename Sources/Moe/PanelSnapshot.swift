@@ -348,6 +348,22 @@ enum PanelSnapshot {
                  note: "more notes than the tallest panel holds — the fade and the words that say so",
                  state: notesReady(long: true)),
 
+            Shot(name: "17-notes-share-countdown",
+                 note: "a sharing rule matched: the countdown, Send now, Edit, Cancel",
+                 state: {
+                     var s = notesReady(short: true)
+                     s.meetingSharePending = sharePending(countdown: true)
+                     return s
+                 }()),
+
+            Shot(name: "18-notes-share-ask",
+                 note: "an ask-each-time rule matched: Send and Not this time, no clock",
+                 state: {
+                     var s = notesReady(short: true)
+                     s.meetingSharePending = sharePending(countdown: false)
+                     return s
+                 }()),
+
             // The amber pulse, opened. It is not a meeting state, but it is
             // the one card the panel shows that the person did not ask for,
             // and it sits UNDER the panel's own ✕ and ⌃ — which is how it
@@ -1247,6 +1263,23 @@ enum PanelSnapshot {
     /// the "SCROLL FOR THE REST" line exist for. It is here so that the state
     /// where content is *deliberately* off the bottom can be looked at, the
     /// same way every other state can.
+    /// Invented, like the meeting it goes with: Dan, on a countdown rule.
+    private static func sharePending(countdown: Bool) -> PendingMeetingShare {
+        let dan = PlannedShare(recipient: ShareRecipient(address: "dan@example.com", name: "Dan Ross"),
+                               content: .summaryAndActions, mode: countdown ? .countdown : .ask, ruleID: "r-1")
+        let priya = PlannedShare(recipient: ShareRecipient(address: "priya@example.com", name: "Priya"),
+                                 content: .summary, mode: countdown ? .countdown : .ask, ruleID: "r-2")
+        // Four on the countdown: the strip names two and counts the rest.
+        let ana = PlannedShare(recipient: ShareRecipient(address: "ana@example.com", name: "Ana Li"),
+                               content: .summary, mode: .countdown, ruleID: "r-3")
+        let ben = PlannedShare(recipient: ShareRecipient(address: "ben@example.com", name: "Ben Ode"),
+                               content: .summary, mode: .countdown, ruleID: "r-4")
+        return PendingMeetingShare(folder: URL(fileURLWithPath: "/tmp/panel-snapshot"),
+                                   record: MeetingRecord(startedAt: Date(), durationSeconds: 60, folder: "/tmp/panel-snapshot"),
+                                   shares: countdown ? [dan, priya, ana, ben] : [dan, priya],
+                                   startedAt: Date(timeIntervalSinceNow: -13), countdown: countdown)
+    }
+
     private static func notesReady(short: Bool = false,
                                    long: Bool = false) -> Conductor.SnapshotState {
         var s = Conductor.SnapshotState()

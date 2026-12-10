@@ -331,8 +331,12 @@ struct LiveActionsIntoSummaryTests {
         #expect(brain.lastUser.contains("Send the notes"))
         // …and what it returned is the list: the one it kept, once.
         #expect(out.record.notes?.actionItems.map(\.what) == ["send the notes"])
+        // The notes contract ran on what was saved: an unnamed voice is an
+        // owner nobody is sure of. Revert: drop `NotesContract.enforce` in
+        // `MeetingSummary.write` → no confidence. Red.
+        #expect(out.record.notes?.actionItems.first?.ownerConfidence == .unsure)
         let md = try String(contentsOf: dir.appendingPathComponent("summary.md"), encoding: .utf8)
-        #expect(md.contains("**Speaker 2**: send the notes — by after"))
+        #expect(md.contains("**Someone on the call**: send the notes — by after"))
         #expect(!md.contains("book the follow-up"))
         #expect(!md.contains("not specified"))
     }

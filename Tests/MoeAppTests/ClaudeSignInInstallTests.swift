@@ -153,3 +153,134 @@ struct ClaudeSignInCodePromptTests {
         #expect(ClaudeSignIn.token(in: text, final: false) == tok)
     }
 }
+
+/// The code box no longer waits for the CLI's prompt wording. Twice the
+/// prompt changed shape (bbd2fd4ed) and the box never appeared: the browser
+/// showed a code and the person had nowhere to put it. These feed
+/// `ClaudeSignIn.consume` recorded-shaped output directly — no process, no
+/// browser, never the real `claude setup-token`.
+struct ClaudeSignInCodeBoxTests {
+    /// What the CLI draws before it waits: a docs link (never opened), the
+    /// approval link, and a prompt in words nothing here recognises.
+    static let linkNoPrompt =
+        "See https://docs.example.com/setup-token for help.\r\n"
+        + "Browser didn't open? Use the url below to sign in:\r\n\r\n"
+        + "  \u{1B}[4mhttps://claude.ai/oauth/authorize?code=true&state=rec-1\u{1B}[0m\r\n\r\n"
+        + "\u{1B}[2KEnter\u{1B}[7Gthe\u{1B}[11Gauthorization\u{1B}[25Gvalue\u{1B}[31G›\u{1B}[33G"
+    static let token = "sk-ant-oat01-" + String(repeating: "B", count: 95)
+
+    private final class Tape: @unchecked Sendable {
+        var events: [String] = []
+        var writes: [String] = []
+        func event(_ e: ClaudeSignIn.Event) {
+            switch e {
+            case .url(let u): events.append("url:\(u.host ?? "")")
+            case .codeNeeded: events.append("codeNeeded")
+            case .codeRejected: events.append("codeRejected")
+            case .tokenSeen: events.append("tokenSeen")
+            }
+        }
+    }
+
+    private func feed(_ s: String, _ state: ClaudeSignIn.RunState, _ tape: Tape, now: Date = Date()) {
+        ClaudeSignIn.consume(Data(s.utf8), state: state, now: now,
+                             event: { tape.event($0) }, write: { tape.writes.append($0) })
+    }
+
+    @Test func aLinkWithNoRecognisablePromptStillOffersTheCodeBox() {
+        let state = ClaudeSignIn.RunState(), tape = Tape()
+        #expect(!ClaudeSignIn.wantsCode(ClaudeSignIn.stripANSI(Self.linkNoPrompt)))   // the premise
+        feed(Self.linkNoPrompt, state, tape)
+        #expect(tape.events == ["url:claude.ai", "codeNeeded"])
+        #expect(tape.writes.isEmpty)
+    }
+
+    @Test func theTokenArrivingWithNothingPastedFinishesTheSignIn() {
+        let state = ClaudeSignIn.RunState(), tape = Tape()
+        feed(Self.linkNoPrompt, state, tape)
+        feed("\r\nYour long-lived token: \u{1B}[1m\(Self.token)\u{1B}[0m\u{1B}[1B\u{1B}[2KStore this token securely.\r\n", state, tape)
+        #expect(tape.events == ["url:claude.ai", "codeNeeded", "tokenSeen"])
+        #expect(state.token == Self.token)
+        #expect(!state.codeTyped)               // "token arrived without a code typed"
+        #expect(tape.writes == ["\n"])          // only the keypress after the token
+    }
+
+    @Test func aCodePastedBeforeThePromptIsTypedOnceWhenItAppears() {
+        let state = ClaudeSignIn.RunState(), tape = Tape()
+        let t0 = Date()
+        feed("Browser didn't open? https://claude.ai/oauth/authorize?code=true&state=rec-2\r\n", state, tape, now: t0)
+        // Pasted while the CLI is still drawing: held, not typed.
+        ClaudeSignIn.offer(code: "abc#def", state: state, now: t0, write: { tape.writes.append($0) })
+        #expect(tape.writes.isEmpty)
+        #expect(state.hasPendingCode)
+        // The prompt appears: typed, once.
+        feed(ClaudeSignInCodePromptTests.prompt, state, tape, now: t0)
+        #expect(tape.writes == ["abc#def\n"])
+        // More output, the watchdog's ticks, a long wait: never again.
+        feed("Paste code here if prompted > ", state, tape, now: t0)
+        ClaudeSignIn.deliverPendingCode(state: state, now: t0.addingTimeInterval(60), write: { tape.writes.append($0) })
+        #expect(tape.writes == ["abc#def\n"])
+        #expect(state.codeTyped)
+        feed("\r\nYour long-lived token: \(Self.token)\r\n", state, tape, now: t0)
+        #expect(tape.events.last == "tokenSeen")
+        #expect(tape.writes == ["abc#def\n", "\n"])
+    }
+
+    @Test func aHeldCodeIsTypedOnceEvenWhenThePromptIsNeverRecognised() {
+        let state = ClaudeSignIn.RunState(), tape = Tape()
+        let t0 = Date()
+        feed(Self.linkNoPrompt, state, tape, now: t0)
+        ClaudeSignIn.offer(code: "abc#def", state: state, now: t0, write: { tape.writes.append($0) })
+        #expect(tape.writes.isEmpty)   // output only just arrived
+        // The CLI goes quiet: the watchdog types it, once.
+        ClaudeSignIn.deliverPendingCode(state: state, now: t0.addingTimeInterval(ClaudeSignIn.codeHoldMax + 1),
+                                        write: { tape.writes.append($0) })
+        ClaudeSignIn.deliverPendingCode(state: state, now: t0.addingTimeInterval(ClaudeSignIn.codeHoldMax + 2),
+                                        write: { tape.writes.append($0) })
+        #expect(tape.writes == ["abc#def\n"])
+    }
+
+    @Test func aCodePastedOnceTheToolIsWaitingIsTypedAtOnce() {
+        let state = ClaudeSignIn.RunState(), tape = Tape()
+        feed(Self.linkNoPrompt + "\r\n" + ClaudeSignInCodePromptTests.prompt, state, tape)
+        ClaudeSignIn.offer(code: "xyz", state: state, write: { tape.writes.append($0) })
+        #expect(tape.writes == ["xyz\n"])
+        #expect(!state.hasPendingCode)
+    }
+}
+
+/// The sheet, driven through the flow with a fake sign-in that never starts
+/// a process: the box is up as soon as the link is, and a token that comes
+/// back on its own takes the sheet to Done with nothing pasted.
+@MainActor
+@Suite(.serialized)
+struct ClaudeSignInFlowCodeBoxTests {
+    @Test func theBoxIsOfferedWithTheLinkAndTheTokenStillFinishesOnItsOwn() async {
+        let flow = ClaudeSignInFlow()
+        flow.openURL = { _ in }
+        flow.toolMissing = { false }
+        let gate = DispatchSemaphore(value: 0)
+        flow.runSignIn = { event, _ in
+            event(.url(URL(string: "https://claude.ai/oauth/authorize?code=true")!))
+            event(.codeNeeded)
+            gate.wait()
+            event(.tokenSeen)
+            return .success(())
+        }
+        var stored = 0
+        flow.onStored = { stored += 1 }
+        flow.begin()
+        for _ in 0..<200 where flow.phase != .code(rejected: false) {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(flow.phase == .code(rejected: false))
+        #expect(flow.showsLink)
+        #expect(flow.lastURL?.host == "claude.ai")
+        gate.signal()
+        for _ in 0..<200 where flow.phase != .done {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(flow.phase == .done)
+        #expect(stored == 1)
+    }
+}

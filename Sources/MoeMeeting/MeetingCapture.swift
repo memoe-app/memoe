@@ -119,6 +119,26 @@ public enum CaptureCue: String, Codable, CaseIterable, Sendable {
     public var isVisual: Bool { self == .screenShare || self == .walkthrough || self == .visualReference }
 
     public static let defaults: [CaptureCue] = [.screenShare, .walkthrough, .visualReference, .actionItem, .decision]
+
+    /// How long after the words to take the still. "Let me share my screen"
+    /// and "let me show you" come *before* the thing is on screen: on the
+    /// owner's meetings of 2026-12-03…08, 12 of 18 screen-share stills were
+    /// the call grid, taken in the second the person said it, before the
+    /// share appeared. A few seconds later is the share. The other cues are
+    /// about what is already there.
+    public var settleSeconds: Double {
+        switch self {
+        case .screenShare: return 8
+        case .walkthrough: return 5
+        default: return 0
+        }
+    }
+
+    /// The settle for a still taken for `reason` (a cue's slug), 0 for
+    /// anything the user or the agent asked for.
+    public static func settle(forReason reason: String) -> Double {
+        allCases.first(where: { $0.slug == reason })?.settleSeconds ?? 0
+    }
 }
 
 /// Settings › Meeting Capture, as one value: what to capture, of what,
@@ -189,6 +209,83 @@ public enum CaptureKind: String, Codable, Sendable {
 /// the AI (through `Moe --meeting-capture`); `auto` is a cue.
 public enum CaptureTrigger: String, Codable, Sendable {
     case user, agent, auto
+}
+
+extension CaptureTrigger {
+    /// What a picture taken for this trigger covers. The setting (`chosen`)
+    /// is for pictures somebody asked for — the hotkey, the menu, the agent
+    /// on the person's behalf. An automatic one is always the call window
+    /// and nothing around it: on 2026-12-09 an automatic still under "Whole
+    /// screen" caught a private photo library that was in front of the call,
+    /// and the caption kept it.
+    public func scope(chosen: CaptureScope) -> CaptureScope {
+        self == .auto ? .window : chosen
+    }
+
+    /// An automatic picture with no call window on screen is not taken: it
+    /// never falls back to the front window or the whole screen.
+    public var needsCallWindow: Bool { self == .auto }
+}
+
+/// One on-screen window, as much of it as choosing the call window needs.
+/// The app fills these from ScreenCaptureKit; the choice is here, tested.
+public struct CaptureWindow: Equatable, Sendable {
+    public var bundleID: String?
+    public var title: String?
+    public var width: Double
+    public var height: Double
+    public var layer: Int
+    public var onScreen: Bool
+
+    public init(bundleID: String?, title: String?, width: Double, height: Double,
+                layer: Int = 0, onScreen: Bool = true) {
+        self.bundleID = bundleID; self.title = title; self.width = width; self.height = height
+        self.layer = layer; self.onScreen = onScreen
+    }
+
+    var usable: Bool { onScreen && width >= 200 && height >= 150 && layer == 0 }
+    var area: Double { width * height }
+}
+
+/// Which window is the call.
+public enum CallWindowPick {
+    /// Words a browser tab running a call puts in its title ("Meet – abc-defg-hij",
+    /// "Zoom Meeting", "Microsoft Teams"). A browser window without one is a
+    /// browser, not a call — it may be anything of yours.
+    static let webCallTitles = ["meet - ", "meet – ", "meet — ", "google meet", "zoom meeting", "zoom workplace",
+                                "microsoft teams", "webex", "whereby", "jitsi meet"]
+
+    public static func looksLikeWebCall(_ title: String?) -> Bool {
+        guard let t = title?.lowercased().trimmingCharacters(in: .whitespaces), !t.isEmpty else { return false }
+        return t == "zoom" || t.hasPrefix("zoom - ") || webCallTitles.contains { t.contains($0) }
+    }
+
+    /// The index of the call's window in `windows`, or nil.
+    ///
+    /// 1. The call app Moe knows of (`preferredApps`): its biggest window —
+    ///    for a browser, its biggest window whose title is a call's.
+    /// 2. Any native call app's biggest window.
+    /// 3. Only when `strict` is false: a browser call app's biggest window
+    ///    whatever its title (what this did before 2026-12-09). The front
+    ///    window, the last resort for a picture somebody asked for, is the
+    ///    app's to add, never an automatic one's.
+    public static func index(_ windows: [CaptureWindow], preferredApps: [String], strict: Bool) -> Int? {
+        func biggest(_ keep: (CaptureWindow) -> Bool) -> Int? {
+            windows.indices.filter { windows[$0].usable && keep(windows[$0]) }
+                .max { windows[$0].area < windows[$1].area }
+        }
+        let preferred = Set(preferredApps)
+        func isPreferred(_ w: CaptureWindow) -> Bool {
+            guard let b = w.bundleID, !preferred.isEmpty else { return false }
+            return preferred.contains(b) || CallApps.match(bundleID: b).map { preferred.contains($0.bundleID) } == true
+        }
+        func kind(_ w: CaptureWindow) -> CallApp.Kind? { w.bundleID.flatMap { CallApps.match(bundleID: $0) }?.kind }
+        if let i = biggest({ isPreferred($0) && (kind($0) != .browser || looksLikeWebCall($0.title)) }) { return i }
+        if let i = biggest({ kind($0) == .call }) { return i }
+        if let i = biggest({ kind($0) == .browser && looksLikeWebCall($0.title) }) { return i }
+        if !strict, let i = biggest({ isPreferred($0) }) { return i }
+        return nil
+    }
 }
 
 /// One picture or clip, as `meeting.json` keeps it and `summary.md` lists it.
@@ -484,14 +581,75 @@ public struct CaptureScheduler: Equatable, Sendable {
 public enum CaptureCaption {
     public static let system = """
     You are given one screenshot taken during a meeting, and the reason it was \
-    taken. Describe what is on it in ONE line of at most 25 words — the kind of \
+    taken. Decide first whether it is worth keeping with this meeting's notes. \
+    It is NOT worth keeping when it holds only the call's own tiles or faces with \
+    nothing shared, when the call has already ended, or when it shows something \
+    that has nothing to do with what is being said (a chat app, a terminal, a \
+    mailbox, photos, a web page the talk is not about). \
+    Reply in exactly one of two ways, and nothing else. \
+    To keep it: `KEEP: ` followed by ONE line of at most 25 words — the kind of \
     thing (a slide, a dashboard, a document, code, a video call grid, a web \
     page), its title if it has one, and the one fact or number that matters. \
-    Reply with the line only: no preamble, no quotes, no markdown. Never call a tool.
+    The person who took it is "you" (the lines marked "you" are theirs): call \
+    them "you", never by a name read off the screen — the same person can show \
+    under another account's name in a window or a chat. \
+    Otherwise: the single word `SKIP`. Never explain why. \
+    No preamble, no quotes, no markdown. Never call a tool.
     """
 
-    public static func user(reason: String, recentLines: String) -> String {
+    /// What a caption reply amounts to.
+    public enum Reading: Equatable, Sendable {
+        /// `KEEP:` and the line to keep with the picture.
+        case caption(String)
+        /// `SKIP`, or no clear verdict at all (an explanation, a bare line,
+        /// a refusal): an automatic still is deleted, one somebody asked for
+        /// is kept uncaptioned. On 2026-12-09 the model explained instead of
+        /// answering ("This screenshot is a Google Photos search … so it
+        /// doesn't relate to the meeting") and the explanation became the
+        /// caption of a private screen.
+        case nothing
+        /// Empty, or `KEEP:` with no usable line: nothing to say either way,
+        /// and the picture is still owed a caption.
+        case unusable
+    }
+
+    /// The longest line kept. The prompt asks for 25 words; a dense slide
+    /// gets more, and those were the pictures that mattered — 26 of the 85
+    /// captions that survived on 2026-12-03…08 were 180–198 characters
+    /// against a 200 ceiling that threw the rest away whole.
+    public static let maxLength = 280
+
+    /// The verdict leads the reply. Marks a model wraps it in (`**KEEP:**`,
+    /// a quote, a backtick) are stripped before it is read; anything else
+    /// in front of it means there is no clear verdict.
+    public static func read(_ reply: String) -> Reading {
+        let trimmed = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .unusable }
+        let marks = CharacterSet(charactersIn: "\"“”*_`' ")
+        let lead = String(trimmed.unicodeScalars.drop(while: { marks.contains($0) }))
+        let upper = lead.prefix(4).uppercased()
+        if upper.hasPrefix("KEEP") {
+            // `**KEEP**: line`, `KEEP: line`, `**KEEP:** line`.
+            let rest = lead.dropFirst(4).drop { "*_`'\" ".contains($0) }
+            guard rest.first == ":" else { return .nothing }
+            let line = rest.dropFirst().drop { "*_ ".contains($0) }
+            return clean(String(line)).map(Reading.caption) ?? .unusable
+        }
+        // SKIP, and the old word NOTHING, are the same answer; so is every
+        // reply that gives no verdict.
+        return .nothing
+    }
+
+    /// `owner` is the owner's name on the call's own tile, when the call
+    /// window has shown it: the caption is told that tile is "you".
+    /// Without it, on 2026-12-08, three captions of one call called the
+    /// owner by the name on their Telegram account and the others by the
+    /// one on their call tile, and the notes read as two people.
+    public static func user(reason: String, recentLines: String, owner: String? = nil) -> String {
         var s = "Reason for the picture: \(reason.isEmpty ? "the user asked" : reason)."
+        if let owner = owner?.trimmingCharacters(in: .whitespacesAndNewlines), !owner.isEmpty {
+            s += "\n\"\(owner)\" on the call is you: write \"you\", not that name."
+        }
         if !recentLines.isEmpty { s += "\nWhat was being said just before:\n\(recentLines)" }
         return s
     }
@@ -509,9 +667,80 @@ public enum CaptureCaption {
         }
         while line.hasSuffix("\"") || line.hasSuffix("”") { line.removeLast() }
         line = line.trimmingCharacters(in: .whitespaces)
-        guard !line.isEmpty, line.count <= 200 else { return nil }
+        guard !line.isEmpty else { return nil }
+        // Too long is shortened, never thrown away: at a sentence end if
+        // there is one late enough, else at a word.
+        if line.count > maxLength {
+            let head = String(line.prefix(maxLength))
+            if let dot = head.range(of: ". ", options: .backwards),
+               head.distance(from: head.startIndex, to: dot.lowerBound) >= maxLength / 2 {
+                line = String(head[..<dot.lowerBound]) + "."
+            } else if let space = head.lastIndex(of: " ") {
+                line = String(head[..<space]) + "…"
+            } else {
+                line = head + "…"
+            }
+        }
         let lower = line.lowercased()
         if lower.hasPrefix("i can't") || lower.hasPrefix("i cannot") || lower.hasPrefix("sorry") { return nil }
         return line
+    }
+}
+
+
+// MARK: - Repeats
+
+/// A 256-bit picture of a screenshot's layout: each pixel of a 17×16
+/// greyscale thumbnail compared with its right-hand neighbour (a difference
+/// hash). Two stills of the same slide differ in a handful of bits; a new
+/// slide, a different window or a different share in dozens. The app makes
+/// the thumbnail; the comparison is here, where it is tested.
+public struct FrameSignature: Equatable, Sendable {
+    public static let width = 17, height = 16
+    public let bits: [Bool]
+
+    /// `gray` is `width × height` bytes, row by row.
+    public init?(gray: [UInt8]) {
+        guard gray.count == Self.width * Self.height else { return nil }
+        var b: [Bool] = []
+        b.reserveCapacity(256)
+        for y in 0..<Self.height {
+            for x in 0..<(Self.width - 1) {
+                b.append(gray[y * Self.width + x] > gray[y * Self.width + x + 1])
+            }
+        }
+        bits = b
+    }
+
+    public func distance(to other: FrameSignature) -> Int {
+        zip(bits, other.bits).reduce(0) { $0 + ($1.0 != $1.1 ? 1 : 0) }
+    }
+
+    /// At most this many bits apart is the same picture again. Measured on
+    /// 153 of the owner's stills: the same slide or document re-taken came
+    /// out 0–14 apart; a new page of a document, a new share or another
+    /// window 33 and up. Faces moving on a static grid land around 16–22,
+    /// which is also not worth a second still.
+    public static let repeatAt = 20
+
+    public func repeats(_ last: FrameSignature?) -> Bool {
+        guard let last else { return false }
+        return distance(to: last) <= Self.repeatAt
+    }
+}
+
+// MARK: - Captions owed at the end
+
+/// Screenshots the notes would not see: no caption yet. The notes read a
+/// picture only through its caption, so at the end each of these is
+/// captioned before the notes are written — in the order they were taken,
+/// at most `limit` of them, so an hour of misfires cannot hold the notes.
+public enum CaptionBackfill {
+    public static let limit = 12
+
+    public static func owed(_ captures: [CaptureRecord], skipping: Set<String> = [], limit: Int = limit) -> [CaptureRecord] {
+        Array(captures.filter {
+            $0.kind == .screenshot && ($0.caption ?? "").isEmpty && !skipping.contains($0.file)
+        }.prefix(limit))
     }
 }

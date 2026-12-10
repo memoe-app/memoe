@@ -23,6 +23,48 @@ public struct CommonWords: Sendable {
         words.contains(word.lowercased())
     }
 
+    /// Whether `word` is an everyday word or an ordinary inflection of one:
+    /// "calls", "closing", "columns", "cousins", "scoping", "called",
+    /// "tries", "running". `/usr/share/dict/words` lists base forms only, so
+    /// on 2026-12-07 every one of those read as "not a word" and a name was
+    /// let in over it — "calls" became an invitee's surname four times in
+    /// one call. The suffix rules are the regular ones; an irregular form
+    /// the dictionary lacks ("went") still reads as unknown, which errs the
+    /// way the guard always has.
+    public func containsInflected(_ word: String) -> Bool {
+        let w = word.lowercased()
+        if words.contains(w) { return true }
+        return Self.bases(of: w).contains { words.contains($0) }
+    }
+
+    /// The base forms a regular English suffix may have come from.
+    static func bases(of w: String) -> [String] {
+        var out: [String] = []
+        func strip(_ suffix: String) -> String? {
+            guard w.hasSuffix(suffix), w.count > suffix.count + 1 else { return nil }
+            return String(w.dropLast(suffix.count))
+        }
+        func undouble(_ s: String) -> String? {
+            // "running" → "runn" → "run"
+            guard s.count >= 3, let last = s.last, s.dropLast().last == last,
+                  !"aeiou".contains(last) else { return nil }
+            return String(s.dropLast())
+        }
+        if let s = strip("ies") { out.append(s + "y") }
+        if let s = strip("es") { out.append(s) }
+        if let s = strip("s"), !w.hasSuffix("ss") { out.append(s) }
+        if let s = strip("ied") { out.append(s + "y") }
+        for suffix in ["ing", "ed"] {
+            guard let s = strip(suffix) else { continue }
+            out.append(s)
+            out.append(s + "e")                         // closing → close, scoped → scope
+            if let u = undouble(s) { out.append(u) }    // running → run, planned → plan
+        }
+        if let s = strip("ly") { out.append(s); out.append(s + "le") }
+        if let s = strip("ily") { out.append(s + "y") }
+        return out
+    }
+
     public static let basic = CommonWords([])
 
     /// The system dictionary, read once. About 200k words; ~40 ms.

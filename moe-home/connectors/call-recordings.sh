@@ -47,16 +47,57 @@ probe() {
 # directly (ZICNOTEDATA.ZDATA is gzip + protobuf) and drop AppleScript here.
 notes_open() { [ -z "${MOE_SYNC:-}" ] || /usr/bin/pgrep -xq Notes; }
 
+# Memoe's Automation answer for Notes, NEVER asking (Moe --automation-status,
+# Sources/Moe/Connectors/MacAccess.swift): granted | denied | not-asked |
+# unknown. A status check and every background read go through this, so none
+# of them can raise the Automation sheet — on a fresh Mac they used to, from
+# the welcome's source list, with no Memoe screen in front of it. The one ask
+# is Connections' "Turn on", behind a card. "unknown" is Notes not running,
+# when macOS cannot say: the last definite answer is kept for that.
+# Asked ONLY of the Memoe that ran this script: Memoe sets MOE_BIN to its own
+# binary for every connector it runs. Never a guessed copy in /Applications —
+# an older one does not know --automation-status, takes it as a launch, and
+# every check put a whole new Memoe in the Dock (2026-12-08: dozens of them,
+# from a test run that left MOE_BIN unset). Without MOE_BIN the last definite
+# answer stands, which is what "unknown" already does.
+MOE_STATUS_BIN="${MOE_BIN:-}"
+MOE_BIN="${MOE_BIN:-/Applications/Memoe.app/Contents/MacOS/Moe}"
+notes_access() {
+  local mem="${MOE_HOME:-$HOME/.moe}/state/notes-access" a=""
+  [ -n "$MOE_STATUS_BIN" ] && [ -x "$MOE_STATUS_BIN" ] && a="$(/usr/bin/perl -e 'alarm 10; exec @ARGV' "$MOE_STATUS_BIN" --automation-status com.apple.Notes 2>/dev/null | head -1)"
+  case "$a" in
+    granted|denied|not-asked)
+      mkdir -p "${mem%/*}" 2>/dev/null && printf '%s\n' "$a" > "$mem" 2>/dev/null
+      echo "$a" ;;
+    *) if [ -f "$mem" ]; then head -1 "$mem"; else echo unknown; fi ;;
+  esac
+}
+NOTES_NOT_ASKED="not-asked: Memoe asks before it reads Notes — turn it on in Connections"
+NOTES_DENIED="needs-setup: allow Memoe to use Notes (System Settings › Privacy & Security › Automation)"
+# The status line for an access that is not "granted", and its exit code.
+notes_refused() {
+  case "$1" in
+    denied) echo "$NOTES_DENIED" ;;
+    *) echo "$NOTES_NOT_ASKED" ;;
+  esac
+  exit 3
+}
+
 case "${1:-status}" in
 items)
   # The situations engine's read (moe-home/lib/situations.py): notes changed
   # since a cursor, whole text, as JSON items, then {"cursor": …}. Only while
   # Notes is open; see notes-items.py.
   shift
+  a="$(notes_access)"
+  [ "$a" = granted ] || { notes_refused "$a" >&2; }
   exec /usr/bin/python3 "$(dirname "$0")/notes-items.py" calls "$@"
   ;;
 status)
-  notes_open || { echo "ok: reading call transcripts from Notes (when it is open)"; exit 0; }
+  # Asks nothing (notes_access); with access, counts only while Notes is open.
+  a="$(notes_access)"
+  [ "$a" = granted ] || notes_refused "$a"
+  /usr/bin/pgrep -xq Notes || { echo "ok: reading call transcripts from Notes (when it is open)"; exit 0; }
   n="$(probe)"
   if [ -z "$n" ]; then
     echo "unavailable: no \"$FOLDER\" folder in Notes (record a call on iPhone, or set MOE_CALL_FOLDER)"
@@ -65,6 +106,8 @@ status)
   echo "ok: $n recorded call(s) with transcripts"
   ;;
 pull)
+  a="$(notes_access)"
+  [ "$a" = granted ] || { echo "skipped: $(notes_refused "$a")"; exit 0; }
   notes_open || { echo "skipped: Notes not running"; exit 0; }
   [ -n "$(probe)" ] || exit 1
   # Transcripts are long, so take the most recent few and truncate hard —
@@ -105,6 +148,8 @@ APPLESCRIPT
   ;;
 crawl)
   shift; crawl_args "$@"
+  a="$(notes_access)"
+  [ "$a" = granted ] || { echo "skipped: $(notes_refused "$a")" >&2; exit 0; }
   [ -n "$(probe)" ] || exit 1
   # Whole transcripts this time, capped per call so one long meeting does not
   # use the whole byte budget.

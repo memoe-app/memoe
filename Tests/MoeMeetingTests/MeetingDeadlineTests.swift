@@ -151,9 +151,9 @@ struct MeetingFinishBudgetTests {
     }
 
     @Test func itGrowsWithTheRecordingAndNeverGoesBackwards() {
-        #expect(MeetingFinishBudget.seconds(recorded: 600) == 300)      // 10 min → 5 min
-        #expect(MeetingFinishBudget.seconds(recorded: 3600) == 600)     // 1 h → 10 min
-        #expect(MeetingFinishBudget.seconds(recorded: 7200) == 960)     // 2 h → 16 min
+        #expect(MeetingFinishBudget.seconds(recorded: 600) == 360)      // 10 min → 6 min
+        #expect(MeetingFinishBudget.seconds(recorded: 3600) == 960)     // 1 h → 16 min
+        #expect(MeetingFinishBudget.seconds(recorded: 7200) == 1680)    // 2 h → 28 min
         #expect(MeetingFinishBudget.seconds(recorded: 3601)
                 >= MeetingFinishBudget.seconds(recorded: 3600))
         // And it stops growing: past this it is no longer a hang detector.

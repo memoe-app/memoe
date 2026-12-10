@@ -103,14 +103,27 @@ def route(provider: Optional[str] = None, model: Optional[str] = None) -> Dict[s
 
 
 def call(messages, max_tokens: int = 500, timeout: float = 60, *, llm=None,
-         provider: Optional[str] = None, model: Optional[str] = None) -> Any:
+         provider: Optional[str] = None, model: Optional[str] = None,
+         relay: Optional[str] = None) -> Any:
     """One background model call on the cheapest tier. ``llm`` is Hermes's
     ``call_llm`` (a seam for tests). A cheap model the provider says it does
     not serve (the table can go stale) is retried once on the person's own
     model, the fallback model-tiers.json documents, and said so in the log.
     Nothing else is: a rate limit, an outage or a network error on the cheap
     model is NOT a reason to spend the expensive one — under a 429, forty
-    background calls a tick moved to the person's chosen model (review §15)."""
+    background calls a tick moved to the person's chosen model (review §15).
+
+    A brain this process cannot reach (a Hermes cron script runs with its
+    credentials scrubbed) is asked through the gateway: `relayed`."""
+    try:
+        return _call_here(messages, max_tokens, timeout, llm=llm, provider=provider, model=model)
+    except Exception as e:  # noqa: BLE001
+        if not unreachable_here(e):
+            raise
+        return relayed(KIND_CHEAP, messages, max_tokens, timeout, e, path=relay)
+
+
+def _call_here(messages, max_tokens, timeout, *, llm=None, provider=None, model=None) -> Any:
     if llm is None:
         from agent.auxiliary_client import call_llm as llm
     pin = route(provider, model)
@@ -151,11 +164,22 @@ def _is_model_refusal(e: BaseException) -> bool:
 
 
 def call_chosen(messages, max_tokens: int = 1200, timeout: float = 180, *, llm=None,
-                provider: Optional[str] = None, model: Optional[str] = None) -> Any:
+                provider: Optional[str] = None, model: Optional[str] = None,
+                relay: Optional[str] = None) -> Any:
     """One background call on the model the person CHOSE, for the rare work
     whose words they may send as their own (the situations preparer's draft,
     docs/PROACTIVE-MEMORY.md §4.7). Everything else background stays on
     `call`. Provider-agnostic the same way: whatever brain is in force."""
+    try:
+        return _call_chosen_here(messages, max_tokens, timeout, llm=llm, provider=provider,
+                                 model=model)
+    except Exception as e:  # noqa: BLE001
+        if not unreachable_here(e):
+            raise
+        return relayed(KIND_CHOSEN, messages, max_tokens, timeout, e, path=relay)
+
+
+def _call_chosen_here(messages, max_tokens, timeout, *, llm=None, provider=None, model=None) -> Any:
     if llm is None:
         from agent.auxiliary_client import call_llm as llm
     if provider is None:
@@ -164,3 +188,170 @@ def call_chosen(messages, max_tokens: int = 1200, timeout: float = 180, *, llm=N
         return llm(task=TASK, provider=provider, model=model, messages=messages,
                    max_tokens=max_tokens, timeout=timeout)
     return llm(task=TASK, messages=messages, max_tokens=max_tokens, timeout=timeout)
+
+
+# ── the gateway relay: background calls from a process that cannot reach the brain ──
+#
+# 2026-12-08: on a Claude plan the brain's credential exists only in the
+# gateway's own environment (the app hands it over at launch, from the
+# keychain), and Hermes runs every cron script with credentials scrubbed
+# (`build_subprocess_env`). So every model call a background job made from
+# its own process — the situations judge, the Composio read planner — failed
+# with AuxiliaryClientUnavailable, all day. A brain whose credential lives in
+# a file Hermes reads (an API key in `.env`, a ChatGPT sign-in in
+# `auth.json`, a custom endpoint in config) was never affected, and is never
+# relayed: the direct call answers first.
+#
+# The gateway (the `moe` platform's connect) serves one local socket, 0600
+# under HERMES_HOME. A script whose own call says the brain is unreachable
+# asks the gateway, which makes the SAME call — the cheapest tier of
+# whatever brain is in force, or the chosen model for `call_chosen` — with
+# the credential it already holds. Nothing new is written to disk and no
+# credential leaves the gateway. Text in, text out; no tools.
+
+KIND_CHEAP = "cheap"
+KIND_CHOSEN = "chosen"
+SOCKET_NAME = "moe-model.sock"
+MAX_REQUEST_BYTES = 512 * 1024
+MAX_TOKENS_CAP = 4000
+MAX_TIMEOUT_S = 240.0
+#: Calls the gateway serves at once; more wait their turn.
+SERVE_AT_ONCE = 2
+_SERVING = False
+
+
+def socket_path() -> str:
+    home = os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes")
+    return os.path.join(home, SOCKET_NAME)
+
+
+def unreachable_here(e: BaseException) -> bool:
+    """The brain cannot be reached from THIS process — not a refusal, an
+    outage or a limit, which the gateway would meet just the same."""
+    text = "%s %s" % (type(e).__name__, e)
+    return ("AuxiliaryClientUnavailable" in text or "No LLM provider configured" in text
+            or "no credentials were found" in text)
+
+
+def relayed(kind: str, messages, max_tokens: int, timeout: float, cause: BaseException,
+            path: Optional[str] = None) -> str:
+    """The answer from the gateway's relay, or ``cause`` raised again when
+    there is no relay to ask (or this process IS the relay)."""
+    import socket as _socket
+    where = path or socket_path()
+    if _SERVING or not os.path.exists(where):
+        raise cause
+    body = json.dumps({"kind": kind, "messages": messages, "max_tokens": int(max_tokens),
+                       "timeout": float(timeout)}).encode("utf-8") + b"\n"
+    if len(body) > MAX_REQUEST_BYTES:
+        raise cause
+    conn = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+    try:
+        conn.settimeout(min(MAX_TIMEOUT_S, float(timeout)) + 15.0)
+        conn.connect(where)
+        conn.sendall(body)
+        chunks = []
+        while True:
+            chunk = conn.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        answer = json.loads(b"".join(chunks).decode("utf-8") or "{}")
+    except (OSError, ValueError):
+        raise cause
+    finally:
+        conn.close()
+    if isinstance(answer, dict) and isinstance(answer.get("text"), str):
+        return answer["text"]
+    raise RuntimeError("through the gateway: %s" % (answer.get("error") if isinstance(answer, dict)
+                                                     else "no answer"))
+
+
+def _text(result: Any) -> str:
+    if isinstance(result, str):
+        return result
+    try:
+        choices = getattr(result, "choices", None) or result.get("choices")
+        message = choices[0].message if hasattr(choices[0], "message") else choices[0]["message"]
+        content = getattr(message, "content", None) or message.get("content")
+        return str(content or "")
+    except Exception:  # noqa: BLE001
+        return str(result or "")
+
+
+def answer_request(raw: bytes, *, llm=None) -> Dict[str, Any]:
+    """One relay request answered in this (the gateway's) process."""
+    try:
+        req = json.loads(raw.decode("utf-8"))
+        kind = req.get("kind")
+        messages = req.get("messages")
+        if kind not in (KIND_CHEAP, KIND_CHOSEN) or not isinstance(messages, list) or not messages:
+            return {"error": "not a background call"}
+        max_tokens = max(1, min(MAX_TOKENS_CAP, int(req.get("max_tokens") or 500)))
+        timeout = max(1.0, min(MAX_TIMEOUT_S, float(req.get("timeout") or 60)))
+    except (ValueError, TypeError, AttributeError):
+        return {"error": "not a background call"}
+    try:
+        here = _call_here if kind == KIND_CHEAP else _call_chosen_here
+        return {"text": _text(here(messages, max_tokens, timeout, llm=llm))}
+    except Exception as e:  # noqa: BLE001
+        return {"error": ("%s: %s" % (type(e).__name__, e))[:500]}
+
+
+def serve(path: Optional[str] = None, *, llm=None):
+    """Start the relay on a daemon thread; returns the listening socket, or
+    None when it could not be made. Called once, by the gateway."""
+    import socket as _socket
+    import threading
+    global _SERVING
+    where = path or socket_path()
+    try:
+        if os.path.exists(where):
+            os.unlink(where)
+        old = os.umask(0o177)
+        try:
+            server = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+            server.bind(where)
+        finally:
+            os.umask(old)
+        os.chmod(where, 0o600)
+        server.listen(8)
+    except OSError as e:
+        logger.warning("cheap model: no background relay (%s)", type(e).__name__)
+        return None
+    _SERVING = True
+    gate = threading.BoundedSemaphore(SERVE_AT_ONCE)
+
+    def one(conn):
+        try:
+            conn.settimeout(30.0)
+            raw = b""
+            while not raw.endswith(b"\n") and len(raw) <= MAX_REQUEST_BYTES:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                raw += chunk
+            if len(raw) > MAX_REQUEST_BYTES:
+                answer = {"error": "too large"}
+            else:
+                with gate:
+                    answer = answer_request(raw, llm=llm)
+            conn.settimeout(None)
+            conn.sendall(json.dumps(answer).encode("utf-8"))
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def loop():
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            threading.Thread(target=one, args=(conn,), name="moe-model-relay-call",
+                             daemon=True).start()
+
+    threading.Thread(target=loop, name="moe-model-relay", daemon=True).start()
+    logger.info("cheap model: background relay at %s", where)
+    return server
