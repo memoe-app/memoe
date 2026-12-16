@@ -64,6 +64,8 @@ MSGDB="file:$HOME/Library/Messages/chat.db?mode=ro"
 # installed. The AppleScript fallbacks below LAUNCH Reminders.app/Calendar.app
 # visibly; they exist only for a checkout without /Applications/Memoe.app.
 # MOE_BIN overrides the location.
+# A person who is not an administrator has Memoe in ~/Applications.
+[ -n "${MOE_BIN:-}" ] || [ -x /Applications/Memoe.app/Contents/MacOS/Moe ] || [ ! -x "$HOME/Applications/Memoe.app/Contents/MacOS/Moe" ] || MOE_BIN="$HOME/Applications/Memoe.app/Contents/MacOS/Moe"
 MOE_BIN="${MOE_BIN:-/Applications/Memoe.app/Contents/MacOS/Moe}"
 have_moe() { [ -x "$MOE_BIN" ]; }
 

@@ -923,6 +923,7 @@ voice)
   find_db || { echo "no WhatsApp store"; exit 1; }
 
   MOE_BIN="${MOE_TRANSCRIBE_BIN:-/Applications/Memoe.app/Contents/MacOS/Moe}"
+  [ -x "$MOE_BIN" ] || [ ! -x "$HOME/Applications/Memoe.app/Contents/MacOS/Moe" ] || MOE_BIN="$HOME/Applications/Memoe.app/Contents/MacOS/Moe"
   [ -x "$MOE_BIN" ] || MOE_BIN="$HOME/moe/.build/debug/Moe"
 
   wa_sql -separator '|' "file:$DB?mode=ro" \

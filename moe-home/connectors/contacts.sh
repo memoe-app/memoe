@@ -9,6 +9,8 @@ set -uo pipefail
 # LAUNCHES Contacts.app, and it answers for the Automation grant rather than
 # the Contacts one, which is the permission the row is about. MOE_BIN
 # overrides the location (tests).
+# A person who is not an administrator has Memoe in ~/Applications.
+[ -n "${MOE_BIN:-}" ] || [ -x /Applications/Memoe.app/Contents/MacOS/Moe ] || [ ! -x "$HOME/Applications/Memoe.app/Contents/MacOS/Moe" ] || MOE_BIN="$HOME/Applications/Memoe.app/Contents/MacOS/Moe"
 MOE_BIN="${MOE_BIN:-/Applications/Memoe.app/Contents/MacOS/Moe}"
 have_moe() { [ -x "$MOE_BIN" ]; }
 

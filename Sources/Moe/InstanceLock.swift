@@ -83,16 +83,18 @@ enum InstanceLock {
     /// owner nothing; a workbench that evicts the real app is worse than no
     /// separation at all.
     ///
-    /// So there is a rank. `/Applications/Memoe.app` takes the lock from
-    /// anything that is not `/Applications/Memoe.app`, and everything else
+    /// So there is a rank. The installed Memoe (`/Applications/Memoe.app`, or
+    /// `~/Applications/Memoe.app`) takes the lock from anything that is not
+    /// an installed Memoe, and everything else
     /// still yields the way it always did. It asks the holder to quit
     /// (`terminate`, not `kill`) so Moe Dev shuts its gateway down and lets
     /// go of the microphone rather than leaving both half-open.
     static func evictLesserHolder() -> Bool {
+        // Installed means either Applications folder: a person without an
+        // administrator's password has theirs in ~/Applications
+        // (RunningFromHere.installedLocation is the one list of both).
         guard Bundle.main.bundleIdentifier == MacEraseIdentity.releaseBundleID,
-              Bundle.main.bundleURL.resolvingSymlinksInPath().path
-                == URL(fileURLWithPath: "/Applications/Memoe.app")
-                    .resolvingSymlinksInPath().path
+              RunningFromHere.installedLocation(of: Bundle.main.bundlePath) != nil
         else { return false }
 
         guard let pid = holder,

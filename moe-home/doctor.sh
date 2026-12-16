@@ -35,6 +35,8 @@ fi
 # Calendar and Reminders are read through the Moe binary (EventKit). The
 # permission sheet is raised here — someone is watching — and never from the
 # sync timer (sync.sh sets MOE_EVENTKIT_NO_PROMPT). Two minutes to answer it.
+# A person who is not an administrator has Memoe in ~/Applications.
+[ -n "${MOE_BIN:-}" ] || [ -x /Applications/Memoe.app/Contents/MacOS/Moe ] || [ ! -x "$HOME/Applications/Memoe.app/Contents/MacOS/Moe" ] || MOE_BIN="$HOME/Applications/Memoe.app/Contents/MacOS/Moe"
 MOE_BIN="${MOE_BIN:-/Applications/Memoe.app/Contents/MacOS/Moe}"
 if [ -x "$MOE_BIN" ]; then
   echo
@@ -222,7 +224,7 @@ else
 fi
 
 # And the dialog itself: the one Moe draws, or the AppleScript one.
-if [ -x "/Applications/Memoe.app/Contents/MacOS/moe-confirm" ]; then
+if [ -x "/Applications/Memoe.app/Contents/MacOS/moe-confirm" ] || [ -x "$HOME/Applications/Memoe.app/Contents/MacOS/moe-confirm" ]; then
   green "  ✓ Moe's own confirmation dialog is installed"
 elif [ -x "$MOE/tools/confirm.sh" ]; then
   amber "  … Moe's dialog is missing; sends fall back to the plain macOS one"

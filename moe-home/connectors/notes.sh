@@ -49,6 +49,8 @@ notes_open() { [ -z "${MOE_SYNC:-}" ] || /usr/bin/pgrep -xq Notes; }
 # from a test run that left MOE_BIN unset). Without MOE_BIN the last definite
 # answer stands, which is what "unknown" already does.
 MOE_STATUS_BIN="${MOE_BIN:-}"
+# A person who is not an administrator has Memoe in ~/Applications.
+[ -n "${MOE_BIN:-}" ] || [ -x /Applications/Memoe.app/Contents/MacOS/Moe ] || [ ! -x "$HOME/Applications/Memoe.app/Contents/MacOS/Moe" ] || MOE_BIN="$HOME/Applications/Memoe.app/Contents/MacOS/Moe"
 MOE_BIN="${MOE_BIN:-/Applications/Memoe.app/Contents/MacOS/Moe}"
 notes_access() {
   local mem="${MOE_HOME:-$HOME/.moe}/state/notes-access" a=""

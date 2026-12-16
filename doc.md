@@ -142,6 +142,16 @@ itself up to date and run its background jobs, so the other choice is
 **Quit**. If it cannot copy itself, it says nothing was changed and asks
 you to drag it there yourself.
 
+You do not need to be an administrator of your Mac. If your account cannot
+add apps to the Mac's shared Applications folder, **Move to Applications**
+puts Memoe in the Applications folder inside your home folder instead
+(making that folder if it is not there yet) and says so before it does.
+Memoe works the same from there, and updates itself there. If you drag it
+yourself and your Mac asks for an administrator's password you don't have,
+drag it into that folder in your home folder instead. If someone has already
+put a Memoe in the shared Applications folder and your account cannot
+replace it, Memoe says so and offers to **Open the one in Applications**.
+
 After that, the welcome asks for what Moe needs, one thing at a time: the
 microphone, so it can hear you, then permission to notice its talk key and
 to see your screen. You can skip any of them, and whatever you skip is asked
@@ -6026,8 +6036,20 @@ When your account's BAA ends, all of this lifts at once: Email Moe, Text
 Moe and a WhatsApp agent are offered again, and the premium voice is the
 usual one. Cancelling the HIPAA add-on ends the BAA the moment you confirm,
 not at the end of the month you have paid for; the add-on's $5 simply runs
-out then, with nothing more charged and nothing refunded. To be covered
-again, accept the BAA again.
+out then, with nothing more charged and nothing refunded.
+
+To be covered again, accept the BAA again. Once the add-on is paid for and
+not cancelled — for example after you renew it from the billing page — the
+add-on's row in Settings › Privacy › Patient information reads *Subscribed,
+but no BAA is in effect for this account* with **Accept the BAA** beside
+**Cancel…**. It opens the same form as when you first added it: your
+organisation's legal name, your name and your title, and the box that says
+you accept on your organisation's behalf. Press **Accept** and the BAA is in
+effect straight away — nothing is charged, the row reads *Your BAA is in
+effect*, everything above applies again, and we email you a copy. If you
+renewed after cancelling, the form opens by itself the next time Memoe reads
+the add-on. While the add-on is cancelled there is no **Accept the BAA**: a
+cancelled add-on can't carry one.
 
 Meeting audio is not kept forever. When a meeting's notes were never
 written, its recording is kept for 30 days so the notes can be written from
@@ -6385,6 +6407,29 @@ conversation lives in the page until you close the tab. The privacy page
 says exactly what leaves your browser.
 
 ## Change log
+- **unreleased (2026-12-16)** — A Mac user who is not an administrator can install and run Memoe. `/Applications`
+  is root:admin 775, so for a standard account Move to Applications failed (and told them to drag it into the
+  folder they could not write), and a copy in `~/Applications` met RunningFromHere's developer refusal
+  ("./scripts/install.sh") and exit(2). Now `RunningFromHere.installedLocation` accepts `/Applications/Memoe.app`
+  or `~/Applications/Memoe.app` (resolved, release identifier only) and is the one source for InstanceLock's rank
+  and the open-at-login job; `MoveToApplications.placement` keeps an existing install where it is, otherwise picks
+  `/Applications` when writable and `~/Applications` (made if missing) when not, same copy-beside-then-rename; a
+  Memoe in `/Applications` this account cannot replace is `.cannotReplace` (open it, or quit). The refusal talks
+  about scripts only to a build inside a git checkout; anyone else gets plain words. Payload scripts' `MOE_BIN`
+  defaults fall back to `~/Applications`. `RunningFromHereTests`, `MoveToApplicationsTests`. Needs a release.
+  Sparkle updating in `~/Applications` is not yet tested end to end.
+- **unreleased (2026-12-10)** — HIPAA add-on: **accept the BAA again** from the Mac (owner decision 2026-12-10).
+  A paid, non-cancelling add-on with no BAA in effect (most often renewed in Stripe's portal after a cancel ended
+  the BAA) shows **Accept the BAA** beside Cancel… in Settings › Privacy › Patient information; it opens the same
+  click-through (`ConsentSheet.Kind.baaAgain`: organisation, name, title, tick; no Terms, no payment) and posts
+  `POST /v1/billing/hipaa/baa`, which records the acceptance (no checkout nonce, audited `baa_accepted` with
+  `again`) and has `moe_auth.baa_settle` set `baa_signed_at` in the same transaction
+  (`moe_auth.accept_baa_again`; the trigger guard is unchanged), then sends the confirmation mail. Refused 409
+  `cancelling` / `no_subscription` / `in_effect` / `stale_baa`, 400 `baa_required`, writing nothing. A Mac that
+  last saw the add-on cancelled opens the form by itself when a read shows it renewed (`moe.hipaa.sawCancelled`).
+  There is no in-app un-cancel; renewing is Stripe's portal. Admin account page lists every acceptance, "at
+  checkout" or "again, from the app". `HIPAAAddonOfferTests` and the edge's own test. Mac part
+  needs a release; edge part needs `./scripts/deploy.sh edge`.
 - **unreleased (2026-12-09)** — Services offers its sixty-six sign-in services again, and Connect on any of
   them works. The Hermes pin to upstream v1.0.0 (a95b46d004) took Hermes's MCP catalog and `hermes mcp
   install` away (upstream #148223), so a Mac on that pin listed one service and Connect answered "Run

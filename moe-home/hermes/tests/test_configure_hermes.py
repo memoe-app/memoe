@@ -4931,3 +4931,74 @@ class AwayShellGate(unittest.TestCase):
         unset = boot.index("\nunset MOE_MACHINE_SECRET\n")
         self.assertGreater(unset, claim_end)
         self.assertLess(unset, boot.index("exec /opt/hermes/docker/main-wrapper.sh"))
+
+
+class WhatsAppNoBannerTests(unittest.TestCase):
+    """2026-12-16: a reply Moe sent to the owner's contact on WhatsApp opened
+    with "☤ *Hermes Agent*" and a rule. `.env` said `WHATSAPP_REPLY_PREFIX=`
+    (none), and Hermes 1.0's `_bridge_env` drops an empty value — `if
+    reply_prefix:` — so the bridge saw it unset and used its default banner.
+    Measured on the pinned engine: with no config key the bridge env lacks
+    WHATSAPP_REPLY_PREFIX; with `reply_prefix: ""` it carries ''.
+
+    To watch it go red: remove the `apply_whatsapp_no_banner` call in
+    `build_config`, or its `set_if_absent`."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.script = configure
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="moe-wa-banner-")
+
+    def tearDown(self):
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def env(self, text):
+        with open(os.path.join(self.home, ".env"), "w") as f:
+            f.write(text)
+
+    def apply(self, cfg):
+        report = self.script.Report()
+        self.script.apply_whatsapp_no_banner(cfg, self.home, report)
+        return report
+
+    def test_an_empty_prefix_in_env_becomes_an_empty_config_value(self):
+        self.env("WHATSAPP_ENABLED=true\nWHATSAPP_REPLY_PREFIX=\n")
+        cfg = {"platforms": {"whatsapp": {"enabled": True}}}
+        self.apply(cfg)
+        self.assertEqual(cfg["platforms"]["whatsapp"]["reply_prefix"], "")
+        self.assertIs(cfg["platforms"]["whatsapp"]["enabled"], True,
+                      "writing the prefix touched whether WhatsApp is on")
+
+    def test_no_env_at_all_still_gets_no_banner(self):
+        cfg = {}
+        self.apply(cfg)
+        self.assertEqual(cfg["platforms"]["whatsapp"]["reply_prefix"], "")
+
+    def test_a_prefix_the_person_chose_is_left_to_env(self):
+        self.env("WHATSAPP_REPLY_PREFIX=Moe:\n")
+        cfg = {"platforms": {"whatsapp": {"enabled": True}}}
+        report = self.apply(cfg)
+        self.assertNotIn("reply_prefix", cfg["platforms"]["whatsapp"])
+        self.assertEqual(report.written, [])
+
+    def test_a_config_value_already_set_is_never_overwritten(self):
+        self.env("WHATSAPP_REPLY_PREFIX=\n")
+        cfg = {"platforms": {"whatsapp": {"reply_prefix": "Sent by Moe\n"}}}
+        self.apply(cfg)
+        self.assertEqual(cfg["platforms"]["whatsapp"]["reply_prefix"], "Sent by Moe\n")
+
+
+
+class WhatsAppNoBannerFullRun(ConfigureFixture):
+    def test_a_launch_writes_it_into_config_yaml(self):
+        """Through the whole script, the way every launch reaches it."""
+        os.makedirs(self.hermes_home, exist_ok=True)
+        with open(os.path.join(self.hermes_home, ".env"), "a") as f:
+            f.write("WHATSAPP_ENABLED=true\nWHATSAPP_REPLY_PREFIX=\n")
+        code, out = self.run_script()
+        self.assertEqual(code, 0, out)
+        with open(os.path.join(self.hermes_home, "config.yaml")) as f:
+            cfg = yaml.safe_load(f)
+        self.assertEqual(cfg["platforms"]["whatsapp"]["reply_prefix"], "", out)

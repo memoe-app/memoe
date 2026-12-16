@@ -251,12 +251,23 @@ struct MoveToApplicationsTests {
                            id: String? = "com.memoe.app",
                            debug: Bool = false, test: Bool = false, unattended: Bool = false,
                            exists: Bool = false, running: Bool = false,
+                           systemWritable: Bool = true, userExists: Bool = false,
                            asked: UnsafeMutablePointer<Int>? = nil) -> Move.Situation {
         Move.Situation(bundlePath: path, bundleIdentifier: id, releaseIdentifier: "com.memoe.app",
                        debugBuild: debug, underTest: test, unattended: unattended,
-                       destinationExists: { asked?.pointee += 1; return exists },
-                       destinationRunning: { asked?.pointee += 1; return running })
+                       placement: {
+                           asked?.pointee += 1
+                           return Move.placement(systemWritable: systemWritable, systemExists: exists,
+                                                 userExists: userExists, home: Self.home)
+                       },
+                       running: { _ in asked?.pointee += 1; return running })
     }
+
+    static let home = "/Users/someone"
+    static let system = Move.Placement(destination: "/Applications/Memoe.app", exists: false,
+                                       replaceable: true, personal: false)
+    static let personal = Move.Placement(destination: "/Users/someone/Applications/Memoe.app", exists: false,
+                                         replaceable: true, personal: true)
 
     @Test("where a copy is running from")
     func origins() {
@@ -269,15 +280,52 @@ struct MoveToApplicationsTests {
 
     @Test("a downloaded copy on its disk image, or a temporary copy, is offered the move")
     func offered() {
-        #expect(Move.decide(situation()) == .offerMove(.diskImage))
+        #expect(Move.decide(situation()) == .offerMove(.diskImage, Self.system))
         #expect(Move.decide(situation(path: "/private/var/folders/ab/x/T/AppTranslocation/1C/d/Memoe.app"))
-                == .offerMove(.translocated))
+                == .offerMove(.translocated, Self.system))
     }
 
     @Test("a Memoe already in Applications is asked about, never replaced unasked")
     func existingIsAsked() {
-        #expect(Move.decide(situation(exists: true)) == .askReplace(.diskImage))
-        #expect(Move.decide(situation(exists: true, running: true)) == .alreadyOpen)
+        var there = Self.system
+        there.exists = true
+        #expect(Move.decide(situation(exists: true)) == .askReplace(.diskImage, there))
+        #expect(Move.decide(situation(exists: true, running: true)) == .alreadyOpen("/Applications/Memoe.app"))
+    }
+
+    // MARK: Someone who is not an administrator
+
+    @Test("this account cannot write /Applications: the move goes to the Applications folder in their home")
+    func notAnAdministrator() {
+        #expect(Move.decide(situation(systemWritable: false)) == .offerMove(.diskImage, Self.personal))
+        #expect(Move.decide(situation(path: "/private/var/folders/ab/x/T/AppTranslocation/1C/d/Memoe.app",
+                                      systemWritable: false)) == .offerMove(.translocated, Self.personal))
+        // …and the offer says where, and why, in plain words.
+        let why = Move.Words.why(.diskImage, personal: true)
+        #expect(why.contains("Applications folder in your home folder"))
+        #expect(why.contains("administrator"))
+        #expect(!Move.Words.why(.diskImage).contains("home folder"))
+    }
+
+    @Test("a Memoe already in the home Applications folder is replaced there, even by an administrator")
+    func personalCopyStaysPersonal() {
+        var there = Self.personal
+        there.exists = true
+        #expect(Move.decide(situation(userExists: true)) == .askReplace(.diskImage, there))
+        #expect(Move.decide(situation(systemWritable: false, userExists: true)) == .askReplace(.diskImage, there))
+        #expect(Move.decide(situation(running: true, userExists: true))
+                == .alreadyOpen("/Users/someone/Applications/Memoe.app"))
+    }
+
+    @Test("a Memoe in /Applications this account cannot replace is said plainly, never shadowed by a second copy")
+    func cannotReplaceShared() {
+        #expect(Move.decide(situation(exists: true, systemWritable: false)) == .cannotReplace("/Applications/Memoe.app"))
+        #expect(Move.decide(situation(exists: true, systemWritable: false, userExists: true))
+                == .cannotReplace("/Applications/Memoe.app"))
+        #expect(Move.decide(situation(exists: true, running: true, systemWritable: false))
+                == .alreadyOpen("/Applications/Memoe.app"))
+        #expect(Move.Words.cannotReplaceWhy.contains("administrator"))
+        #expect(Move.Words.cannotReplaceWhy.contains("open the one that's there"))
     }
 
     @Test("inert in a debug build, in Memoe Dev, under test, unattended, and for the installed app")
@@ -291,6 +339,7 @@ struct MoveToApplicationsTests {
             situation(id: nil, asked: &asked),                       // a bare `swift build` binary
             situation(unattended: true, asked: &asked),
             situation(path: "/Applications/Memoe.app", asked: &asked),               // Sparkle, install.sh, catch-up.sh
+            situation(path: "/Users/someone/Applications/Memoe.app", systemWritable: false, asked: &asked),
             situation(path: "/Users/someone/moe/dist/Memoe.app", asked: &asked),     // RunningFromHere's case
             situation(path: "/Volumes/Memoe/Memoe.app/Contents/MacOS/Memoe", asked: &asked),
         ]
@@ -357,6 +406,7 @@ struct MoveToApplicationsTests {
             let fm = FileManager.default
             return Move.Files(
                 exists: { fm.fileExists(atPath: $0) },
+                makeFolder: { try fm.createDirectory(atPath: $0, withIntermediateDirectories: true) },
                 copy: { [self] in if failCopy { throw Refused() }; try fm.copyItem(atPath: $0, toPath: $1) },
                 rename: { [self] in if failRename { throw Refused() }; try fm.moveItem(atPath: $0, toPath: $1) },
                 trash: { [self] path in
@@ -383,6 +433,25 @@ struct MoveToApplicationsTests {
         #expect(box.trashed.isEmpty)
         // A copy, not a move: the disk image is read-only and stays as it was.
         #expect(box.version(at: from) == "0.3.25")
+    }
+
+    @Test("no Applications folder in the home yet: it is made, and the copy lands whole inside it")
+    func movesIntoAHomeWithNoApplicationsFolder() throws {
+        let box = Box()
+        let from = box.bundle("Volumes", version: "0.3.27")
+        let home = box.root.appendingPathComponent("home").path
+        try? FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+        let place = Move.placement(systemWritable: false, systemExists: false, userExists: false, home: home)
+        // A require, not an expect: if placement ever answered the real
+        // /Applications, this test must stop before it copies anything there.
+        try #require(place.destination == home + "/Applications/Memoe.app")
+        #expect(!FileManager.default.fileExists(atPath: home + "/Applications"))
+        #expect(Move.move(bundle: from, to: place.destination, replacing: false, files: box.files, tag: "t") == nil)
+        #expect(box.version(at: place.destination) == "0.3.27")
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: home + "/Applications")) == ["Memoe.app"])
+        #expect(box.cleared == [place.destination])
+        // …and that is where RunningFromHere lets it run.
+        #expect(RunningFromHere.installedLocation(of: place.destination, home: home) == place.destination)
     }
 
     @Test("one already there, and no yes: it is left exactly as it was")
@@ -497,17 +566,102 @@ struct MoveToApplicationsTests {
         #expect(Move.Words.replaceWhy(existing: "0.3.24", this: "0.3.25").contains("0.3.24"))
         #expect(Move.Words.replaceWhy(existing: "0.3.24", this: "0.3.25").contains("Trash"))
         #expect(Move.Words.replaceWhy(existing: nil, this: nil).contains("not touched"))
-        #expect(Move.Words.failed.contains("Nothing was changed"))
+        for personal in [false, true] {
+            let failed = Move.Words.failed(personal: personal)
+            #expect(failed.contains("Nothing was changed"))
+            #expect(failed.contains("home folder"), "a person who cannot write /Applications is told where else")
+            for word in ["install.sh", "sudo", "/Applications", "~/", "Terminal"] {
+                #expect(!failed.contains(word), "\(word)")
+            }
+        }
         // In the source, every move sits behind the answer to a question.
         let text = try source("Sources/Moe/Onboarding/MoveToApplications.swift")
         let live = body(of: "atLaunch", in: text)
         #expect(live.components(separatedBy: "move(bundle:").count - 1 == 2)
-        #expect(live.contains("guard ask(Words.title, Words.why(from), [Words.move, Words.quit]) == 0 else { leave() }"))
-        #expect(live.contains("case 0:\n                finish(move(bundle: bundle, to: destination, replacing: true"))
+        #expect(live.contains("guard ask(Words.title, Words.why(from, personal: place.personal), [Words.move, Words.quit]) == 0 else { leave() }"))
+        #expect(live.contains("case 0:\n                finish(move(bundle: bundle, to: place.destination, replacing: true"))
         // …and it runs before the developer's refusal, which a stranger must never meet.
         let delegate = try source("Sources/Moe/AppDelegate.swift")
         let offer = try #require(delegate.range(of: "MoveToApplications.atLaunch()"))
         let refusal = try #require(delegate.range(of: "RunningFromHere.enforce()"))
         #expect(offer.lowerBound < refusal.lowerBound)
+    }
+}
+
+/// The refusal that keeps a developer's build from passing for Memoe, and
+/// the two Applications folders it accepts. Paths only; nothing is launched.
+struct RunningFromHereTests {
+    @Test("installed means /Applications or the person's own ~/Applications, and nothing else")
+    func installedLocations() {
+        let home = "/Users/someone"
+        #expect(RunningFromHere.installedLocation(of: "/Applications/Memoe.app", home: home) == "/Applications/Memoe.app")
+        #expect(RunningFromHere.installedLocation(of: "/Users/someone/Applications/Memoe.app", home: home)
+                == "/Users/someone/Applications/Memoe.app")
+        #expect(RunningFromHere.installedLocation(of: "/Users/someone/Applications/Memoe.app/", home: home) != nil)
+        for elsewhere in ["/Users/someone/moe/dist/Memoe.app", "/Users/someone/Downloads/Memoe.app",
+                          "/Users/other/Applications/Memoe.app", "/Applications/Memoe.app.old",
+                          "/Applications/Memoe Dev.app", "/Volumes/Memoe/Memoe.app",
+                          "/Users/someone/Applications/Utilities/Memoe.app"] {
+            #expect(RunningFromHere.installedLocation(of: elsewhere, home: home) == nil, "\(elsewhere)")
+        }
+    }
+
+    @Test("a symlinked home still matches, resolved on both sides")
+    func symlinkedHome() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("moe-rfh-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        let real = root.appendingPathComponent("real")
+        try fm.createDirectory(at: real.appendingPathComponent("Applications/Memoe.app"), withIntermediateDirectories: true)
+        let link = root.appendingPathComponent("link")
+        try fm.createSymbolicLink(at: link, withDestinationURL: real)
+        #expect(RunningFromHere.installedLocation(of: real.path + "/Applications/Memoe.app", home: link.path) != nil)
+    }
+
+    @Test("the installed path is this copy's own folder when it is installed, else whichever exists")
+    func installedPathFollowsTheCopy() {
+        let home = "/Users/someone"
+        let user = "/Users/someone/Applications/Memoe.app"
+        #expect(RunningFromHere.installedPath(bundlePath: user, home: home, exists: { _ in true }) == user)
+        #expect(RunningFromHere.installedPath(bundlePath: "/Applications/Memoe.app", home: home, exists: { _ in true })
+                == "/Applications/Memoe.app")
+        #expect(RunningFromHere.installedPath(bundlePath: "/x/Memoe Dev.app", home: home, exists: { $0 == user }) == user)
+        #expect(RunningFromHere.installedPath(bundlePath: "/x/Memoe Dev.app", home: home, exists: { _ in false })
+                == "/Applications/Memoe.app")
+    }
+
+    @Test("a stranger is never told about scripts or Moe Dev; a developer's build still is")
+    func refusalWords() {
+        let stranger = RunningFromHere.refusal(here: "/Users/someone/Downloads/Memoe.app", developer: false)
+        for word in ["./scripts", "install.sh", "catch-up", "Moe Dev", "identifier", "build"] {
+            #expect(!stranger.title.contains(word) && !stranger.text.contains(word), "\(word)")
+        }
+        #expect(stranger.text.contains("/Users/someone/Downloads"))
+        #expect(stranger.text.contains("Applications folder in your home folder"))
+        #expect(stranger.text.contains("administrator"))
+
+        let developer = RunningFromHere.refusal(here: "/Users/dev/moe/dist/Memoe.app", developer: true)
+        #expect(developer.text.contains("./scripts/install.sh"))
+        #expect(developer.text.contains("/Users/dev/moe/dist/Memoe.app"))
+    }
+
+    @Test("a build inside a checkout is a developer's; a download is not")
+    func checkoutIsDeveloper() {
+        let gits: Set<String> = ["/Users/dev/moe/.git", "/Users/dev/moe-release/.git"]
+        let exists: (String) -> Bool = { gits.contains($0) }
+        #expect(RunningFromHere.isInsideCheckout("/Users/dev/moe/dist/Memoe.app", exists: exists))
+        #expect(RunningFromHere.isInsideCheckout("/Users/dev/moe-release/dist/Memoe.app", exists: exists))
+        #expect(!RunningFromHere.isInsideCheckout("/Users/dev/Downloads/Memoe.app", exists: exists))
+        #expect(!RunningFromHere.isInsideCheckout("/Applications/Memoe.app", exists: exists))
+    }
+
+    @Test("every reader of the installed location asks RunningFromHere, not a literal path")
+    func noLiteralInstalledPath() throws {
+        for file in ["Sources/Moe/InstanceLock.swift", "Sources/Moe/MainWindow.swift",
+                     "Sources/Moe/Onboarding/MoveToApplications.swift"] {
+            let text = try source(file)
+            let code = text.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+            #expect(!code.contains { $0.contains("\"/Applications/Memoe.app") }, "\(file)")
+        }
     }
 }

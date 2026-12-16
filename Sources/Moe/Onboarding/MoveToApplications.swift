@@ -21,8 +21,8 @@ import MachO
 ///     checks, before any path is looked at;
 ///   * a test process (`underTest`), and the tests themselves, which hand in
 ///     their own destination and file operations and never the real ones;
-///   * the installed app. Sparkle replaces `/Applications/Memoe.app` in
-///     place and relaunches it from there; `scripts/install.sh` and
+///   * the installed app. Sparkle replaces `/Applications/Memoe.app` (or
+///     `~/Applications/Memoe.app`) in place and relaunches it from there; `scripts/install.sh` and
 ///     `scripts/catch-up.sh` copy beside it and swap by rename. All three
 ///     end with Memoe running from Applications, which is `.elsewhere` here
 ///     and decides `.nothing`.
@@ -31,6 +31,17 @@ import MachO
 /// bundle that is not at the installed path, for the reason at the top of
 /// that file. A Memoe that stays on the disk image cannot run, so the offer
 /// does not pretend it can.
+///
+/// **Which Applications folder.** `/Applications` needs an administrator
+/// (root:admin, 775). A person whose account is not one could not install
+/// Memoe at all until 2026-12-16: the copy failed and the failure told them
+/// to drag it into the folder they had just been unable to write. Now
+/// `placement` picks: an installed copy where it already is; otherwise
+/// `/Applications` when this account can write it; otherwise the person's
+/// own `~/Applications`, made if missing — which `RunningFromHere` accepts
+/// as installed. A Memoe already in `/Applications` that this account cannot
+/// replace is said plainly (`.cannotReplace`), never worked around with a
+/// second copy that shares its identifier.
 enum MoveToApplications {
 
     // MARK: - Where this copy is running from
@@ -66,18 +77,57 @@ enum MoveToApplications {
         var unattended: Bool
         /// Asked only once everything above says this is a real person's
         /// downloaded copy — never for a dev build, a test or the installed app.
-        var destinationExists: () -> Bool
-        var destinationRunning: () -> Bool
+        var placement: () -> Placement
+        /// Whether a Memoe is running from this path right now.
+        var running: (String) -> Bool
+    }
+
+    /// Where this copy would go, and what is already there.
+    struct Placement: Equatable {
+        var destination: String
+        /// A Memoe is already at `destination`.
+        var exists: Bool
+        /// …and this account may move it to the Trash. Always true when
+        /// nothing is there.
+        var replaceable: Bool
+        /// `destination` is the Applications folder in the person's home.
+        var personal: Bool
+    }
+
+    /// Which Applications folder, from three facts and nothing else:
+    ///
+    ///   1. a Memoe in `/Applications` stays the one — replaced in place if
+    ///      this account can write the folder, otherwise left alone and
+    ///      reported (`replaceable: false`), never shadowed by a second copy;
+    ///   2. a Memoe in `~/Applications` is replaced in place;
+    ///   3. a first install goes to `/Applications` when this account can
+    ///      write it, and to `~/Applications` when it cannot.
+    static func placement(systemWritable: Bool, systemExists: Bool, userExists: Bool,
+                          home: String) -> Placement {
+        let system = RunningFromHere.systemInstalledPath
+        let user = RunningFromHere.userInstalledPath(home: home)
+        if systemExists {
+            return Placement(destination: system, exists: true, replaceable: systemWritable, personal: false)
+        }
+        if userExists {
+            return Placement(destination: user, exists: true, replaceable: true, personal: true)
+        }
+        return systemWritable
+            ? Placement(destination: system, exists: false, replaceable: true, personal: false)
+            : Placement(destination: user, exists: false, replaceable: true, personal: true)
     }
 
     enum Decision: Equatable {
         /// Not this code's business. The reason goes to the log.
         case nothing(String)
-        case offerMove(Origin)
+        case offerMove(Origin, Placement)
         /// There is already a Memoe in Applications: ask before replacing.
-        case askReplace(Origin)
+        case askReplace(Origin, Placement)
         /// …and it is open right now: switch to it, replace nothing.
-        case alreadyOpen
+        case alreadyOpen(String)
+        /// …in the shared Applications folder, and this account cannot
+        /// replace it: offer to open that one, or quit.
+        case cannotReplace(String)
     }
 
     static func decide(_ s: Situation) -> Decision {
@@ -88,8 +138,10 @@ enum MoveToApplications {
         guard s.bundlePath.hasSuffix(".app") else { return .nothing("not an app bundle") }
         let from = origin(ofPath: s.bundlePath)
         guard from != .elsewhere else { return .nothing("not on a disk image or a temporary copy") }
-        if s.destinationRunning() { return .alreadyOpen }
-        return s.destinationExists() ? .askReplace(from) : .offerMove(from)
+        let place = s.placement()
+        if s.running(place.destination) { return .alreadyOpen(place.destination) }
+        guard place.exists else { return .offerMove(from, place) }
+        return place.replaceable ? .askReplace(from, place) : .cannotReplace(place.destination)
     }
 
     // MARK: - The move
@@ -99,6 +151,9 @@ enum MoveToApplications {
     /// through `Files.real`, from `atLaunch`, after a click.
     struct Files {
         var exists: (String) -> Bool
+        /// Make the destination's folder if it is missing — a person's own
+        /// `~/Applications` often does not exist yet.
+        var makeFolder: (String) throws -> Void
         var copy: (_ from: String, _ to: String) throws -> Void
         var rename: (_ from: String, _ to: String) throws -> Void
         /// The copy being replaced goes to the Trash, not to nothing.
@@ -111,6 +166,7 @@ enum MoveToApplications {
 
         static let real = Files(
             exists: { FileManager.default.fileExists(atPath: $0) },
+            makeFolder: { try FileManager.default.createDirectory(atPath: $0, withIntermediateDirectories: true) },
             copy: { try FileManager.default.copyItem(atPath: $0, toPath: $1) },
             rename: { try FileManager.default.moveItem(atPath: $0, toPath: $1) },
             trash: { try FileManager.default.trashItem(at: URL(fileURLWithPath: $0), resultingItemURL: nil) },
@@ -169,6 +225,7 @@ enum MoveToApplications {
         let staging = stagingPath(for: destination, tag: tag)
         files.remove(staging)   // a leftover from a move that was interrupted
         do {
+            try files.makeFolder(URL(fileURLWithPath: destination).deletingLastPathComponent().path)
             try files.copy(bundle, staging)
         } catch {
             files.remove(staging)
@@ -214,11 +271,14 @@ enum MoveToApplications {
 
     enum Words {
         static let title = "Move Memoe to your Applications folder?"
-        static func why(_ origin: Origin) -> String {
+        static func why(_ origin: Origin, personal: Bool = false) -> String {
             let whereItIs = origin == .translocated
                 ? "macOS is running Memoe from a temporary copy — it does that with a downloaded app that hasn't been put in Applications yet."
                 : "Memoe is running from the disk image it came in."
-            return whereItIs + " It needs to live in Applications: that is where it keeps itself up to date, and where the things it does in the background can find it.\n\nI'll copy it there and open it from there. Nothing else on your Mac changes."
+            let whereTo = personal
+                ? "I'll copy it into the Applications folder in your home folder — putting apps in this Mac's shared Applications folder needs an administrator, and Memoe works the same from yours — and open it from there."
+                : "I'll copy it there and open it from there."
+            return whereItIs + " It needs to live in Applications: that is where it keeps itself up to date, and where the things it does in the background can find it.\n\n" + whereTo + " Nothing else on your Mac changes."
         }
         static let move = "Move to Applications"
         static let quit = "Quit"
@@ -241,8 +301,15 @@ enum MoveToApplications {
         static let alreadyOpenWhy = "It is running from your Applications folder. This copy isn't needed — you can eject the disk image."
         static let switchToIt = "Switch to it"
 
+        static let cannotReplaceTitle = "There is already a Memoe in Applications"
+        static let cannotReplaceWhy = "It's in this Mac's shared Applications folder, and replacing it there needs an administrator of this Mac, so this copy can't take its place. You can open the one that's there, or ask an administrator to replace it."
+
         static let failedTitle = "I couldn't put Memoe in Applications"
-        static let failed = "Nothing was changed. Drag Memoe into the Applications folder yourself — the disk image's window shows both — then open it from there."
+        static func failed(personal: Bool) -> String {
+            personal
+                ? "Nothing was changed. You can do it by hand: in Finder, open your home folder, make a folder called Applications there if there isn't one, drag Memoe into it from the disk image's window, then open it from there."
+                : "Nothing was changed. Drag Memoe into the Applications folder yourself — the disk image's window shows both — then open it from there. If your Mac asks for an administrator's password you don't have, use a folder called Applications in your home folder instead."
+        }
     }
 
     // MARK: - At launch
@@ -279,10 +346,15 @@ enum MoveToApplications {
     /// that one case it asks, and the process ends here whatever is chosen
     /// — moved and reopened from Applications, or quit.
     @MainActor
-    static func atLaunch(destination: String = RunningFromHere.installedPath) {
+    static func atLaunch(home: String = NSHomeDirectory()) {
         let env = ProcessInfo.processInfo.environment
         let bundle = Bundle.main.bundleURL.path
         let identifier = Bundle.main.bundleIdentifier
+        func runningApp(at path: String) -> NSRunningApplication? {
+            let there = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+            return NSRunningApplication.runningApplications(withBundleIdentifier: identifier ?? "")
+                .first { $0.bundleURL?.resolvingSymlinksInPath().path == there }
+        }
         let situation = Situation(
             bundlePath: bundle,
             bundleIdentifier: identifier,
@@ -290,37 +362,48 @@ enum MoveToApplications {
             debugBuild: isDebugBuild,
             underTest: underTest(environment: env, bundlePath: bundle),
             unattended: env["MOE_HEADLESS"] == "1" || !(env["MOE_ALLOW_UNINSTALLED"] ?? "").isEmpty,
-            destinationExists: { FileManager.default.fileExists(atPath: destination) },
-            destinationRunning: {
-                let there = URL(fileURLWithPath: destination).resolvingSymlinksInPath().path
-                return NSRunningApplication.runningApplications(withBundleIdentifier: identifier ?? "")
-                    .contains { $0.bundleURL?.resolvingSymlinksInPath().path == there }
-            })
+            placement: {
+                let fm = FileManager.default
+                let system = RunningFromHere.systemInstalledPath
+                return placement(
+                    systemWritable: fm.isWritableFile(atPath: (system as NSString).deletingLastPathComponent),
+                    systemExists: fm.fileExists(atPath: system),
+                    userExists: fm.fileExists(atPath: RunningFromHere.userInstalledPath(home: home)),
+                    home: home)
+            },
+            running: { runningApp(at: $0) != nil })
 
         switch decide(situation) {
         case .nothing:
             return
-        case .alreadyOpen:
-            Log.write("move to Applications: the installed Memoe is already open; switching to it")
+        case .alreadyOpen(let destination):
+            Log.write("move to Applications: the installed Memoe at \(destination) is already open; switching to it")
             _ = ask(Words.alreadyOpenTitle, Words.alreadyOpenWhy, [Words.switchToIt])
-            let there = URL(fileURLWithPath: destination).resolvingSymlinksInPath().path
-            NSRunningApplication.runningApplications(withBundleIdentifier: identifier ?? "")
-                .first { $0.bundleURL?.resolvingSymlinksInPath().path == there }?.activate()
+            runningApp(at: destination)?.activate()
             leave()
-        case .offerMove(let from):
-            Log.write("move to Applications: running from \(bundle); asking")
-            guard ask(Words.title, Words.why(from), [Words.move, Words.quit]) == 0 else { leave() }
-            finish(move(bundle: bundle, to: destination, replacing: false, files: .real), destination: destination)
-        case .askReplace(let from):
-            Log.write("move to Applications: running from \(bundle), and \(destination) exists; asking")
-            let text = Words.why(from).components(separatedBy: "\n\n")[0] + "\n\n"
-                + Words.replaceWhy(existing: version(ofBundleAt: destination), this: version(ofBundleAt: bundle))
-            switch ask(Words.replaceTitle, text, [Words.replace, Words.openExisting, Words.quit]) {
+        case .cannotReplace(let destination):
+            Log.write("move to Applications: \(destination) exists and this account cannot replace it; asking")
+            switch ask(Words.cannotReplaceTitle, Words.cannotReplaceWhy, [Words.openExisting, Words.quit]) {
             case 0:
-                finish(move(bundle: bundle, to: destination, replacing: true, files: .real), destination: destination)
-            case 1:
                 Log.write("move to Applications: opening the copy already there instead")
                 reopen(destination)
+            default:
+                leave()
+            }
+        case .offerMove(let from, let place):
+            Log.write("move to Applications: running from \(bundle); asking to move it to \(place.destination)")
+            guard ask(Words.title, Words.why(from, personal: place.personal), [Words.move, Words.quit]) == 0 else { leave() }
+            finish(move(bundle: bundle, to: place.destination, replacing: false, files: .real), place: place)
+        case .askReplace(let from, let place):
+            Log.write("move to Applications: running from \(bundle), and \(place.destination) exists; asking")
+            let text = Words.why(from).components(separatedBy: "\n\n")[0] + "\n\n"
+                + Words.replaceWhy(existing: version(ofBundleAt: place.destination), this: version(ofBundleAt: bundle))
+            switch ask(Words.replaceTitle, text, [Words.replace, Words.openExisting, Words.quit]) {
+            case 0:
+                finish(move(bundle: bundle, to: place.destination, replacing: true, files: .real), place: place)
+            case 1:
+                Log.write("move to Applications: opening the copy already there instead")
+                reopen(place.destination)
             default:
                 leave()
             }
@@ -328,13 +411,13 @@ enum MoveToApplications {
     }
 
     @MainActor
-    private static func finish(_ failure: Failure?, destination: String) -> Never {
+    private static func finish(_ failure: Failure?, place: Placement) -> Never {
         guard let failure else {
-            Log.write("move to Applications: moved to \(destination); reopening from there")
-            reopen(destination)
+            Log.write("move to Applications: moved to \(place.destination); reopening from there")
+            reopen(place.destination)
         }
         Log.write("move to Applications: \(failure.detail)")
-        _ = ask(Words.failedTitle, Words.failed, [Words.quit])
+        _ = ask(Words.failedTitle, Words.failed(personal: place.personal), [Words.quit])
         leave()
     }
 

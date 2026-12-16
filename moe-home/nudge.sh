@@ -67,6 +67,8 @@ except Exception:
     print(0)
 PY
 }
+# A person who is not an administrator has Memoe in ~/Applications.
+[ -n "${MOE_BIN:-}" ] || [ -x /Applications/Memoe.app/Contents/MacOS/Moe ] || [ ! -x "$HOME/Applications/Memoe.app/Contents/MacOS/Moe" ] || MOE_BIN="$HOME/Applications/Memoe.app/Contents/MacOS/Moe"
 MOE_BIN="${MOE_BIN:-/Applications/Memoe.app/Contents/MacOS/Moe}"
 if [ "$(heads_up_minutes)" != 0 ]; then
   : # the heads-up job owns this now

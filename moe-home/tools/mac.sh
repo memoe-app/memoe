@@ -36,6 +36,8 @@ set -uo pipefail
 # The app, for what needs its permissions (`menus`) or its meeting. Went
 # missing on 2026-09-06 with the hands-off guard, and under `set -u` every one
 # of those commands died on "unbound variable". Same default as apple.sh.
+# A person who is not an administrator has Memoe in ~/Applications.
+[ -n "${MOE_BIN:-}" ] || [ -x /Applications/Memoe.app/Contents/MacOS/Moe ] || [ ! -x "$HOME/Applications/Memoe.app/Contents/MacOS/Moe" ] || MOE_BIN="$HOME/Applications/Memoe.app/Contents/MacOS/Moe"
 MOE_BIN="${MOE_BIN:-/Applications/Memoe.app/Contents/MacOS/Moe}"
 
 SHOT_DIR="${MOE_SHOT_DIR:-$HOME/.moe/screen}"

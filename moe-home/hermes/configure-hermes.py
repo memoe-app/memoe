@@ -4716,6 +4716,32 @@ def channels_the_edge_holds(moe_home):
         return ()
 
 
+def apply_whatsapp_no_banner(cfg, hermes_home, report):
+    """No "☤ *Hermes Agent*" banner on messages Moe sends from the person's WhatsApp.
+
+    **The failure this is, 2026-12-16.** The owner asked Moe to reply to a
+    contact on WhatsApp, and the contact received the engine's name and a rule
+    above the reply. Moe had written ``WHATSAPP_REPLY_PREFIX=`` (empty) to
+    ``.env`` since the WhatsApp agent shipped, and the bridge honours an empty
+    value. Hermes 1.0's adapter does not pass it on: ``_bridge_env`` tests
+    ``if reply_prefix:``, an empty string is false, and the key is then
+    *removed* from the bridge's env, which ``bridge.js`` reads as "unset —
+    use the default banner". The adapter's own fingerprint comment says ""
+    means none; the code beside it disagrees.
+
+    ``reply_prefix`` in the platform's config block reaches ``extra`` and is
+    passed through when it is not ``None``, an empty string included, so it is
+    written here. A prefix the person chose (non-empty in ``.env``) is left to
+    the env route, which still works for it, and a config value already set is
+    never overwritten.
+    """
+    env = parse_env(read_text(os.path.join(hermes_home, ".env"))) if hermes_home else {}
+    if (env.get("WHATSAPP_REPLY_PREFIX") or "").strip():
+        return
+    set_if_absent(cfg, ["platforms", "whatsapp", "reply_prefix"], "", report,
+                  "platforms.whatsapp.reply_prefix")
+
+
 def apply_channel_holder(cfg, moe_home, report):
     """One holder per chat app: the cloud's, off this Mac.
 
@@ -6028,6 +6054,7 @@ def build_config(cfg, args, api_key, telegram_found, moe_deny, hermes_home, repo
     # owns its `enabled` key either way; these are only ever switched OFF.
     if apply_channel_holder(cfg, args.moe_home, report):
         report.channel_holder_moved = True
+    apply_whatsapp_no_banner(cfg, hermes_home, report)
 
     merge_hooks(cfg, fragment_data, report)
 

@@ -29,6 +29,8 @@ crawl_args() {
 # path below is kept only as a fallback for a checkout without the app: it
 # LAUNCHES Calendar.app visibly every time the sync timer fires, which is
 # the bug the EventKit path fixes. MOE_BIN overrides the location (tests).
+# A person who is not an administrator has Memoe in ~/Applications.
+[ -n "${MOE_BIN:-}" ] || [ -x /Applications/Memoe.app/Contents/MacOS/Moe ] || [ ! -x "$HOME/Applications/Memoe.app/Contents/MacOS/Moe" ] || MOE_BIN="$HOME/Applications/Memoe.app/Contents/MacOS/Moe"
 MOE_BIN="${MOE_BIN:-/Applications/Memoe.app/Contents/MacOS/Moe}"
 have_moe() { [ -x "$MOE_BIN" ]; }
 

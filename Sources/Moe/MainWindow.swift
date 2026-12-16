@@ -659,7 +659,7 @@ enum Launchd {
     /// inherit the permission you granted to Memoe.app.
     private static func jobDefinition(for label: String) -> [String: Any]? {
         let exe = Bundle.main.executableURL?.path
-            ?? "/Applications/Memoe.app/Contents/MacOS/Moe"
+            ?? RunningFromHere.installedPath() + "/Contents/MacOS/Moe"
         let logs = NSHomeDirectory() + "/.moe/logs"
         var job: [String: Any] = [
             "Label": label,
@@ -680,7 +680,10 @@ enum Launchd {
             job["ProgramArguments"] = [exe, "--sync"]
             job["StartInterval"] = 600
         case "com.memoe.app":
-            job["ProgramArguments"] = ["/usr/bin/open", "-a", "/Applications/Memoe.app"]
+            // The Applications folder this copy is in — `~/Applications`
+            // for a person who is not an administrator, where the shared
+            // folder holds no Memoe and `open -a` of it opens nothing.
+            job["ProgramArguments"] = ["/usr/bin/open", "-a", RunningFromHere.installedPath()]
             job["KeepAlive"] = false
         default:
             return nil

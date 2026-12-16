@@ -106,6 +106,8 @@ def client_json_path():
     here = os.path.dirname(os.path.abspath(__file__))
     for path in (os.path.join(MOE, "google-client.json"),
                  "/Applications/Memoe.app/Contents/Resources/google-client.json",
+                 # A person who is not an administrator has Memoe in ~/Applications.
+                 os.path.expanduser("~/Applications/Memoe.app/Contents/Resources/google-client.json"),
                  os.path.join(here, "..", "..", "Resources", "google-client.json")):
         if os.path.isfile(path):
             return os.path.normpath(path)
