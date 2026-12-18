@@ -23,6 +23,7 @@ import MoeMeeting
 ///     swift run MeetingNotesRedo --all --dry-run
 ///     swift run MeetingNotesRedo <folder> --dry-run --print   # show the notes it would write
 ///     swift run MeetingNotesRedo --all --echo                 # no AI: what the echo rule would drop
+///     swift run MeetingNotesRedo <folder> --out /tmp/notes    # write nothing in the meeting: new notes go to /tmp/notes/<folder>
 ///
 /// The brain is the `claude` CLI rather than the Hermes gateway, so this runs
 /// whether or not Moe is up.
@@ -37,7 +38,10 @@ struct ClaudeCLI: MeetingBrain {
         p.executableURL = URL(fileURLWithPath: binary)
         // No tools: the transcript is in the prompt and the reply is one
         // JSON object, so a tool call here is only ever a wrong turn.
-        p.arguments = ["-p", "--append-system-prompt", system, "--output-format", "text"]
+        // No MCP servers either, and nothing kept: a re-derivation reads one
+        // transcript and must not start the person's connectors.
+        p.arguments = ["-p", "--append-system-prompt", system, "--output-format", "text",
+                       "--tools", "", "--strict-mcp-config", "--no-session-persistence"]
         var env = ProcessInfo.processInfo.environment
         env["HOME"] = NSHomeDirectory()
         env["USER"] = NSUserName()
@@ -73,6 +77,7 @@ struct Fail: Error, CustomStringConvertible {
 @discardableResult
 func redo(_ folder: URL, brain: MeetingBrain, dryRun: Bool) async -> Bool {
     let name = folder.lastPathComponent
+    let old = (try? MeetingRecord.load(folder.appendingPathComponent("meeting.json")))?.notes
     switch await MeetingNotesRewrite.run(folder: folder, brain: brain, dryRun: dryRun) {
     case .failure(let failure):
         switch failure {
@@ -86,11 +91,34 @@ func redo(_ folder: URL, brain: MeetingBrain, dryRun: Bool) async -> Bool {
         print(dryRun ? "· \(name): would rewrite — \(delta)" : "✓ \(name): \(delta)")
         let named = done.record.speakerNames.compactMap { n in n.name.map { "speaker \(n.speaker) = \($0) (\(n.source.rawValue))" } }
         if !named.isEmpty { print("  names: " + named.joined(separator: ", ")) }
+        if let notes { print("  " + counts(before: old, after: notes)) }
         if printNotes, let notes {
             print("\n" + notes.markdown(date: done.record.startedAt, duration: done.record.durationSeconds) + "\n")
         }
+        // `--out DIR`: the new notes beside nothing of the meeting's own.
+        // The meeting's folder is only read.
+        if let outDir, let notes {
+            let dir = outDir.appendingPathComponent(name)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? notes.markdown(date: done.record.startedAt, duration: done.record.durationSeconds)
+                .write(to: dir.appendingPathComponent("summary.md"), atomically: true, encoding: .utf8)
+            try? MeetingRecord.encoder().encode(notes).write(to: dir.appendingPathComponent("notes.json"))
+        }
         return true
     }
+}
+
+/// "before: 21 action items (1 yours), 4 to do · after: 1 yours shown, 0
+/// folded, 2 asked of you, 9 others" — the measure the owner asked about.
+func counts(before: MeetingNotes?, after: MeetingNotes) -> String {
+    var line = ""
+    if let before {
+        let yours = before.actionItems.filter { $0.owner == "You" }.count
+        line += "before: \(before.actionItems.count) action items (\(yours) yours), \(before.todos.count) to do · "
+    }
+    let s = NextSteps(after)
+    return line + "after: \(s.shown.count) yours shown, \(s.folded.count) folded, \(s.asked.count) asked of you, "
+        + "\(s.othersCount) others"
 }
 
 // MARK: - What the echo rule does to a saved transcript
@@ -139,8 +167,11 @@ func echoReport(_ folder: URL) {
 let args = Array(CommandLine.arguments.dropFirst())
 let printNotes = args.contains("--print")
 let verbose = args.contains("--verbose")
-let dryRun = args.contains("--dry-run")
-let paths = args.filter { !$0.hasPrefix("--") }
+let dryRun = args.contains("--dry-run") || args.contains("--out")
+let outDir: URL? = args.firstIndex(of: "--out").flatMap { i in
+    i + 1 < args.count ? URL(fileURLWithPath: (args[i + 1] as NSString).expandingTildeInPath, isDirectory: true) : nil
+}
+let paths = args.enumerated().filter { i, a in !a.hasPrefix("--") && !(i > 0 && args[i - 1] == "--out") }.map(\.element)
 let meetingsRoot = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".moe/meetings")
 
 var folders: [URL]

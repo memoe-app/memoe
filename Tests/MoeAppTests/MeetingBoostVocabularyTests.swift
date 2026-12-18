@@ -25,10 +25,10 @@ struct MeetingBoostVocabularyTests {
 struct MeetingBoostCommonWordTests {
     @Test func aNameNeverReplacesEverydayWords() {
         let common = CommonWords(["able", "else", "pull", "just"])
-        #expect(!VocabularyBoost.keepInMeeting(from: "able", to: "Quillon", common: common))
-        #expect(!VocabularyBoost.keepInMeeting(from: "else,", to: "Quillon", common: common))
-        #expect(!VocabularyBoost.keepInMeeting(from: "just I'm", to: "Quillon", common: common))
-        #expect(VocabularyBoost.keepInMeeting(from: "Quilan,", to: "Quillon", common: common))
+        #expect(!VocabularyBoost.keepCorrection(from: "able", to: "Quillon", common: common))
+        #expect(!VocabularyBoost.keepCorrection(from: "else,", to: "Quillon", common: common))
+        #expect(!VocabularyBoost.keepCorrection(from: "just I'm", to: "Quillon", common: common))
+        #expect(VocabularyBoost.keepCorrection(from: "Quilan,", to: "Quillon", common: common))
     }
 
     /// 2026-12-07: the dictionary has base forms only, so "calls",
@@ -39,8 +39,8 @@ struct MeetingBoostCommonWordTests {
         let common = CommonWords(["call", "close", "scope", "column", "cousin", "run", "try", "plan"])
         for heard in ["calls", "closing", "scoping", "columns", "cousins", "running", "tries", "planned",
                       "called", "closed"] {
-            #expect(!VocabularyBoost.keepInMeeting(from: heard, to: "Sciallen", common: common), "\(heard)")
-            #expect(!VocabularyBoost.keepInMeeting(from: heard, to: "Corvin", common: common), "\(heard)")
+            #expect(!VocabularyBoost.keepCorrection(from: heard, to: "Sciallen", common: common), "\(heard)")
+            #expect(!VocabularyBoost.keepCorrection(from: heard, to: "Corvin", common: common), "\(heard)")
         }
     }
 
@@ -51,20 +51,20 @@ struct MeetingBoostCommonWordTests {
     @Test func anEverydayWordGivesWayOnlyToTheSameSound() {
         let common = CommonWords(["surely", "tulip", "core", "able", "apple", "push", "just", "shall",
                                   "mark", "will", "grace", "certainly"])
-        #expect(VocabularyBoost.keepInMeeting(from: "surely", to: "Sorelle", common: common))
-        #expect(VocabularyBoost.keepInMeeting(from: "tulip core", to: "Tulipcor", common: common))
+        #expect(VocabularyBoost.keepCorrection(from: "surely", to: "Sorelle", common: common))
+        #expect(VocabularyBoost.keepCorrection(from: "tulip core", to: "Tulipcor", common: common))
         // Measured wrong fixes from the same day, refused.
-        #expect(!VocabularyBoost.keepInMeeting(from: "able", to: "Atell", common: common))
-        #expect(!VocabularyBoost.keepInMeeting(from: "apple", to: "Atell", common: common))
-        #expect(!VocabularyBoost.keepInMeeting(from: "push", to: "Pulsar", common: common))
-        #expect(!VocabularyBoost.keepInMeeting(from: "just", to: "Mews", common: common))
-        #expect(!VocabularyBoost.keepInMeeting(from: "shall", to: "Sielle", common: common))
-        #expect(!VocabularyBoost.keepInMeeting(from: "certainly", to: "Sorelle", common: common))
+        #expect(!VocabularyBoost.keepCorrection(from: "able", to: "Atell", common: common))
+        #expect(!VocabularyBoost.keepCorrection(from: "apple", to: "Atell", common: common))
+        #expect(!VocabularyBoost.keepCorrection(from: "push", to: "Pulsar", common: common))
+        #expect(!VocabularyBoost.keepCorrection(from: "just", to: "Mews", common: common))
+        #expect(!VocabularyBoost.keepCorrection(from: "shall", to: "Sielle", common: common))
+        #expect(!VocabularyBoost.keepCorrection(from: "certainly", to: "Sorelle", common: common))
         // Short words collide with names all day; a change of capitals is
         // not a fix.
-        #expect(!VocabularyBoost.keepInMeeting(from: "mark", to: "Marc", common: common))
-        #expect(!VocabularyBoost.keepInMeeting(from: "will", to: "Will", common: common))
-        #expect(!VocabularyBoost.keepInMeeting(from: "grace", to: "Grace", common: common))
+        #expect(!VocabularyBoost.keepCorrection(from: "mark", to: "Marc", common: common))
+        #expect(!VocabularyBoost.keepCorrection(from: "will", to: "Will", common: common))
+        #expect(!VocabularyBoost.keepCorrection(from: "grace", to: "Grace", common: common))
     }
 }
 
@@ -85,10 +85,10 @@ struct MeetingBoostShortNameTests {
     }
 
     /// FluidAudio's documented setting for short terms that collide with
-    /// ordinary English, on the meeting session only.
+    /// ordinary English. Voice turns have it too since 2026-12-17
+    /// (`VoiceBoostGuardTests`).
     @Test func theMeetingSessionTapersShortTerms() {
         #expect(VocabularyBoost.meetingRescorerConfig.shortTermCbwTaperPivot == 5)
         #expect(!VocabularyBoost.meetingRescorerConfig.spotterRescueEnabled)
-        #expect(VocabularyBoost.rescorerConfig.shortTermCbwTaperPivot <= 1)
     }
 }

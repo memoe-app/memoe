@@ -31,13 +31,64 @@ public struct MeetingNotes: Equatable, Codable, Sendable {
         /// How sure the owner is (`NotesContract.enforce`). Absent on items
         /// written before it existed and on a live scan's.
         public var ownerConfidence: OwnerConfidence?
-        public init(who: String, what: String, when: String) {
+        /// Whether `who` took it on, or was only asked to (`Status`). Nil on
+        /// every item written before the question was put, read as agreed —
+        /// which is what those notes meant by an action item.
+        public var status: Status?
+        /// How much it matters, 3 (most) to 1 (least), as the notes judged
+        /// it. Nil on older items and read as 2: ordinary.
+        public var importance: Int?
+        public init(who: String, what: String, when: String, status: Status? = nil, importance: Int? = nil) {
             self.who = who; self.what = what; self.when = when
+            self.status = status; self.importance = importance
         }
         public var line: String {
             var s = "- **\(owner.isEmpty ? "Someone on the call" : owner)**: \(what)"
             if !when.isEmpty { s += " — by \(when)" }
+            if isAsked { s += " (asked, not agreed)" }
             return s
+        }
+
+        /// Asked or told to do it, and did not clearly agree: "can you send
+        /// the deck?" with no "yes" after it. The owner's morning stand-up
+        /// (2026-12-17) gave him twenty-one items of which one was his; a
+        /// request is his to decide on, not his to do.
+        public enum Status: String, Codable, Sendable {
+            case agreed
+            case asked
+        }
+
+        public var isAsked: Bool { status == .asked }
+
+        /// The owner's own, and taken on: the only items anything acts on
+        /// for him by itself.
+        public var isYours: Bool { owner == "You" && !isAsked }
+
+        /// `importance` as a number to sort by: absent is ordinary.
+        public var weight: Int { min(3, max(1, importance ?? 2)) }
+
+        /// A status as a model writes it, or nil when it says nothing usable.
+        static func status(_ raw: Any?) -> Status? {
+            guard let s = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  !s.isEmpty else { return nil }
+            if ["asked", "requested", "request", "asked_of", "proposed", "suggested", "not agreed",
+                "unconfirmed", "pending"].contains(s) { return .asked }
+            if ["agreed", "committed", "accepted", "yes", "confirmed", "owned", "took it"].contains(s) { return .agreed }
+            return nil
+        }
+
+        /// An importance as a model writes it: 1–3, a numeral, or a word.
+        static func importance(_ raw: Any?) -> Int? {
+            if let n = raw as? Int { return min(3, max(1, n)) }
+            if let d = raw as? Double, d.isFinite { return min(3, max(1, Int(d.rounded()))) }
+            guard let s = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return nil }
+            if let n = Int(s) { return min(3, max(1, n)) }
+            switch s {
+            case "high", "critical", "urgent", "important": return 3
+            case "medium", "normal", "ordinary": return 2
+            case "low", "minor", "trivial": return 1
+            default: return nil
+            }
         }
 
         /// Words a model writes for an owner it does not know.
@@ -188,7 +239,9 @@ public struct MeetingNotes: Equatable, Codable, Sendable {
             guard !what.isEmpty else { return nil }
             return ActionItem(who: ((d["who"] as? String) ?? (d["owner"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
                               what: what,
-                              when: ((d["when"] as? String) ?? (d["due"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+                              when: ((d["when"] as? String) ?? (d["due"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                              status: ActionItem.status(d["status"] ?? d["kind"]),
+                              importance: ActionItem.importance(d["importance"] ?? d["weight"] ?? d["priority"]))
                 .tidied
         }
         // A subject with nothing under it is a heading, not a note; one
@@ -232,12 +285,7 @@ public struct MeetingNotes: Equatable, Codable, Sendable {
         if !decisions.isEmpty {
             md += "## Decisions\n\n" + decisions.map { "- \($0)" }.joined(separator: "\n") + "\n\n"
         }
-        if !actionItems.isEmpty {
-            md += "## Action items\n\n" + actionItems.map(\.line).joined(separator: "\n") + "\n\n"
-        }
-        if !todos.isEmpty {
-            md += "## To do\n\n" + todos.map { "- \($0)" }.joined(separator: "\n") + "\n\n"
-        }
+        md += NextSteps(self).markdown
         if !openQuestions.isEmpty {
             md += "## Open questions\n\n" + openQuestions.map { "- \($0)" }.joined(separator: "\n") + "\n\n"
         }

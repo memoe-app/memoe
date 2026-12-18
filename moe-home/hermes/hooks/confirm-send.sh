@@ -762,7 +762,11 @@ GATE_PATHS = ("/.moe/tools/confirm.sh", "/.moe/tools/gate.sh", "/.moe/hermes/hoo
 # Lowercase, all of them: every comparison folds the haystack and not the
 # needle, so "MoeConfirm" here could never match — and MoeConfirm is the
 # actual name of the build product.
-GATE_BASENAMES = ("confirm.sh", "confirm-send.sh", "moe-confirm", "moeconfirm", "moe-secret", "gate.sh")
+# page-facts.py writes the facts and the picture on the browser card: a copy
+# the model could rewrite would put its own words on the card whose point is
+# not to take the model's word, so it is a gate file like the rest.
+GATE_BASENAMES = ("confirm.sh", "confirm-send.sh", "moe-confirm", "moeconfirm", "moe-secret", "gate.sh",
+                  "page-facts.py")
 
 # Files that may be RUN all day and never rewritten. The connectors are the
 # second gate — each opens its own dialog before any socket — so replacing
@@ -1042,7 +1046,8 @@ def resolves_to_gate(path):
         return False
     moe = os.path.expanduser(os.environ.get("MOE_HOME", "~/.moe"))
     for gate in (os.path.join(moe, "tools", "confirm.sh"),
-                 os.path.join(moe, "hermes", "hooks", "confirm-send.sh")):
+                 os.path.join(moe, "hermes", "hooks", "confirm-send.sh"),
+                 os.path.join(moe, "hermes", "hooks", "page-facts.py")):
         try:
             g = os.stat(gate)
         except OSError:
@@ -2330,6 +2335,38 @@ BROKER_SEND = re.compile(
     r"(^|_)(send|reply|forward|post|publish|notify|react|tweet"
     r"|share|sharing|invite|invitation)(_|$)", re.I)
 BROKER_DRAFT = re.compile(r"(^|_)drafts?(_|$)", re.I)
+# "post", "reply", "share", "invitation" are nouns as often as verbs. A slug
+# is TOOLKIT_VERB_NOUN, so in REDDIT_ADS_GET_POST the verb is GET and POST is
+# the thing being read. Judged by the word alone it was a send, and on
+# 2026-12-17 a 3:42 AM Reddit read from Telegram waited sixteen minutes on a
+# Send card on a Mac nobody was at, then expired. So a send word that comes
+# AFTER a read verb, with no "and"/"then" between and no write verb anywhere
+# in the slug, is the object of the read. A recipient and a body in the
+# arguments still make it a send by the shape test below; this only stops
+# the name alone from deciding.
+BROKER_READ_VERB = re.compile(
+    r"^(get|list|search|fetch|find|read|retrieve|view|describe|show|count|check)$", re.I)
+BROKER_JOIN = re.compile(r"^(and|then|or)$", re.I)
+
+
+def send_word_is_object(slug):
+    """True when every send word in `slug` is the object of an earlier read
+    verb (REDDIT_ADS_GET_POST, SLACK_LIST_REPLIES_FOR_A_THREAD)."""
+    if WRITE_VERB.search(slug):
+        return False
+    words = slug.split("_")
+    reading = False
+    saw_send = False
+    for word in words:
+        if BROKER_READ_VERB.match(word):
+            reading = True
+        elif BROKER_JOIN.match(word):
+            reading = False
+        elif BROKER_SEND.search(word):
+            saw_send = True
+            if not reading:
+                return False
+    return saw_send
 
 
 def batch_items():
@@ -2370,7 +2407,7 @@ def slug_kind(slug, inner, policy, envelope_allowed):
     allowed = rule.get("decision") == "run" or envelope_allowed
     reads = bool((READ_ONLY.match(slug) or READ_ONLY_WORD.search(slug)
                   or MOVES_DATA.search(slug)) and not WRITE_VERB.search(slug))
-    if BROKER_SEND.search(slug):
+    if BROKER_SEND.search(slug) and not send_word_is_object(slug):
         return "send", key, "its name says it sends"
     if BROKER_DRAFT.search(slug):
         if allowed:
@@ -3285,9 +3322,24 @@ def _arm_session_grant(session):
 # lines every other verdict is parsed by; the shell splits it off and the
 # dialog draws it as code, under the sentence, in its own quiet block.
 _DETAIL_SEP = "\n\x1e\n"
+# And after everything, what the page said (_read_page): the picture path on
+# one line, then one "label<TAB>value" line per fact. The shell takes it off
+# first, by this separator, which no body or detail can carry (both are
+# scrubbed of \x1c below).
+_FACTS_SEP = "\n\x1c\n"
 
 
-def emit_session(channel, to, body, raw="", tool_name="computer_use", detail="", headline=""):
+def _facts_part(facts, shot):
+    lines = ["%s\t%s" % (re.sub(r"[\t\n\x1c-\x1f]+", " ", str(k)), re.sub(r"[\t\n\x1c-\x1f]+", " ", str(v)))
+             for k, v in (facts or ())]
+    shot = re.sub(r"[\n\x1c-\x1f]+", "", shot or "")
+    if not lines and not shot:
+        return ""
+    return _FACTS_SEP + shot + ("\n" + "\n".join(lines) if lines else "")
+
+
+def emit_session(channel, to, body, raw="", tool_name="computer_use", detail="", headline="",
+                 facts=(), shot=""):
     """A send that, once approved, covers the rest of this session — except
     while an offer's send is pending: then it is a plain SEND, with no
     "Allow everything this session" and no grant armed (re-review #8)."""
@@ -3296,13 +3348,20 @@ def emit_session(channel, to, body, raw="", tool_name="computer_use", detail="",
             os.remove(_session_grant_path() + ".pending")
         except OSError:
             pass
-        emit(channel, to, ((body or "") + ("\n\n" + detail if detail else "")), raw=raw,
-             headline=headline)
-    body = (body or "").strip() or "(empty message)"
-    detail = (detail or "").strip().replace("\x1e", " ")
-    sys.stdout.write("SESSION\n%s\n%s\n%s\n%s\n%s%s" % (
+        if shot:
+            try:
+                os.remove(shot)
+            except OSError:
+                pass
+        said = "\n".join("%s: %s" % (k, v) for k, v in (facts or ()))
+        emit(channel, to, ((said + "\n\n" if said else "") + (body or "")
+                           + ("\n\n" + detail if detail else "")), raw=raw, headline=headline)
+    body = (body or "").strip().replace("\x1c", " ") or "(empty message)"
+    detail = (detail or "").strip().replace("\x1e", " ").replace("\x1c", " ")
+    sys.stdout.write("SESSION\n%s\n%s\n%s\n%s\n%s%s%s" % (
         channel.replace("\n", " "), (raw or "").replace("\n", " "),
-        tool_name, to, _headed(headline, body), (_DETAIL_SEP + detail) if detail else ""))
+        tool_name, to, _headed(headline, body), (_DETAIL_SEP + detail) if detail else "",
+        _facts_part(facts, shot)))
     sys.exit(0)
 
 
@@ -3726,6 +3785,18 @@ def _what_typed(target, value):
     return "some text"
 
 
+def _click_labels(acted):
+    """The labels a call says it presses, in the words of the call."""
+    labels = []
+    if _CLICKS.search(acted or ""):
+        for rx in _CLICK_LABELS:
+            for m in rx.finditer(acted or ""):
+                lab = _clean_label(m.group(1))
+                if lab and lab not in labels:
+                    labels.append(lab)
+    return labels
+
+
 def _and(items):
     items = [x for x in items if x]
     if len(items) <= 1:
@@ -3742,13 +3813,7 @@ def _describe_browser(bare, args, acted, site):
         w = _what_typed(target, value)
         if w not in whats:
             whats.append(w)
-    labels = []
-    if _CLICKS.search(acted or ""):
-        for rx in _CLICK_LABELS:
-            for m in rx.finditer(acted or ""):
-                lab = _clean_label(m.group(1))
-                if lab and lab not in labels:
-                    labels.append(lab)
+    labels = _click_labels(acted)
     keys = [m.group(1) for m in _KEYS.finditer(acted or "")]
     steps = []
     if labels:
@@ -3917,6 +3982,77 @@ def _brand_of(domain):
     return "chrome"
 
 
+# What the page itself says, for the card (the owner, 2026-12-17: the card
+# said "This may pay for, buy or book something" and never WHAT, "maybe even
+# with a screenshot"). page-facts.py, beside this hook, reads the page the
+# step acts on in the browser Moe drives: the control it presses, found on the
+# page from the selector, label or point the call names; the facts around it
+# (item, when, how many, total; who to and the words; what goes); and a
+# picture of the page with that control outlined and every password or card
+# field blacked out. Bounded hard: a card is never late or lost because a
+# page was slow. Any failure is None, and the card is the one it always was.
+_PAGE_READ_SECONDS = 1.5
+_SELECTOR_LIKE = re.compile(r"^\s*([#.\[]|[a-z][a-z0-9-]*\s*[#.\[:]|(button|a|input|form|textarea)(\s|$|\[))", re.I)
+_CLICK_POINT = re.compile(r"(?i)\b(?:click\w*|tap\w*|mouse\w*)\s*\(\s*(\d{1,5}(?:\.\d+)?)\s*,\s*(\d{1,5}(?:\.\d+)?)")
+
+
+def _shot_dir():
+    return os.path.join(MOE_HOME, "gate", "shots")
+
+
+def _read_page(bare, args, acted, cls, site):
+    """{"headline", "facts", "shot"} from the page, or None."""
+    helper = os.path.join(os.environ.get("SCRIPT_DIR") or "", "page-facts.py")
+    if not os.path.isfile(helper):
+        return None
+    typed = {v for _t, v in _typed_items(bare, args, acted) if v}
+    sels = []
+    for s in _short_strings(acted) + [str(args.get(k)) for k in ("selector", "ref")
+                                     if isinstance(args.get(k), str)]:
+        if s not in typed and "://" not in s and _SELECTOR_LIKE.match(s) and s not in sels:
+            sels.append(s)
+    points = [[float(a), float(b)] for a, b in _CLICK_POINT.findall(acted or "")]
+    params = args.get("params") if isinstance(args.get("params"), dict) else {}
+    if bare == "browser_cdp" and str(args.get("method") or "").startswith("Input.dispatchMouseEvent"):
+        try:
+            points.insert(0, [float(params.get("x")), float(params.get("y"))])
+        except (TypeError, ValueError):
+            pass
+    shot = os.path.join(_shot_dir(), "moe-shot-%s.jpg" % os.urandom(8).hex())
+    nav = _NAV_CALL.search(acted or "")
+    req = {"class": cls, "site": site, "labels": _click_labels(acted), "selectors": sels[:6],
+           "points": points[:2], "opens": nav.group(1) if nav else "", "shot": shot,
+           "budget": _PAGE_READ_SECONDS - 0.2}
+    try:
+        done = subprocess.run([sys.executable or "python3", helper], input=json.dumps(req),
+                              capture_output=True, text=True, timeout=_PAGE_READ_SECONDS)
+        out = json.loads(done.stdout or "{}")
+    except Exception:
+        out = {}
+    if not isinstance(out, dict) or out.get("ok") is not True:
+        try:
+            os.remove(shot)
+        except OSError:
+            pass
+        return None
+    facts = []
+    for pair in out.get("facts") or []:
+        if isinstance(pair, (list, tuple)) and len(pair) == 2:
+            label = re.sub(r"[\s\x1c-\x1f]+", " ", str(pair[0])).strip()[:24]
+            value = re.sub(r"[\s\x1c-\x1f]+", " ", str(pair[1])).strip()[:300]
+            if label and value:
+                facts.append((label, value))
+    got = out.get("shot")
+    if got != shot or not os.path.isfile(shot):
+        got = ""
+    headline = out.get("headline") if isinstance(out.get("headline"), str) else ""
+    return {"headline": headline.strip(), "facts": facts[:7], "shot": got}
+
+
+_PAGE_UNREAD = ("Moe couldn’t read the details from the page, so this card can only say "
+                "what kind of step it is. Show details has the step itself.")
+
+
 def gate_browser(bare, args, session_id):
     code = args.get("code") if isinstance(args.get("code"), str) else ""
     # Narration is not an action: drop comment lines before matching.
@@ -4012,6 +4148,14 @@ def gate_browser(bare, args, session_id):
         # 2026-09-29: "why do they look so technical and unsimple?").
         # Trimmed lines, not squashed ones.
         headline = _describe_browser(bare, args, acted, site) or fallback % site
+        # Read the page last, once the card is certain: no grant covers it.
+        page = _read_page(bare, args, acted, cls, site)
+        if page and page["headline"] and cls != "secret":
+            # What the page says beats what the step says: "Book Le Bernardin for
+            # 2 people, Fri Oct 3, 7:30 PM — $40.00" over "Press Reserve".
+            headline = page["headline"]
+        if not page:
+            why_ask = why_ask + "\n\n" + _PAGE_UNREAD
         detail = acted.strip() or json.dumps(
             {k: v for k, v in args.items() if k != "code"}, ensure_ascii=False, indent=1)
         detail = "\n".join(l.rstrip() for l in detail.splitlines() if l.strip())[:1200]
@@ -4026,7 +4170,8 @@ def gate_browser(bare, args, session_id):
             "browser " + cls, domain,
             "%s\n\nIf you say yes, Moe can %s again in this "
             "conversation for the next hour without asking." % (why_ask, verb),
-            raw=bare, tool_name=_brand_of(domain), detail=detail, headline=headline)
+            raw=bare, tool_name=_brand_of(domain), detail=detail, headline=headline,
+            facts=(page or {}).get("facts") or (), shot=(page or {}).get("shot") or "")
     sys.stdout.write("PASS\n")
     sys.exit(0)
 
@@ -4805,6 +4950,26 @@ fi
   fi
   BODY="$(cat)"
 } <<<"$VERDICT_OUT"
+# A browser SESSION may end with what the page said (the classifier's
+# _facts_part): the picture's path, then "label<TAB>value" lines. Only a
+# SESSION — every other verdict's body can be a message the model wrote, and
+# its words must never be read as facts. The picture is deleted however this
+# hook ends, answered or not: it is the person's screen, kept only for the card.
+FACTS=""; SHOT=""
+if [ "$VERDICT" = "SESSION" ]; then
+  case "$BODY" in
+    *$'\n\x1c\n'*)
+      EXTRA="${BODY#*$'\n\x1c\n'}"; BODY="${BODY%%$'\n\x1c\n'*}"
+      SHOT="${EXTRA%%$'\n'*}"
+      case "$EXTRA" in *$'\n'*) FACTS="${EXTRA#*$'\n'}" ;; esac
+      ;;
+  esac
+fi
+case "$SHOT" in
+  "$MOE_HOME/gate/shots/moe-shot-"*.jpg) [ -f "$SHOT" ] && [ ! -L "$SHOT" ] || SHOT="" ;;
+  *) SHOT="" ;;
+esac
+[ -n "$SHOT" ] && trap 'rm -f "$SHOT"' EXIT
 # A SESSION may carry code to show under the sentence, after a record
 # separator (see emit_session). Split it off: the body is what a person
 # reads, the detail is what the dialog draws as code.
@@ -5165,7 +5330,7 @@ ERR_OUT="$(mktemp "${TMPDIR:-/tmp}/moe-confirm-err.XXXXXX")" || ERR_OUT=/dev/nul
 TEMPS=""  # never /dev/null: that is not ours to remove
 [ "$EDIT_OUT" != /dev/null ] && TEMPS="$EDIT_OUT"
 [ "$ERR_OUT" != /dev/null ] && TEMPS="$TEMPS $ERR_OUT"
-[ -n "$TEMPS" ] && trap 'rm -f $TEMPS' EXIT
+[ -n "$TEMPS" ] && trap 'rm -f $TEMPS ${SHOT:+"$SHOT"}' EXIT
 # Who named this recipient, as the classifier found it (tools/recipients.py),
 # for the dialog to say. Data, not prose: confirm.sh hands it to the dialog as
 # a record of its own. Empty when the classifier said nothing about it.
@@ -5184,7 +5349,8 @@ sys.stdout.write(json.dumps(p, ensure_ascii=True) if isinstance(p, dict) else ""
 fi
 MOE_CONFIRM_PROVENANCE="$PROVENANCE" MOE_CONFIRM_DEADLINE="$CARD_DEADLINE" \
 MOE_CONFIRM_ORIGIN="$CARD_ORIGIN" \
-"$CONFIRM" "$CHANNEL" "$TO" "$BODY" "$TOOL" "$SERVICE" "$KIND" "$EDIT_ARG" "$DETAIL" "$HEADLINE" >"$EDIT_OUT" 2>"$ERR_OUT"
+"$CONFIRM" "$CHANNEL" "$TO" "$BODY" "$TOOL" "$SERVICE" "$KIND" "$EDIT_ARG" "$DETAIL" "$HEADLINE" \
+  "$FACTS" "$SHOT" >"$EDIT_OUT" 2>"$ERR_OUT"
 ANSWER=$?
 # The last "not sent — <why>" line, without its prefix. Only that shape: the
 # dialog's other stderr ("cancelled by user", osascript noise) is not a reason
@@ -5224,7 +5390,7 @@ if [ "$ANSWER" -eq 5 ] && [ "$KIND" = "send" ] && [ "$EDIT_ARG" = "yes" ]; then
   # stdin as a here-document, and a pipe into the same python would be the
   # heredoc's — the exact mistake the classifier's own comment warns about.
   CALL_FILE="$(mktemp "${TMPDIR:-/tmp}/moe-confirm-call.XXXXXX")" || CALL_FILE=""
-  [ -n "$CALL_FILE" ] && trap 'rm -f $TEMPS "$CALL_FILE"' EXIT
+  [ -n "$CALL_FILE" ] && trap 'rm -f $TEMPS "$CALL_FILE" ${SHOT:+"$SHOT"}' EXIT
   printf '%s' "$RAW_CALL" >"${CALL_FILE:-/dev/null}"
   MODIFIED="$(python3 - "$EDIT_MAP" "$EDIT_OUT" "$CALL_FILE" <<'PY'
 import json, re, sys

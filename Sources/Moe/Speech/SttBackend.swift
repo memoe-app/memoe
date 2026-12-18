@@ -763,7 +763,7 @@ struct SpeechModels: MeetingAsr {
         let fixes = await router.boost.corrections(text: result.text, timings: result.timings,
                                                    samples: samples16k, terms: terms)
             .filter { TestHooks.env("MOE_MEETING_BOOST") == "all"
-                || VocabularyBoost.keepInMeeting(from: $0.from, to: $0.to) }
+                || VocabularyBoost.keepCorrection(from: $0.from, to: $0.to) }
         guard !fixes.isEmpty else { return tokens }
         return TokenRewrite.apply(fixes, to: tokens)
     }

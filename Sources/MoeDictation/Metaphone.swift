@@ -7,7 +7,7 @@ import Foundation
 ///
 /// Used where a correction would replace an everyday word with a name: the
 /// vocabulary boost may do that only when the two are the same sound
-/// (`VocabularyBoost.keepInMeeting`). Deliberately the plain algorithm, not
+/// (`VocabularyBoost.keepCorrection`). Deliberately the plain algorithm, not
 /// Double Metaphone: one key, no alternates, so "the same sound" has exactly
 /// one answer and a test can say what it is.
 public enum Metaphone {

@@ -108,6 +108,32 @@ public enum MeetingChatter {
         + "agreed in it."
 }
 
+// MARK: - Asked is not agreed
+
+/// The rules both prompts share about whose a task is.
+///
+/// "Can you look at the invoice?" said to the owner, with no answer, came
+/// back as his action item; so did "you should probably talk to finance".
+/// He asked whether Moe even knows the difference between him being asked
+/// and him committing (2026-12-17). It did not: the prompt only said who
+/// "you" was. A task is a person's when they took it on; a request they did
+/// not accept is theirs to decide, and is marked so (`ActionItem.Status`).
+public enum AskedOrAgreed {
+    public static let rule =
+        "A task is a person's only when they took it on: they said they would (\"I'll…\", "
+        + "\"leave it with me\", \"I can do that\"), or said yes when asked. Then its "
+        + "\"status\" is \"agreed\". When someone asked or told them to do it (\"can you…\", "
+        + "\"you should…\", \"we need you to…\") and they did not clearly agree — no answer, "
+        + "\"maybe\", \"let me think\", a change of subject — its \"status\" is \"asked\", it "
+        + "stays with the person who was asked, and \"what\" says who asked (\"…, Dana asked\"). "
+        + "This is the same for \"you\" and for everyone else."
+
+    public static let trivia =
+        "Leave out trivia: anything done on the spot during the meeting, arranging the next "
+        + "meeting or finding a time, sending a link, file or invite during or right after the "
+        + "call, and courtesies (\"I'll let you know\", \"I'll keep you posted\")."
+}
+
 // MARK: - Action items, every minute
 
 /// The tiny prompt that goes to Hermes every two minutes with the lines
@@ -123,10 +149,13 @@ public enum ActionItemScan {
     You watch a meeting transcript as it grows and pick out action items — \
     concrete things someone committed to do. Lines are "[mm:ss] who: text"; \
     "you" is the person whose notes these are, "them" the others. Reply with \
-    ONE JSON object and nothing else: {"actions":[{"who":"…","what":"…","when":"…"}]} \
+    ONE JSON object and nothing else: \
+    {"actions":[{"who":"…","what":"…","when":"…","status":"agreed|asked"}]} \
     for what was agreed in THESE lines, or {} when there is nothing new. Be \
     strict: a task must be stated, not implied. "when" is the deadline as \
     spoken, and "" when none was — never a word for "none". \
+    \(AskedOrAgreed.rule) \
+    \(AskedOrAgreed.trivia) \
     \(MeetingChatter.rule) \
     Never call a tool.
     """
@@ -150,7 +179,9 @@ public enum ActionItemScan {
             guard !what.isEmpty else { return nil }
             return MeetingNotes.ActionItem(who: ((d["who"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
                                            what: what,
-                                           when: ((d["when"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+                                           when: ((d["when"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                                           status: MeetingNotes.ActionItem.status(d["status"]),
+                                           importance: MeetingNotes.ActionItem.importance(d["importance"]))
                 .tidied
         }
     }
@@ -246,10 +277,17 @@ public enum ActionItemScan {
         let all = existing.map { ($0, true) } + new.map { ($0, false) }
         for (item, fullRead) in all {
             guard !words(item).isEmpty else { continue }
-            let duplicate = out.contains { kept in
+            if let i = out.firstIndex(where: { kept in
                 sameTask(kept.item, item, requireSameOwner: fullRead && kept.fullRead)
+            }) {
+                // Asked at minute two and agreed at minute four is one task,
+                // agreed: the later "yes" is the news. Its importance is the
+                // higher of the two readings.
+                if item.status == .agreed, out[i].item.status == .asked,
+                   ownersAgree(out[i].item.who, item.who) { out[i].item.status = .agreed }
+                if let w = item.importance, w > (out[i].item.importance ?? 0) { out[i].item.importance = w }
+                continue
             }
-            guard !duplicate else { continue }
             out.append((item, fullRead))
         }
         return out.map(\.item)

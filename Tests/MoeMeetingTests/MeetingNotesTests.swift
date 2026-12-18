@@ -66,8 +66,10 @@ struct MeetingNotesTests {
         """))
         #expect(n.todos.count == 2)
         let md = n.markdown(date: Date(timeIntervalSince1970: 0), duration: 60)
-        #expect(md.contains("## To do\n\n- Monitoring and visibility for managing agents at scale"))
-        #expect(!MeetingNotes(title: "T", summary: "S").markdown(date: Date(), duration: 0).contains("## To do"))
+        // In the one list now, after everyone's own (`NextSteps`).
+        #expect(md.contains("- **Nobody took these**: Monitoring and visibility for managing agents at scale; "))
+        #expect(!md.contains("## To do"))
+        #expect(!MeetingNotes(title: "T", summary: "S").markdown(date: Date(), duration: 0).contains("Nobody took these"))
     }
 
     /// A `meeting.json` written before `todos` existed still loads, rather

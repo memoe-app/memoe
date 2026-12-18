@@ -239,6 +239,7 @@ public enum MeetingNotesRewrite {
 
         notes = NotesContract.enforce(notes, names: record.nameBook, transcript: transcript,
                                       invited: invited, youName: youName)
+        notes = NextSteps.settle(notes)
 
         var footer = existingFooter(summaryURL)
         if footer.isEmpty {

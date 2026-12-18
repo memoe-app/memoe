@@ -8,7 +8,7 @@
 # and the exact words that will go out. Every recipient, always — a list too
 # long to show is refused rather than shortened.
 #
-#   confirm.sh "WhatsApp" "Dad" "Running 10 minutes late" [tool-id] [icon-key] [kind] [edit] [detail] [headline]
+#   confirm.sh "WhatsApp" "Dad" "Running 10 minutes late" [tool-id] [icon-key] [kind] [edit] [detail] [headline] [facts] [picture]
 #
 # The arguments after the message are optional. The raw tool id to print
 # quietly under the buttons, which service mark to draw, "send", "act" or
@@ -17,6 +17,10 @@
 # under the sentence, as code, so the message can stay a sentence — and a
 # headline: one line saying what is being asked and where ("Create an account
 # on fazier.com?"), which the card draws in place of the service's name.
+# Then what the page said, for a step in Moe's browser (the hook's
+# page-facts.py): facts, one "label<TAB>value" per line ("Total<TAB>$40.00"),
+# and a picture of the page with the button outlined and secrets blacked out
+# — a path to a private file the hook deletes when the card is answered.
 # Callers that predate them lose a subtitle, nothing else.
 #
 # Who named the recipient arrives as data, in MOE_CONFIRM_PROVENANCE: one line
@@ -90,6 +94,14 @@ DETAIL="${8:-}"
 # One line: what is being asked, and where. Never more than one line — a
 # break is how a heading grows a second, forged one.
 HEADLINE="$(printf '%s' "${9:-}" | /usr/bin/tr '\n\r' '  ')"
+# What the page said: lines of "label<TAB>value". And the picture, only as a
+# plain file (never a link) whose name says the hook made it.
+FACTS="${10:-}"
+IMAGE="${11:-}"
+case "$IMAGE" in
+  */moe-shot-*.jpg) { [ -f "$IMAGE" ] && [ ! -L "$IMAGE" ]; } || IMAGE="" ;;
+  *) IMAGE="" ;;
+esac
 # One line of JSON, or nothing. A newline or a NUL would split the record the
 # dialog reads, so anything carrying one is dropped rather than repaired.
 PROVENANCE="${MOE_CONFIRM_PROVENANCE:-}"
@@ -243,6 +255,8 @@ if [ -n "$UI" ]; then
     printf 'channel=%s\0to=%s\0body=%s\0tool=%s\0service=%s\0kind=%s\0edit=%s\0detail=%s\0' \
       "$CHANNEL" "$TO" "$BODY" "$TOOL" "$SERVICE" "$KIND" "$EDIT" "$DETAIL"
     [ -n "$HEADLINE" ] && printf 'headline=%s\0' "$HEADLINE"
+    [ -n "$FACTS" ] && printf 'facts=%s\0' "$FACTS"
+    [ -n "$IMAGE" ] && printf 'image=%s\0' "$IMAGE"
     printf 'requester=%s\0deadline=%s\0home=%s\0' "$LIFE_REQUESTER" "$LIFE_DEADLINE" "$LIFE_HOME"
     [ -n "$LIFE_ORIGIN" ] && printf 'origin=%s\0' "$LIFE_ORIGIN"
     printf 'provenance=%s\0' "$PROVENANCE"
@@ -343,6 +357,11 @@ fi
 # Past this point nothing can draw a headline apart from the message: the
 # phone prompt and `display dialog` take one text. So it goes first, where a
 # person reads first.
+# The facts the same way, as "Label: value" lines under it: the phone and
+# the AppleScript dialog carry no picture, so the words have to say it.
+if [ -n "$FACTS" ]; then
+  BODY="${FACTS//$'\t'/: }"$'\n\n'"$BODY"
+fi
 if [ -n "$HEADLINE" ]; then
   BODY="$HEADLINE"$'\n\n'"$BODY"
 fi

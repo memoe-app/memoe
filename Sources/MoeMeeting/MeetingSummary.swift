@@ -44,15 +44,22 @@ public enum MeetingSummaryPrompt {
     proposal someone puts and the others plainly agree to ("so we push the \
     launch back a week?" — "100%") is a decision, however it was \
     phrased, and belongs here, not among the open questions;
-      "action_items": an array of objects {"who": …, "what": …, "when": …}, \
-    who as named in the transcript ("you" for the person whose notes these \
-    are), when as spoken ("Tuesday", "end of month") or "" if none was \
-    given — never a word for "none";
+      "action_items": an array of objects {"who": …, "what": …, "when": …, \
+    "status": …, "importance": …}, the most important first. who as named in \
+    the transcript ("you" for the person whose notes these are), when as \
+    spoken ("Tuesday", "end of month") or "" if none was given — never a \
+    word for "none". \(AskedOrAgreed.rule) "importance" is 3 for what \
+    matters most — a deadline, money, a customer, something others are \
+    waiting on, a thing said more than once — 2 for an ordinary follow-up, \
+    1 for something minor. \(AskedOrAgreed.trivia) Keep each person's list \
+    to what they will actually be held to: most meetings give any one \
+    person a handful at most;
       "todos": an array of strings for work the meeting said needs doing \
     that nobody took on — a problem to fix, a thing to build, a capability \
-    someone said they want. If a person took it on it is an action item and \
-    does not belong here, but a stated need must land in one list or the \
-    other; do not drop it because nobody's name was attached;
+    someone said they want. If a person took it on, or was asked to, it is \
+    an action item and does not belong here — never write the same work in \
+    both lists — but a stated need must land in one list or the other; do \
+    not drop it because nobody's name was attached;
       "open_questions": an array of strings for what was raised and not settled;
       "speakers": an array of objects {"speaker": N, "name": …, "evidence": …} \
     for each numbered participant the transcript itself identifies beyond \
@@ -266,9 +273,10 @@ public enum MeetingSummaryPrompt {
             \n\nWhile the meeting ran, a quick pass that saw two minutes at a time flagged \
             these as possible action items. It had no context and its speaker labels \
             were provisional. Check each against the whole transcript: keep what was \
-            really agreed, under the right owner and in the right list, and drop \
-            anything that was done on the spot, was not a commitment, or is already \
-            covered.
+            really agreed, under the right owner and in the right list; mark as \
+            "asked" what was only asked of someone and never accepted (or "agreed" \
+            if they said yes later on); and drop anything that was done on the spot, \
+            was not a commitment, or is already covered.
             \(context.liveActions.map(\.line).joined(separator: "\n"))
             """
         }
@@ -887,6 +895,11 @@ public enum MeetingSummary {
                     // and an owner only as sure as the meeting makes it.
                     notes = NotesContract.enforce(notes, names: names, transcript: transcript,
                                                   invited: invited, youName: youName)
+                    // Merged, to-dos an owned item covers taken out, and in
+                    // reading order — the owner's first (`NextSteps`). After
+                    // the contract, which is what turns the owner's own name
+                    // into "you".
+                    notes = NextSteps.settle(notes)
                     record.notes = notes
                     record.summarised = true
                     var footer = [drift.note, pauses.note] + warnings + extraWarnings

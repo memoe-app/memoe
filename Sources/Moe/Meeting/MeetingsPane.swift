@@ -461,6 +461,8 @@ private struct MeetingDetail: View {
     @State private var hasReadable = false
     /// The long parts start folded: the page opens on what was agreed.
     @State private var discussionOpen = false
+    @State private var othersOpen = false
+    @State private var moreOfYoursOpen = false
     @State private var myNotesOpen = false
     @State private var peopleOpen = false
     @State private var confirmingDelete = false
@@ -903,75 +905,115 @@ private struct MeetingDetail: View {
         }
     }
 
-    /// Who owes what, by person — yours first — and then what nobody took.
+    /// Yours first, then what was asked of you, then everyone else — folded.
     ///
-    /// Each line began with its owner's name and ended in a switch, so
-    /// seven items read as seven sentences about Justin and a column of
-    /// switches. The name is now said once, over that person's lines, and
-    /// the switch is a circle to tick, where a list's tick box goes.
+    /// Every action item of the meeting was here, by person, and a stand-up
+    /// gave the owner twenty of them of which one was his (2026-12-17). Now
+    /// the page leads with his own, most important first and at most
+    /// `NextSteps.shownLimit` before "N more"; then the requests he did not
+    /// take on, his to decide; then everyone else's and what nobody took,
+    /// under one fold that starts closed (`NextSteps`).
     @ViewBuilder private var actionItems: some View {
-        if let notes = record.notes, !(notes.actionItems.isEmpty && notes.todos.isEmpty) {
-            VStack(alignment: .leading, spacing: Theme.Space.base) {
-                heading("Next steps")
-                ForEach(MeetingPage.groups(notes.actionItems), id: \.who) { group in
-                    VStack(alignment: .leading, spacing: Theme.Space.tight) {
-                        Text(group.who)
-                            .font(Theme.Typo.ui(12, weight: .semibold))
-                            .foregroundStyle(group.who == "You" ? Theme.accent : Theme.ink3)
-                        ForEach(group.items, id: \.index) { entry in
-                            let done = entry.reminded || ticking.contains(entry.index)
-                            Button { if !done { tick(entry.index) } } label: {
-                                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.small) {
-                                    Image(systemName: done ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(done ? Theme.accent : Theme.ink3)
-                                        .accessibilityHidden(true)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(entry.text)
-                                            .font(Theme.Typo.prose(14))
-                                            .foregroundStyle(done ? Theme.ink3 : Theme.ink2)
-                                            .multilineTextAlignment(.leading)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                        // What was actually said: the check
-                                        // on a step the AI wrote.
-                                        if let said = entry.evidence {
-                                            Text(said)
-                                                .font(Theme.Typo.ui(11))
-                                                .foregroundStyle(Theme.ink3)
-                                                .lineLimit(2)
-                                                .multilineTextAlignment(.leading)
-                                                .fixedSize(horizontal: false, vertical: true)
+        if let notes = record.notes {
+            let steps = NextSteps(notes)
+            if !steps.isEmpty {
+                VStack(alignment: .leading, spacing: Theme.Space.base) {
+                    if !steps.yours.isEmpty {
+                        VStack(alignment: .leading, spacing: Theme.Space.tight) {
+                            heading("Your next steps")
+                            ForEach(steps.shown, id: \.index) { stepRow($0) }
+                            if !steps.folded.isEmpty {
+                                Button {
+                                    withAnimation(.easeOut(duration: 0.15)) { moreOfYoursOpen.toggle() }
+                                } label: {
+                                    Text(moreOfYoursOpen ? "Show fewer"
+                                         : "\(steps.folded.count) more of yours")
+                                        .font(Theme.Typo.ui(12, weight: .medium))
+                                        .foregroundStyle(Theme.accent)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityValue(moreOfYoursOpen ? "Open" : "Closed")
+                                if moreOfYoursOpen {
+                                    ForEach(steps.folded, id: \.index) { stepRow($0) }
+                                }
+                            }
+                        }
+                    }
+                    if !steps.asked.isEmpty {
+                        VStack(alignment: .leading, spacing: Theme.Space.tight) {
+                            heading("Asked of you")
+                            Text("You were asked these and did not clearly take them on. Tick one if you will.")
+                                .font(Theme.Typo.ui(11))
+                                .foregroundStyle(Theme.ink3)
+                                .fixedSize(horizontal: false, vertical: true)
+                            ForEach(steps.asked, id: \.index) { stepRow($0) }
+                        }
+                    }
+                    if !(steps.yours.isEmpty && steps.asked.isEmpty) {
+                        Text("Tick one to put it in your Reminders.")
+                            .font(Theme.Typo.ui(11))
+                            .foregroundStyle(Theme.ink3)
+                    }
+                    if !steps.others.isEmpty {
+                        fold(steps.yours.isEmpty && steps.asked.isEmpty ? "Next steps" : "Everyone else",
+                             detail: MeetingPage.count(steps.othersCount, "step", "steps"),
+                             open: $othersOpen) {
+                            VStack(alignment: .leading, spacing: Theme.Space.base) {
+                                ForEach(steps.others, id: \.who) { group in
+                                    VStack(alignment: .leading, spacing: Theme.Space.tight) {
+                                        Text(group.who)
+                                            .font(Theme.Typo.ui(12, weight: .semibold))
+                                            .foregroundStyle(Theme.ink3)
+                                        ForEach(Array(group.steps.enumerated()), id: \.offset) { _, step in
+                                            if step.index == nil { bullet(step.text) } else { stepRow(step) }
                                         }
                                     }
                                 }
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
-                            .disabled(done)
-                            .help(done ? "In your Reminders" : "Add to your Reminders")
-                            .accessibilityLabel("\(group.who): \(entry.text)")
-                            .accessibilityValue(done ? "In your Reminders" : "Not in Reminders")
-                            .accessibilityHint("Adds it to your Reminders")
                         }
                     }
                 }
-                // Work the meeting said needs doing that nobody took on:
-                // no owner, so nothing to tick it off against.
-                if !notes.todos.isEmpty {
-                    VStack(alignment: .leading, spacing: Theme.Space.tight) {
-                        Text("Nobody took these")
-                            .font(Theme.Typo.ui(12, weight: .semibold))
-                            .foregroundStyle(Theme.ink3)
-                        ForEach(notes.todos, id: \.self) { bullet($0) }
+                .frame(maxWidth: Theme.measure, alignment: .leading)
+            }
+        }
+    }
+
+    /// One step with its tick: a circle that puts it in Reminders, the
+    /// words, and what was actually said under them.
+    @ViewBuilder private func stepRow(_ step: NextSteps.Step) -> some View {
+        if let index = step.index {
+            let done = step.reminded || ticking.contains(index)
+            Button { if !done { tick(index) } } label: {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.small) {
+                    Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 13))
+                        .foregroundStyle(done ? Theme.accent : Theme.ink3)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(step.text)
+                            .font(Theme.Typo.prose(14))
+                            .foregroundStyle(done ? Theme.ink3 : Theme.ink2)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        // What was actually said: the check on a step the AI wrote.
+                        if let said = step.evidence {
+                            Text(said)
+                                .font(Theme.Typo.ui(11))
+                                .foregroundStyle(Theme.ink3)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
-                if !notes.actionItems.isEmpty {
-                    Text("Tick one to put it in your Reminders.")
-                        .font(Theme.Typo.ui(11))
-                        .foregroundStyle(Theme.ink3)
-                }
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: Theme.measure, alignment: .leading)
+            .buttonStyle(.plain)
+            .disabled(done)
+            .help(done ? "In your Reminders" : "Add to your Reminders")
+            .accessibilityLabel("\(step.who): \(step.text)")
+            .accessibilityValue(done ? "In your Reminders" : "Not in Reminders")
+            .accessibilityHint("Adds it to your Reminders")
         }
     }
 

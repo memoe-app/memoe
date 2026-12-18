@@ -108,6 +108,34 @@ UI_STATUS=2 OSA_ANSWER=Cancel "$CONFIRM" "browser account" "www.fazier.com" "Moe
   "Create an account on fazier.com?" >/dev/null 2>&1
 [ "$(head -1 "$OSA_TEXT")" = "Create an account on fazier.com?" ] && grep -q "^Moe will make a strong password.$" "$OSA_TEXT" \
   && ok "  …and leads the AppleScript dialog's text when the card cannot be shown" || fail "  …the fallback lost the headline" "$(cat "$OSA_TEXT")"
+
+# 2c. What the page said (the browser gate's page-facts.py): facts as one
+#     record of "label<TAB>value" lines, the picture as a path — only a plain
+#     file the hook named moe-shot-….jpg. Where there is no card, the facts
+#     lead the text as "Label: value" lines under the headline.
+printf 'x' >"$S/moe-shot-t.jpg"; ln -s "$S/moe-shot-t.jpg" "$S/moe-shot-link.jpg"; printf 'x' >"$S/other.jpg"
+FACTS_IN=$'Button\t“Complete reservation”\nDeposit\t$40.00'
+UI_STATUS=1 "$CONFIRM" "browser pay" "opentable.com" "This may pay." "browser_exec" "chrome" "session" "no" "" \
+  "Book Le Bernardin" "$FACTS_IN" "$S/moe-shot-t.jpg" >/dev/null 2>&1
+tr '\0' '\n' < "$REQUEST" | grep -qxF "facts=Button	“Complete reservation”" && tr '\0' '\n' < "$REQUEST" | grep -qxF "Deposit	\$40.00" \
+  && ok "facts are handed over as their own record" || fail "facts record missing" "$(tr '\0' '\n' < "$REQUEST")"
+tr '\0' '\n' < "$REQUEST" | grep -qxF "image=$S/moe-shot-t.jpg" && ok "  …and the picture as a path" \
+  || fail "  …the picture path is missing" "$(tr '\0' '\n' < "$REQUEST")"
+for bad in "$S/moe-shot-link.jpg" "$S/other.jpg" "$S/moe-shot-missing.jpg"; do
+  UI_STATUS=1 "$CONFIRM" "browser pay" "opentable.com" "b" "t" "chrome" "session" "no" "" "h" "$FACTS_IN" "$bad" >/dev/null 2>&1
+  tr '\0' '\n' < "$REQUEST" | grep -q "^image=" && fail "  …handed over a picture it should not: ${bad##*/}" "$(tr '\0' '\n' < "$REQUEST")" \
+    || ok "  …no picture for ${bad##*/}"
+done
+UI_STATUS=1 "$CONFIRM" "browser pay" "opentable.com" "b" "t" "chrome" "session" "no" "" "h" >/dev/null 2>&1
+tr '\0' '\n' < "$REQUEST" | grep -q "^facts=\|^image=" && fail "  …facts or a picture from a caller that gave none" \
+  || ok "  …no facts or picture record unless given"
+: >"$OSA_LOG"; : >"$OSA_TEXT"
+UI_STATUS=2 OSA_ANSWER=Cancel "$CONFIRM" "browser pay" "opentable.com" "This may pay." "browser_exec" "chrome" "session" "no" "" \
+  "Book Le Bernardin" "$FACTS_IN" "$S/moe-shot-t.jpg" >/dev/null 2>&1
+[ "$(head -1 "$OSA_TEXT")" = "Book Le Bernardin" ] && grep -qxF "Button: “Complete reservation”" "$OSA_TEXT" \
+  && grep -qxF "Deposit: \$40.00" "$OSA_TEXT" && grep -qx "This may pay." "$OSA_TEXT" \
+  && ok "  …and where there is no card, the facts are said in words under the headline" \
+  || fail "  …the fallback lost the facts" "$(cat "$OSA_TEXT")"
 unset OSA_TEXT; : >"$OSA_LOG"
 
 # 3. Cancelled.
@@ -313,6 +341,29 @@ else
   printf '%s\n' "$OUT" | grep -qx "cancel	Don’t send" && ok "  …and a send's says Don't send" || fail "send cancel label wrong" "$OUT"
   OUT="$(printf 'channel=x\0to=y\0body=z\0headline=Delete\xe2\x80\xaemoc.x\0' | "$UI" --describe)"
   printf '%s\n' "$OUT" | grep -qx "steered	true" && ok "  …a steering character in a headline is named, not obeyed" || fail "steered headline not caught" "$OUT"
+  # What the page said: facts parsed into rows, the picture drawn only when
+  # it is a plain file the hook named, and a request without either — every
+  # caller before 2026-12-17 — still decodes exactly as it did.
+  if sips -s format jpeg /System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericDocumentIcon.icns \
+       --out "$S/moe-shot-real.jpg" >/dev/null 2>&1; then
+    OUT="$(printf 'channel=browser pay\0to=opentable.com\0body=b\0kind=session\0facts=Button\t“Reserve”\nnot a fact\nTotal\t$40.00\n\tno label\0image=%s\0' "$S/moe-shot-real.jpg" | "$UI" --describe)"
+    printf '%s\n' "$OUT" | grep -qxF "fact	Button	“Reserve”" && printf '%s\n' "$OUT" | grep -qxF "fact	Total	\$40.00" \
+      && [ "$(printf '%s\n' "$OUT" | grep -c '^fact	')" -eq 2 ] \
+      && ok "facts parse into rows, and a line that is not one is dropped" || fail "facts not parsed" "$OUT"
+    printf '%s\n' "$OUT" | grep -qx "image	shown" && ok "  …a picture the hook made is drawn" || fail "  …picture not drawn" "$OUT"
+    ln -s "$S/moe-shot-real.jpg" "$S/moe-shot-rlink.jpg"; cp "$S/moe-shot-real.jpg" "$S/elsewhere.jpg"
+    for bad in moe-shot-rlink.jpg elsewhere.jpg moe-shot-gone.jpg; do
+      OUT="$(printf 'channel=browser pay\0to=x\0body=b\0kind=session\0image=%s\0' "$S/$bad" | "$UI" --describe)"
+      printf '%s\n' "$OUT" | grep -qx "image	refused" && ok "  …not drawn: $bad" || fail "  …drew $bad" "$OUT"
+    done
+  else
+    echo "  --   no system icon to make a picture from — picture checks skipped"
+  fi
+  OUT="$(printf 'channel=browser pay\0to=shop.example.com\0body=Moe is about to pay.\0kind=session\0' | "$UI" --describe)"
+  ! printf '%s\n' "$OUT" | grep -q "^fact	" && printf '%s\n' "$OUT" | grep -qx "image	" && printf '%s\n' "$OUT" | grep -qx "action	Do it" \
+    && ok "  …and a request with neither decodes as before" || fail "old request changed" "$OUT"
+  OUT="$(printf 'channel=x\0to=y\0body=z\0facts=Total\t$1\xe2\x80\xae00.04\0' | "$UI" --describe)"
+  printf '%s\n' "$OUT" | grep -qx "steered	true" && ok "  …a steering character in a fact is named, not obeyed" || fail "steered fact not caught" "$OUT"
 
   OUT="$(describe "mcp__moe__gmail_send" "jordy@example.com" "hello" "mcp__moe__gmail_send")"
   printf '%s' "$OUT" | grep -q "^service	Gmail$" && ok "a raw tool id is read as the service a person knows" \

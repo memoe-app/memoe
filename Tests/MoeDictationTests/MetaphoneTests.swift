@@ -2,7 +2,7 @@ import Testing
 @testable import MoeDictation
 
 /// The sound key the meeting boost's gate compares (`VocabularyBoost
-/// .keepInMeeting`). Expected keys are Philips' 1990 rules worked by hand;
+/// .keepCorrection`). Expected keys are Philips' 1990 rules worked by hand;
 /// the pairs are the shapes measured on 2026-12-07, with invented names.
 struct MetaphoneTests {
     @Test func keysFollowTheRules() {

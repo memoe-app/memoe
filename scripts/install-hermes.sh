@@ -194,7 +194,13 @@ HERMES_BRANCH="${HERMES_BRANCH:-claude-code-runtime}"
 # 3.14), so an installed Mac takes the whole Hermes from the app.
 # Moving it? Append the new sha to HERMES_PIN_ORDER in scripts/reseed-hermes.sh
 # too, or an update that changes a lock file needs the network again.
-HERMES_COMMIT="${HERMES_COMMIT-a95b46d004c329a34f8fcfd6aad10f6c6e26185c}"
+# 51bc141a75 (on top of a95b46d004, on memoe/v1-step4): two commits. The
+# gateway now reads gateway.idle_new_conversation_hours from config.yaml (it
+# was missing from _TOPLEVEL_BRIDGE, so Memoe's 6-hour reset was off and the
+# owner's Telegram conversation ran from Sept 19 to Dec 17 at ~290K tokens);
+# and claude_code.keep_warm_chats keeps a chat app's conversation warm past
+# the one-off api_server requests. No lock file moves.
+HERMES_COMMIT="${HERMES_COMMIT-51bc141a756deef8408a111424ed941ae22f24de}"
 # The same set the seed is built with (stage-hermes-seed.sh SEED_EXTRAS). Since
 # the 3.14 line Hermes no longer installs an extra on first use here — lazy
 # installs are off — so what is not synced now is a feature that is refused.

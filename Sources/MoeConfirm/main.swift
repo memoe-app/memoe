@@ -156,6 +156,10 @@ if describing {
     print("requester\t\(ConfirmLifecycle.pids(request.requester).map(String.init).joined(separator: " "))")
     print("deadline\t\(ConfirmLifecycle.deadline(request.deadline).map { String(Int($0.timeIntervalSince1970)) } ?? "")")
     print("origin\t\(escaped(ConfirmRequest.legibleLine(request.origin)))")
+    for fact in request.facts {
+        print("fact\t\(escaped(ConfirmRequest.legibleLine(fact.label)))\t\(escaped(ConfirmRequest.legibleLine(fact.value)))")
+    }
+    print("image\t\(request.loadImage() != nil ? "shown" : request.image.isEmpty ? "" : "refused")")
     print("body\t\(escaped(request.displayedBody))")
     exit(CONFIRM_DESCRIBED)
 }
@@ -495,6 +499,9 @@ resizeCard = {
         .map { $0.visibleFrame.height - 40 } ?? 760)
     var frame = window.frame
     frame.origin.y += frame.height - height
+    // Wider or narrower about its middle (the picture, enlarged), so the
+    // card stays hanging from the notch.
+    frame.origin.x += (frame.width - wanted.width) / 2
     frame.size = CGSize(width: wanted.width, height: height)
     if let visible = (window.screen ?? NSScreen.main)?.visibleFrame, frame.minY < visible.minY {
         frame.origin.y = visible.minY

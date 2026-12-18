@@ -35,23 +35,28 @@ public enum MeetingPage {
     /// The action items grouped by who took them: you first, then everyone
     /// else in the order they first appear, then anything nobody owns.
     /// The name is said once, as the group's heading, not on every line.
+    /// What was asked of you and not agreed is a group of its own, after
+    /// yours: a request is not a commitment (`AskedOrAgreed`).
     public static func groups(_ items: [MeetingNotes.ActionItem]) -> [Group] {
         var order: [String] = []
         var byWho: [String: [Entry]] = [:]
         for (i, item) in items.enumerated() {
-            let who = heading(item.owner)
+            var who = heading(item.owner)
+            if who == "You", item.isAsked { who = askedOfYou }
             if byWho[who] == nil { order.append(who) }
-            let text = item.what + (item.when.isEmpty ? "" : " — by \(item.when)")
+            var text = item.what + (item.when.isEmpty ? "" : " — by \(item.when)")
+            if item.isAsked, who != askedOfYou { text += " (asked, not agreed)" }
             byWho[who, default: []].append(Entry(index: i, text: text, reminded: item.reminded == true,
                                                  evidence: evidence(item)))
         }
-        func rank(_ who: String) -> Int { who == "You" ? 0 : who == unowned ? 2 : 1 }
+        func rank(_ who: String) -> Int { who == "You" ? 0 : who == askedOfYou ? 1 : who == unowned ? 3 : 2 }
         return order.enumerated()
             .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
             .map { Group(who: $0.element, items: byWho[$0.element] ?? []) }
     }
 
     public static let unowned = "Someone"
+    public static let askedOfYou = "Asked of you"
 
     static func heading(_ owner: String) -> String {
         let t = owner.trimmingCharacters(in: .whitespaces)

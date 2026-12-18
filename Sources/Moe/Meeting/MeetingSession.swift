@@ -170,6 +170,17 @@ final class MeetingSession {
     /// the microphone and with it the measurement — and the keep-audio
     /// decision at the end of `finish` needs it *after* the stop.
     private var micChannels: ChannelReport?
+    /// The recording itself is over (`stopRecording`): the microphone and
+    /// the call audio are let go, the files are closed. The notes are not
+    /// written yet — that is `finish`, and it can take minutes.
+    private(set) var recordingStopped = false
+    /// What the microphone was, read in `stopRecording` because the stop
+    /// takes the device's description with it; `finish` logs it later.
+    private var stoppedOnWireless = false
+    private var stoppedEchoCancelling = false
+    /// `finish` has begun. Before it, a quit still leaves an "incomplete"
+    /// record (`abandon`) even though the recorder has already stopped.
+    private var finishBegan = false
     /// True once the tap has delivered a buffer. Stays false without the
     /// System Audio Recording grant — macOS delivers nothing rather than
     /// an error — or while the call app is silent.
@@ -570,7 +581,37 @@ final class MeetingSession {
         Log.write("meeting: \(paused ? "off the record" : "back on the record") at \(Timeline.clock(recorder.elapsed))")
     }
 
-    /// Stop capture, finish the transcript, write the notes.
+    /// End the recording, and nothing else: the live pass stops, the
+    /// microphone and the call audio are let go and the files are closed.
+    /// Synchronous and idempotent, so `Conductor` can call it the moment
+    /// Stop is pressed and hand the microphone back to the voice ("Hey
+    /// Moe", the talk key) while the notes are written — everything after
+    /// this in `finish` reads the files on disk, never the device.
+    func stopRecording() {
+        guard !recordingStopped else { return }
+        recordingStopped = true
+        ticker?.cancel(); ticker = nil
+        levelTimer?.invalidate(); levelTimer = nil
+        // Before the stop: it releases the microphone, and the per-channel
+        // measurement goes with it.
+        if let channels = recorder.micChannelReport() { micChannels = channels }
+        // Read before the stop, too: which microphone it was goes with it.
+        let transport = AudioDevices.defaultInput()?.transport ?? ""
+        stoppedOnWireless = transport.localizedCaseInsensitiveContains("wireless")
+            || transport.localizedCaseInsensitiveContains("bluetooth")
+        stoppedEchoCancelling = recorder.isEchoCancelling
+        recorder.stop()
+    }
+
+    /// `stopRecording`, then the call window's speaker lights closed, so
+    /// the lights file is finished before the notes read it.
+    func stopCapture() async {
+        stopRecording()
+        await callSpeakers?.stop()
+    }
+
+    /// Stop capture (if `stopRecording` has not already), finish the
+    /// transcript, write the notes.
     ///
     /// `onCaptureStopped` is called as soon as the microphone, the call
     /// audio and the call window are let go — seconds in, long before the
@@ -580,19 +621,11 @@ final class MeetingSession {
                 liveActions: [MeetingNotes.ActionItem] = [],
                 onCaptureStopped: (() -> Void)? = nil) async -> MeetingSummary.Outcome {
         let claim = recordClaim
-        ticker?.cancel(); ticker = nil
-        levelTimer?.invalidate(); levelTimer = nil
-        // Before the stop: it releases the microphone, and the per-channel
-        // measurement goes with it.
-        if let channels = recorder.micChannelReport() { micChannels = channels }
-        // Read before the stop, too: which microphone it was goes with it.
-        let wireless = (AudioDevices.defaultInput()?.transport ?? "").localizedCaseInsensitiveContains("wireless")
-            || (AudioDevices.defaultInput()?.transport ?? "").localizedCaseInsensitiveContains("bluetooth")
-        let echoCancelling = recorder.isEchoCancelling
-        recorder.stop()
-        // The lights file finished before the notes read it.
-        await callSpeakers?.stop()
+        finishBegan = true
+        await stopCapture()
         onCaptureStopped?()
+        let wireless = stoppedOnWireless
+        let echoCancelling = stoppedEchoCancelling
         let dropouts = echoCancelling ? recorder.micDropouts.onlyStalls : recorder.micDropouts
         if dropouts.count > 0 {
             Log.write(String(format: "meeting: microphone dropped out %d time(s), %.1f s in all%@",
@@ -739,7 +772,10 @@ final class MeetingSession {
         let wasRecording = recorder.isRecording
         recorder.stop()
         callSpeakers?.stopSoon()
-        guard wasRecording else { return }
+        // Stopped by `stopRecording` but `finish` not yet begun (the clip
+        // and the captions are being wound up): as incomplete as a quit
+        // mid-recording, and kept the same way.
+        guard wasRecording || (recordingStopped && !finishBegan) else { return }
         var record = MeetingRecord(startedAt: recorder.epoch, durationSeconds: recorder.elapsed, folder: folder.path,
                                    summaryFailure: "Moe quit while the meeting was being recorded",
                                    bookmarks: bookmarks, offTheRecord: recorder.pauses.spans)

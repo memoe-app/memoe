@@ -21,7 +21,7 @@ extension NotesPanel {
             title: notes?.title ?? "Notes ready",
             summary: notes?.summary ?? "",
             decisions: notes?.decisions ?? [],
-            actionItems: (notes?.actionItems ?? []).map(line),
+            actionItems: steps(notes).rows.map(\.text) + (steps(notes).rest.map { [$0] } ?? []),
             audioNote: audioNote(for: outcome?.record)?.text,
             delivery: conductor.meetingDelivery,
             hasOpenButton: open,
@@ -35,9 +35,18 @@ extension NotesPanel {
         layout(input(for: conductor))
     }
 
-    /// Exactly the string `IslandView` puts beside the checkbox.
-    static func line(_ item: MeetingNotes.ActionItem) -> String {
-        item.label
+    /// Exactly the strings `IslandView` draws under its heading: the
+    /// owner's own first few, each beside a checkbox that ticks the item at
+    /// `index`, and one line saying what else there is (`NextSteps`). The
+    /// panel used to list every action item of the meeting — twenty on a
+    /// stand-up, nineteen of them other people's.
+    struct StepRow: Hashable { let index: Int; let text: String }
+
+    static func steps(_ notes: MeetingNotes?) -> (rows: [StepRow], rest: String?) {
+        guard let notes else { return ([], nil) }
+        let steps = NextSteps(notes)
+        let rows = steps.shown.compactMap { s in s.index.map { StepRow(index: $0, text: s.text) } }
+        return (rows, steps.restLine.map { "Also " + $0 + " — in the notes" })
     }
 
     /// What became of this meeting's audio, when that is worth a line.

@@ -192,6 +192,10 @@ struct IslandView: View {
         case .stopping: return "Writing notes…"
         case .done: return "Notes ready"
         case .recording:
+            // Yours, when any are: that is the count the person is
+            // watching for. Everyone's, otherwise.
+            let mine = c.meetingLiveActions.filter(\.isYours).count
+            if mine > 0 { return "\(mine) for you" }
             let n = c.meetingLiveActions.count
             return n == 0 ? nil : "\(n) action item\(n == 1 ? "" : "s")"
         }
@@ -2657,11 +2661,17 @@ struct IslandView: View {
                                 }
                             }
                         }
-                        if !notes.actionItems.isEmpty {
-                            sectionLabel("ACTION ITEMS · TICK TO ADD A REMINDER")
+                        // Yours first and only a few (`NextSteps`); what else
+                        // there is, in one line. The same strings the panel
+                        // was measured from (`NotesPanel.steps`).
+                        let steps = NotesPanel.steps(notes)
+                        if !steps.rows.isEmpty || steps.rest != nil {
+                            sectionLabel(steps.rows.isEmpty ? "NEXT STEPS" : "YOUR NEXT STEPS · TICK TO ADD A REMINDER")
                             VStack(alignment: .leading, spacing: 2) {
-                                ForEach(Array(notes.actionItems.enumerated()), id: \.offset) { i, item in
-                                    let label = Text(item.label)
+                                ForEach(steps.rows, id: \.index) { row in
+                                    let i = row.index
+                                    let item = notes.actionItems[i]
+                                    let label = Text(row.text)
                                         .font(.system(size: 11))
                                         .foregroundStyle(.white.opacity(0.85))
                                     if snapshotting {
@@ -2683,6 +2693,12 @@ struct IslandView: View {
                                         .toggleStyle(.checkbox)
                                         .disabled(item.reminded == true)
                                     }
+                                }
+                                if let rest = steps.rest {
+                                    Text(rest)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.white.opacity(0.55))
+                                        .textSelection(.enabled)
                                 }
                             }
                         }

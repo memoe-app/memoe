@@ -9,9 +9,10 @@ names `moe/meetings` and `moe/chats`.
     moe_items.py chats --since <cursor>
 
 **meetings** — every finished, summarised meeting (`$MOE_HOME/meetings/
-<folder>/meeting.json`): its summary, decisions, action items and to-dos as
-one item, kind "meeting", written by the owner (it is their record of the
-meeting). A meeting summarised again is read again. Cursor: the newest
+<folder>/meeting.json`): its summary, decisions, the owner's own agreed
+action items (never other people's, nor what was only asked of him) and
+to-dos as one item, kind "meeting", written by the owner (it is their record
+of the meeting). A meeting summarised again is read again. Cursor: the newest
 `meeting.json` modification time read.
 
 **chats** — the person's own words to Moe (Hermes's `state.db`, user turns
@@ -87,13 +88,31 @@ def meeting_text(rec: Dict[str, Any]) -> str:
             if isinstance(v, str) and v.strip():
                 lines.append("%s: %s" % (label, v.strip()))
     for a in notes.get("action_items") or []:
-        if not isinstance(a, dict) or not str(a.get("what") or "").strip():
+        if not _owners_own(a):
             continue
-        who = str(a.get("who") or "").strip()
         when = str(a.get("when") or "").strip()
-        lines.append("Action item: %s%s%s" % ((who + " will ") if who else "", str(a["what"]).strip(),
-                                                (" (by %s)" % when) if when else ""))
+        lines.append("Action item: I will %s%s" % (str(a["what"]).strip(), (" (by %s)" % when) if when else ""))
     return "\n".join(lines)
+
+
+#: How the notes spell their owner (MeetingNotes.ActionItem.owner).
+_OWNER = ("you", "me", "i")
+
+
+def _owners_own(a: Any) -> bool:
+    """An action item the owner took on: his, and not merely asked of him.
+
+    A meeting's notes list everyone's work — on 2026-12-17 a stand-up gave
+    the owner twenty items of which one was his — and what reads them here
+    turns a line into a promise to watch and a card to show. So only his own
+    agreed items go through (NextSteps.swift, `ActionItem.isYours`); a
+    record written before `status` existed counts every "you" item as
+    agreed, which is what those notes meant."""
+    if not isinstance(a, dict) or not str(a.get("what") or "").strip():
+        return False
+    if str(a.get("who") or "").strip().lower() not in _OWNER:
+        return False
+    return str(a.get("status") or "agreed").strip().lower() != "asked"
 
 
 def _started(rec: Dict[str, Any], fallback: float) -> float:

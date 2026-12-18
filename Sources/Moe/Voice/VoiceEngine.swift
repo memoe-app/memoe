@@ -1055,15 +1055,22 @@ final class VoiceEngine {
     func setWakeWord(_ on: Bool) {
         wakeWanted = on
         guard on else { feed(.setWake(false)); return }
+        let microphone = wakeMicrophoneCheck
         Task { [weak self] in
             guard let self else { return }
-            guard await Self.requestMicrophone() else { self.onError?(Self.micDeniedMessage); return }
+            guard await microphone() else { self.onError?(Self.micDeniedMessage); return }
             await self.waitUntilListening()
             guard self.listenReady, self.wakeWanted else { return }
             self.feed(.setWake(true))
         }
     }
     private var wakeWanted = false
+    /// Whether "Hey Moe" has been asked for (and not since taken away) —
+    /// what was asked, not whether standby is up yet.
+    var wakeWordWanted: Bool { wakeWanted }
+    /// How `setWakeWord(true)` asks for the microphone. Tests answer it
+    /// themselves, so a test run never raises the permission prompt.
+    var wakeMicrophoneCheck: @Sendable () async -> Bool = { await VoiceEngine.requestMicrophone() }
 
     /// Models loaded, voice ready to be used.
     var isReady: Bool { modelsReady }

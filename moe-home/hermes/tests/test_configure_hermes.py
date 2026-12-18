@@ -1036,6 +1036,35 @@ class ConfigureHermesTest(ConfigureFixture):
         self.run_script()
         self.assertEqual(self.cfg()["claude_code"]["prewarm_spares"], 3)
 
+    def test_chat_conversations_are_kept_warm_on_claude_code(self):
+        """A Telegram or WhatsApp conversation is evicted after Moe's one-off
+        app sessions, not before them: keep_warm_chats on a Claude Code
+        brain. A false the person wrote is theirs."""
+        code, out = self.run_script("--provider", "claude-code-cli")
+        self.assertEqual(code, 0, out)
+        cfg = self.cfg()
+        self.assertIs(cfg["claude_code"]["keep_warm_chats"], True)
+        # The bound and the spare policy are unchanged by it.
+        self.assertEqual(cfg["claude_code"]["max_sessions"], 4)
+        self.assertEqual(cfg["claude_code"]["prewarm_spares"], 0)
+        cfg["claude_code"]["keep_warm_chats"] = False
+        with open(self.cfg_path, "w") as f:
+            yaml.safe_dump(cfg, f)
+        code, out = self.run_script()
+        self.assertEqual(code, 0, out)
+        self.assertIs(self.cfg()["claude_code"]["keep_warm_chats"], False)
+
+    def test_chat_keep_warm_is_not_written_for_an_http_brain(self):
+        """Every other provider spawns no process; there is nothing to keep."""
+        os.makedirs(self.hermes_home, exist_ok=True)
+        with open(self.cfg_path, "w") as f:
+            f.write("model:\n  provider: openrouter\n  default: some/model\n")
+        code, out = self.run_script()
+        self.assertEqual(code, 0, out)
+        cfg = self.cfg()
+        self.assertEqual(cfg["model"]["provider"], "openrouter")
+        self.assertNotIn("keep_warm_chats", cfg.get("claude_code") or {})
+
     def test_turn_timeout_is_a_ceiling_and_the_old_leash_is_repaired(self):
         """300 was Moe's own default until 2026-09-02 and cut a five-minute
         research turn off mid-step; it is moved to 1800. A value a person set

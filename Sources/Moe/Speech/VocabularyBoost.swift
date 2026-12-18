@@ -2,6 +2,7 @@ import FluidAudio
 import Foundation
 import MoeComponents
 import MoeDictation
+import MoeMeeting
 
 /// Acoustic vocabulary boosting: your names and jargon, recovered from the
 /// audio rather than patched into the string afterwards.
@@ -84,19 +85,24 @@ actor VocabularyBoost {
     /// built for — a term mangled past recognition, like "and Joaquin are"
     /// heard as "Ranwakina", stays wrong. Five fixed against twenty-seven
     /// introduced is not a close call.
-    static let rescorerConfig = VocabularyRescorer.Config(spotterRescueEnabled: false)
-
-    /// The meeting session's rescorer: dictation's, plus FluidAudio's
-    /// short-term taper (`shortTermCbwTaperPivot: 5`, the value its
-    /// Documentation/ASR/CustomVocabulary.md recommends for "short terms that
-    /// collide acoustically with ordinary English"). A term of fewer than
-    /// five CTC tokens gets its boost scaled by (tokens / 5)², so a short
-    /// name has to earn the replacement from the audio rather than win on
-    /// the flat boost — the condition for letting three-letter names in at
-    /// all. Explicit rather than FluidAudio's default, which reads an
-    /// environment variable.
-    static let meetingRescorerConfig = VocabularyRescorer.Config(
+    ///
+    /// Plus FluidAudio's short-term taper (`shortTermCbwTaperPivot: 5`, the
+    /// value its Documentation/ASR/CustomVocabulary.md recommends for "short
+    /// terms that collide acoustically with ordinary English"). A term of
+    /// fewer than five CTC tokens gets its boost scaled by (tokens / 5)², so
+    /// a short name has to earn the replacement from the audio rather than
+    /// win on the flat boost. Meetings had it first, for their three-letter
+    /// names; voice turns took it on 2026-12-17, when a vocabulary of about
+    /// two hundred names from memory and Contacts turned "search" and "area"
+    /// in one sentence into two of them. Explicit rather than FluidAudio's
+    /// default, which reads an environment variable.
+    static let rescorerConfig = VocabularyRescorer.Config(
         shortTermCbwTaperPivot: 5, spotterRescueEnabled: false)
+
+    /// The meeting session's rescorer: the same as a voice turn's. Kept as
+    /// its own name because the two sessions are still built separately
+    /// (`Purpose`) and the meeting tests pin it.
+    static let meetingRescorerConfig = rescorerConfig
 
     /// Which list a session was built for. A meeting and dictation never
     /// share one: their terms differ, and so do the floor and the taper.
@@ -182,12 +188,46 @@ actor VocabularyBoost {
         guard let out = await session.rescore(text: text, tokenTimings: timings,
                                               audioSamples: samples) else { return nil }
         let ms = Int(Date().timeIntervalSince(started) * 1000)
-        // Which terms fired, never the transcript around them: a term is
-        // something the user wrote in vocabulary.txt, the sentence is what
-        // they were saying.
-        let applied = out.replacements.filter(\.shouldReplace).compactMap(\.replacementWord)
-        Log.write("dictation: vocabulary boost applied \(applied.count) term(s) in \(ms) ms")
-        return out.text
+        let found: [(from: String, to: String)] = out.replacements.compactMap { r in
+            guard r.shouldReplace, let to = r.replacementWord, !to.isEmpty else { return nil }
+            return (from: r.originalWord, to: to)
+        }
+        let guarded = Self.guardedText(original: text, rescored: out.text, found: found)
+        // How many fired and how many were refused, never which words or
+        // the transcript around them: the sentence is what they were saying.
+        Log.write("dictation: vocabulary boost applied \(guarded.kept) term(s), refused "
+                  + "\(found.count - guarded.kept) over everyday words, in \(ms) ms")
+        return guarded.text
+    }
+
+    /// The text a voice turn keeps after the everyday-word guard.
+    ///
+    /// The rescorer hands back a whole rewritten string, and on a voice turn
+    /// that string used to be taken as it was — so the guard the meeting
+    /// path has had since 2026-12-03 never ran here, and on 2026-12-17
+    /// "did you already search my area" came back with two contacts' names
+    /// in it. Now only the corrections `keepCorrection` passes reach the
+    /// text:
+    ///
+    /// - every correction kept: the rescorer's own string, as before;
+    /// - none kept: nil, and the turn keeps what the recogniser heard;
+    /// - some kept: the kept ones applied to the recogniser's words by
+    ///   `TokenRewrite`, the same rewrite a meeting applies to its tokens
+    ///   (whole words, first occurrence of each, punctuation kept). One
+    ///   token per word of the original, so the text comes back word for
+    ///   word apart from the kept names.
+    ///
+    /// `kept` is how many corrections passed, for the log line.
+    static func guardedText(original: String, rescored: String,
+                            found: [(from: String, to: String)],
+                            common: CommonWords = .system) -> (text: String?, kept: Int) {
+        let kept = found.filter { keepCorrection(from: $0.from, to: $0.to, common: common) }
+        if kept.count == found.count { return (rescored, kept.count) }
+        guard !kept.isEmpty else { return (nil, 0) }
+        let tokens = original.split(whereSeparator: \.isWhitespace)
+            .map { TimedToken(" " + $0, 0, 0) }
+        let rewritten = TokenRewrite.apply(kept, to: tokens)
+        return (rewritten.map(\.token).joined().trimmingCharacters(in: .whitespaces), kept.count)
     }
 
     /// The corrections the boost would make, as word pairs, rather than the
@@ -215,7 +255,7 @@ actor VocabularyBoost {
         }
     }
 
-    /// Whether a correction may stand in a meeting: never one that puts a
+    /// Whether a correction may stand, in a meeting or a voice turn: never one that puts a
     /// name over everyday words. "able" → Adele, "else" → Pulse, "pull" →
     /// Pulse: an invite's short names sound like words people say all hour,
     /// and on 2026-12-03 an hour's call wrote Pulse 39 times and Adele 18
@@ -240,7 +280,7 @@ actor VocabularyBoost {
     /// stay out because they collide with names constantly (mark/Marc,
     /// will/Will), and a case-only change of a word ("grace" → Grace) is the
     /// corruption `CommonWords` exists to stop.
-    static func keepInMeeting(from: String, to: String, common: CommonWords = .system) -> Bool {
+    static func keepCorrection(from: String, to: String, common: CommonWords = .system) -> Bool {
         let heard = from.replacingOccurrences(of: "\u{2019}", with: "'")
             .split(whereSeparator: { !$0.isLetter && $0 != "'" }).map(String.init).filter { !$0.isEmpty }
         guard !heard.isEmpty else { return false }
@@ -250,7 +290,7 @@ actor VocabularyBoost {
         return soundsTheSame(heard: heard, to: to)
     }
 
-    /// The exception in `keepInMeeting`: same Metaphone key, five letters or
+    /// The exception in `keepCorrection`: same Metaphone key, five letters or
     /// more heard, and not merely a change of capitals.
     static func soundsTheSame(heard: [String], to: String) -> Bool {
         guard !heard.contains(where: { $0.contains("'") }) else { return false }

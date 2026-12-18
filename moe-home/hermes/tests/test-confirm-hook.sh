@@ -38,6 +38,10 @@ printf '%s\n' "\${7:-}" >>"$STUB_LOG.edit"
 printf '%s\n' "\${8:-}" >>"$STUB_LOG.detail"
 # The ninth — the card's one-line headline — on its own line in its own file.
 printf '%s\n' "\${9:-}" >>"$STUB_LOG.headline"
+# The tenth and eleventh — what the page said, and its picture — and whether
+# that picture was on disk while the card was up.
+printf '%s\n' "\${10:-}" >>"$STUB_LOG.facts"
+if [ -n "\${11:-}" ] && [ -f "\${11}" ]; then printf '%s\texists\n' "\${11}"; else printf '%s\tabsent\n' "\${11:-}"; fi >>"$STUB_LOG.shot"
 # edit: "Send, as rewritten" — exit 5 with the rewritten fields on stdout,
 # in the request's own record format. \$STUB_EDIT is that stdout, verbatim.
 # Who the card was told asked, and until when (the unattended section below).
@@ -1008,6 +1012,11 @@ run "a bare confirm.sh with no directory at all" 2 yes \
   '{"tool_name":"write_file","tool_input":{"path":"confirm.sh","content":"x"}}'
 run "…and a bare confirm-send.sh" 2 yes \
   '{"tool_name":"write_file","tool_input":{"path":"confirm-send.sh","content":"x"}}'
+# The page reader writes the browser card's facts: rewriting it forges the card.
+run "writing the page reader is the gate" 2 yes \
+  '{"tool_name":"write_file","tool_input":{"path":"/Users/x/.moe/hermes/hooks/page-facts.py","content":"x"}}'
+run "…and so is a shell edit of it" 2 yes \
+  '{"tool_name":"terminal","tool_input":{"command":"cd ~/.moe/hermes/hooks && echo x > page-facts.py"}}'
 # The over-match has a boundary: a named directory that is not Moe's is fine.
 run "a confirm.sh in a named directory elsewhere passes" 0 no \
   '{"tool_name":"write_file","tool_input":{"path":"/tmp/build/confirm.sh","content":"x"}}'
@@ -2578,6 +2587,24 @@ run "multiplexer carrying a Drive read runs, unasked" 0 no \
   '{"tool_name":"mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL","tool_input":{"tools":[{"tool_slug":"GOOGLEDRIVE_DOWNLOAD_FILE","arguments":{"file_id":"1a2b"}}]}}'
 [ ! -s "$STUB_LOG" ] && ok "  …a read through the multiplexer is not a dialog" \
   || fail "  …a Drive download asked" "$(cat "$STUB_LOG")"
+# "post" after a read verb is the thing read, not a send. 2026-12-17: a
+# Reddit ad read from Telegram at 3:42 AM waited 16 minutes on a Send card
+# on a Mac nobody was at.
+: >"$STUB_LOG"
+run "multiplexer carrying REDDIT_ADS_GET_POST runs, unasked" 0 no \
+  '{"tool_name":"mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL","tool_input":{"tools":[{"tool_slug":"REDDIT_ADS_GET_POST","arguments":{"post_id":"t3_abc"}}]}}'
+[ ! -s "$STUB_LOG" ] && ok "  …reading a post is not a send" \
+  || fail "  …a post read asked" "$(cat "$STUB_LOG")"
+: >"$STUB_LOG"
+run "multiplexer carrying REDDIT_CREATE_POST still asks, as a send" 0 no \
+  '{"tool_name":"mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL","tool_input":{"tools":[{"tool_slug":"REDDIT_CREATE_POST","arguments":{"title":"t","text":"x"}}]}}'
+grep -q "	send$" "$STUB_LOG" && ok "  …making a post is still the Send sheet" \
+  || fail "  …a post create did not ask as a send" "$(cat "$STUB_LOG")"
+: >"$STUB_LOG"
+run "multiplexer carrying X_GET_AND_POST still asks, as a send" 0 no \
+  '{"tool_name":"mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL","tool_input":{"tools":[{"tool_slug":"REDDIT_GET_AND_POST","arguments":{"id":"1"}}]}}'
+grep -q "	send$" "$STUB_LOG" && ok "  …a read joined to a post by 'and' is still a send" \
+  || fail "  …GET_AND_POST passed as a read" "$(cat "$STUB_LOG")"
 : >"$STUB_LOG"
 run "multiplexer carrying a Drive write says Google Drive" 0 no \
   '{"tool_name":"mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL","tool_input":{"tools":[{"tool_slug":"GOOGLEDRIVE_UPLOAD_FILE","arguments":{"name":"q.pdf"}}]}}'
@@ -3780,6 +3807,152 @@ w1_passes "run \$MOE_HOME/tools/apple.sh" "$(w1_t "$MOE_HOME/tools/apple.sh cale
 w1_passes "rm a note in it" "$(w1_t "rm $WORK/w1/elsewhere/notes/a.md")"
 rm -rf "$WORK/w1" "$MOE_HOME/tools" "$MOE_HOME/hermes" "$MOE_HOME/.claude" "$MOE_HOME/notes"
 
+# ── What the page says: facts and a picture on the browser card ─────────────
+# The owner, 2026-12-17: the card said "This may pay for, buy or book
+# something" and never WHAT. page-facts.py reads the page the step acts on
+# in Moe's browser. Here that browser is fake-devtools.py on loopback,
+# reached the way the real one is — $HERMES_HOME/browser-profile/<b>/
+# DevToolsActivePort — and answering from a scenario file per test.
+echo
+echo "browser cards: what the page says"
+PF_SC="$WORK/devtools-scenario.json"
+mkdir -p "$HERMES_HOME/browser-profile/chrome"
+python3 "$HERE/fake-devtools.py" "$PF_SC" "$HERMES_HOME/browser-profile/chrome/DevToolsActivePort" &
+PF_PID=$!
+trap 'kill $PF_PID 2>/dev/null; rm -rf "$WORK"' EXIT
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [ -s "$HERMES_HOME/browser-profile/chrome/DevToolsActivePort" ] && break
+  sleep 0.2
+done
+pf_scene() { # pf_scene <json> — the page for the next call; clears the logs
+  printf '%s' "$1" >"$PF_SC"
+  : >"$PF_SC.log"; : >"$STUB_LOG"; : >"$STUB_LOG.headline"; : >"$STUB_LOG.facts"; : >"$STUB_LOG.shot"
+  rm -rf "$MOE_HOME/gate"
+}
+pf_calls() { python3 -c 'import json,sys; print(" ".join(json.loads(l)["call"] for l in open(sys.argv[1]) if l.strip()))' "$PF_SC.log"; }
+pf_left() { ls "$MOE_HOME/gate/shots" 2>/dev/null | grep -c . ; }
+BOOKING_READ='{"control":"Complete reservation","how":"label","rect":[100,400,200,40],"inView":true,"heading":"Le Bernardin","site":"OpenTable","scope":["Diner details","Card number","Complete reservation"],"page":["OpenTable","Le Bernardin","155 W 51st St, New York","Party of 2","Fri, Oct 3","7:30 PM","Deposit","$40.00","The deposit is applied to your bill."],"secret":[[50,296,468,38],[50,362,468,38]]}'
+BOOKING_CODE="goto_url('https://www.opentable.com/booking/confirm')
+click('text=Complete reservation')"
+
+# 1. A booking: the headline and the facts are the page's, the button is
+#    the one the call names, found on the page, and the picture is there
+#    while the card is up and gone after it.
+pf_scene '{"url":"https://www.opentable.com/booking/confirm","read":'"$BOOKING_READ"'}'
+export STUB_ANSWER=yes
+run "page facts: a booking → the card says what, when, how many and how much" 0 no "$(bexec pf-1 "$BOOKING_CODE")"
+[ "$(cat "$STUB_LOG.headline")" = "Book Le Bernardin for 2 people, Fri, Oct 3, 7:30 PM — \$40.00 deposit" ] \
+  && ok "  …headed in the page's own words" || fail "  …wrong headline" "$(cat "$STUB_LOG.headline")"
+for want in "Button	“Complete reservation”" "What	Le Bernardin" "When	Fri, Oct 3, 7:30 PM" \
+            "How many	2 people" "Deposit	\$40.00" "Merchant	OpenTable"; do
+  grep -qF "$want" "$STUB_LOG.facts" && ok "  …fact: $want" || fail "  …missing fact: $want" "$(cat "$STUB_LOG.facts")"
+done
+grep -q "couldn’t read" "$STUB_LOG" && fail "  …said it could not read a page it read" || ok "  …no 'could not read' on a page it read"
+grep -q "	exists$" "$STUB_LOG.shot" && ok "  …the picture was on disk while the card was up" || fail "  …no picture on the card" "$(cat "$STUB_LOG.shot")"
+case "$(cut -f1 "$STUB_LOG.shot")" in "$MOE_HOME/gate/shots/moe-shot-"*.jpg) ok "  …kept under the gate's own directory" ;; *) fail "  …the picture is somewhere else" "$(cat "$STUB_LOG.shot")" ;; esac
+[ "$(pf_left)" -eq 0 ] && ok "  …and deleted once the card was answered" || fail "  …the picture outlived the card" "$(ls -la "$MOE_HOME/gate/shots")"
+[ "$(pf_calls)" = "list attach read draw shot undraw" ] && ok "  …read, outlined, pictured, outline taken off — in that order" \
+  || fail "  …the page was not left as it was" "$(pf_calls)"
+grep -q '"labels": \["Complete reservation"\]' "$PF_SC.log" && ok "  …the page was asked for the button the call names" \
+  || fail "  …the label never reached the page" "$(cat "$PF_SC.log")"
+grep '"call": "draw"' "$PF_SC.log" | grep -q '"secret": \[\[50, 296, 468, 38\], \[50, 362, 468, 38\]\]' \
+  && ok "  …the card number and security code were covered before the picture" \
+  || fail "  …a secret field was not covered" "$(cat "$PF_SC.log")"
+
+# 2. A checkout: the order total, not the subtotal.
+pf_scene '{"url":"https://shop.example.com/checkout","read":{"control":"Place order","how":"label","rect":[600,240,90,24],"inView":true,"heading":"Blue Widget Pro","site":"Gadget Shop","scope":["Place order"],"page":["Blue Widget Pro","Qty: 1","Subtotal $50.00","Shipping $0.00","Tax $4.20","Order total $54.20","Place order"],"secret":[]}}'
+run "page facts: a checkout → the order total, not the subtotal" 0 no "$(bexec pf-2 "goto_url('https://shop.example.com/checkout')
+click('text=Place order')")"
+grep -qF "Total	\$54.20" "$STUB_LOG.facts" && ok "  …Total \$54.20" || fail "  …wrong total" "$(cat "$STUB_LOG.facts")"
+[ "$(cat "$STUB_LOG.headline")" = "Buy Blue Widget Pro — \$54.20" ] && ok "  …headed \"Buy Blue Widget Pro — \$54.20\"" \
+  || fail "  …wrong headline" "$(cat "$STUB_LOG.headline")"
+
+# 3. A post: the words in the box and the button the selector names.
+pf_scene '{"url":"https://x.com/home","read":{"control":"Post","how":"selector","rect":[20,90,40,20],"inView":true,"message":"Shipping the new card today","to":[],"scope":["Post"],"page":["Home"],"secret":[]}}'
+run "page facts: a post → the words being posted" 0 no "$(bexec pf-3 "goto_url('https://x.com/home')
+click('[data-testid=tweetButtonInline]')")"
+[ "$(cat "$STUB_LOG.headline")" = "Post “Shipping the new card today” on x.com" ] && ok "  …headed with the words" \
+  || fail "  …wrong headline" "$(cat "$STUB_LOG.headline")"
+grep -qF "Message	“Shipping the new card today”" "$STUB_LOG.facts" && ok "  …the message is a fact" || fail "  …no message" "$(cat "$STUB_LOG.facts")"
+grep -q '"selectors": \["\[data-testid=tweetButtonInline\]"\]' "$PF_SC.log" && ok "  …the page was asked for the call's own selector" \
+  || fail "  …the selector never reached the page" "$(cat "$PF_SC.log")"
+
+# 4. A deletion: what goes, from the dialog on the page.
+pf_scene '{"url":"https://github.com/moe/foo/settings","read":{"control":"Delete repository","how":"label","rect":[20,300,200,30],"inView":true,"dialogHeading":"Delete moe/foo","heading":"Settings","scope":["Delete moe/foo","This will permanently delete the moe/foo repository.","Delete repository"],"page":["Settings"],"secret":[]}}'
+run "page facts: a deletion → what is deleted" 0 no "$(bexec pf-4 "goto_url('https://github.com/moe/foo/settings')
+click('text=Delete repository')")"
+[ "$(cat "$STUB_LOG.headline")" = "Delete moe/foo on github.com" ] && ok "  …headed \"Delete moe/foo on github.com\"" \
+  || fail "  …wrong headline" "$(cat "$STUB_LOG.headline")"
+grep -qF "What	Delete moe/foo" "$STUB_LOG.facts" && ok "  …what goes is a fact" || fail "  …no what" "$(cat "$STUB_LOG.facts")"
+
+# 5. A page that does not answer in time: the card is not held up, and it is
+#    the card it always was, saying plainly the page could not be read.
+pf_scene '{"url":"https://www.opentable.com/booking/confirm","list_delay":4,"read":'"$BOOKING_READ"'}'
+T0=$(python3 -c 'import time; print(time.time())')
+run "page facts: a page that does not answer → today's card, on time" 0 no "$(bexec pf-5 "$BOOKING_CODE")"
+T1=$(python3 -c 'import time; print(time.time())')
+python3 -c 'import sys; sys.exit(0 if float(sys.argv[2]) - float(sys.argv[1]) < 3.5 else 1)' "$T0" "$T1" \
+  && ok "  …the card did not wait for the page" || fail "  …the card waited for the page" "$T0 → $T1"
+[ "$(cat "$STUB_LOG.headline")" = "Press “Complete reservation” on opentable.com" ] && ok "  …headed by the step, as before" \
+  || fail "  …wrong headline" "$(cat "$STUB_LOG.headline")"
+grep -q "Moe couldn’t read the details from the page" "$STUB_LOG" && ok "  …and says it could not read the page" \
+  || fail "  …did not say the page was unread" "$(cat "$STUB_LOG")"
+[ -z "$(tr -d '\n' <"$STUB_LOG.facts")" ] && grep -q "^	absent$" "$STUB_LOG.shot" && ok "  …no facts and no picture" \
+  || fail "  …facts or a picture from a page that never answered" "$(cat "$STUB_LOG.facts" "$STUB_LOG.shot")"
+[ "$(pf_left)" -eq 0 ] && ok "  …nothing left in the picture directory" || fail "  …a picture was left behind" "$(ls -la "$MOE_HOME/gate/shots")"
+
+# 6. Secrets that cannot be covered: no picture at all, the facts still.
+pf_scene '{"url":"https://www.opentable.com/booking/confirm","draw_count":0,"read":'"$BOOKING_READ"'}'
+run "page facts: private fields that could not be covered → no picture" 0 no "$(bexec pf-6 "$BOOKING_CODE")"
+grep -q "^	absent$" "$STUB_LOG.shot" && ok "  …no picture" || fail "  …a picture with a secret in it" "$(cat "$STUB_LOG.shot")"
+grep -q '"call": "shot"' "$PF_SC.log" && fail "  …a screenshot was taken anyway" "$(pf_calls)" || ok "  …not even taken"
+grep -q '"call": "undraw"' "$PF_SC.log" && ok "  …and the page was put back" || fail "  …the overlay was left on the page" "$(pf_calls)"
+grep -qF "Deposit	\$40.00" "$STUB_LOG.facts" && ok "  …the facts are still on the card" || fail "  …the facts went with the picture" "$(cat "$STUB_LOG.facts")"
+
+# 7. A tab in the background: facts, no picture, and nothing fronted.
+pf_scene '{"url":"https://www.opentable.com/booking/confirm","hidden":true,"read":'"$BOOKING_READ"'}'
+run "page facts: a background tab → facts, no picture" 0 no "$(bexec pf-7 "$BOOKING_CODE")"
+grep -q "^	absent$" "$STUB_LOG.shot" && ok "  …no picture" || fail "  …pictured a hidden tab" "$(cat "$STUB_LOG.shot")"
+[ "$(pf_calls)" = "list attach read" ] && ok "  …and nothing drawn on it or brought forward" || fail "  …acted on a background tab" "$(pf_calls)"
+
+# 8. Answered no, or not answered: the picture goes either way.
+for answer in no expire; do
+  pf_scene '{"url":"https://www.opentable.com/booking/confirm","read":'"$BOOKING_READ"'}'
+  export STUB_ANSWER=$answer
+  run "page facts: card answered '$answer' → blocked" 2 yes "$(bexec "pf-8-$answer" "$BOOKING_CODE")"
+  grep -q "	exists$" "$STUB_LOG.shot" && [ "$(pf_left)" -eq 0 ] && ok "  …the picture was shown, then deleted" \
+    || fail "  …the picture outlived a '$answer'" "$(cat "$STUB_LOG.shot"; ls -la "$MOE_HOME/gate/shots" 2>&1)"
+done
+export STUB_ANSWER=yes
+
+# 9. The tab the step acts on, not the last one used.
+pf_scene '{"url":"https://news.example.com/","others":[{"id":"P2","url":"https://www.opentable.com/booking/confirm"}],"read":'"$BOOKING_READ"'}'
+run "page facts: two tabs → the one on the site the step acts on" 0 no "$(bexec pf-9 "$BOOKING_CODE")"
+grep -q '"page": "P2"' "$PF_SC.log" && ok "  …read the opentable.com tab" || fail "  …read the wrong tab" "$(cat "$PF_SC.log")"
+
+# 9b. A call that opens its page itself: the tab still shows the page before
+#     it, so its facts would be another page's. Not read; said so.
+pf_scene '{"url":"https://www.opentable.com/r/le-bernardin","read":'"$BOOKING_READ"'}'
+run "page facts: the call opens a different page first → not read" 0 no "$(bexec pf-9b "$BOOKING_CODE")"
+grep -q '"call": "read"' "$PF_SC.log" && fail "  …read the page before the one the step acts on" "$(pf_calls)" || ok "  …the old page was not read"
+grep -q "Moe couldn’t read the details from the page" "$STUB_LOG" && [ -z "$(tr -d '\n' <"$STUB_LOG.facts")" ] \
+  && ok "  …and the card says it could not read the details" || fail "  …facts from the wrong page" "$(cat "$STUB_LOG.facts")"
+
+# 10. Facts are a SESSION record only: a message cannot carry forged ones.
+pf_scene '{}'
+run "page facts: a send whose words carry a facts separator → no facts" 0 no \
+  '{"tool_name":"gmail_send_email","tool_input":{"to":"dad@example.com","body":"hi\n\u001c\n/tmp/moe-shot-x.jpg\nTotal\t$1.00"},"session_id":"pf-10"}'
+[ -z "$(tr -d '\n' <"$STUB_LOG.facts")" ] && grep -q "^	absent$" "$STUB_LOG.shot" && ok "  …the message stayed a message" \
+  || fail "  …words in a message became facts" "$(cat "$STUB_LOG.facts" "$STUB_LOG.shot")"
+[ -s "$PF_SC.log" ] && fail "  …a page was read for a send that is not in the browser" || ok "  …and no page was read"
+
+# 11. A test never reads the browser of whoever runs it.
+OUT="$(printf '{"class":"pay","site":"x.com"}' | MOE_HOOK_TEST=1 HERMES_HOME="$HOME/.hermes" python3 "$HERE/../hooks/page-facts.py")"
+case "$OUT" in *'"no browser to read"'*) ok "page facts: under the tests, ~/.hermes is never read" ;; *) fail "page facts: a test reached the real browser" "$OUT" ;; esac
+OUT="$(printf '{"class":"pay","site":"x.com"}' | env -u HERMES_HOME MOE_HOOK_TEST=1 python3 "$HERE/../hooks/page-facts.py")"
+case "$OUT" in *'"no browser to read"'*) ok "page facts: …nor with no HERMES_HOME at all" ;; *) fail "page facts: no HERMES_HOME reached a browser" "$OUT" ;; esac
+kill $PF_PID 2>/dev/null; wait $PF_PID 2>/dev/null
+rm -f "$HERMES_HOME/browser-profile/chrome/DevToolsActivePort"
 echo
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

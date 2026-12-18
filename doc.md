@@ -2513,6 +2513,37 @@ not. A password is never shown, only *a password*. The site named is the one
 being acted on: a reply that happens to contain a link to another site is a
 reply on the site it is posted on.
 
+**It says exactly what, from the page itself.** Just before a browser sheet
+appears, Moe reads the page the step happens on and puts what it finds on
+the sheet, so you are deciding about the real thing rather than a kind of
+thing:
+
+- **Paying, buying or booking** — the heading says it plainly, *Book Le
+  Bernardin for 2 people, Fri, Oct 3, 7:30 PM — $40.00 deposit*, and a short
+  list under it gives the button Moe will press, what it is, when, how many,
+  the total or deposit, and who is charging you.
+- **Sending or posting** — who it goes to, when the page shows that, and the
+  words in the box.
+- **Deleting or cancelling** — what goes, in the words the site's own warning
+  uses.
+- **Letting an app into an account** — what the consent page says, such as
+  *Acme wants to access your Google Account*.
+
+Under the list is **a picture of the page as it is now**, with the button
+Moe is about to press outlined in orange. Click the picture to see it
+larger, and again to go back. Password and card fields are blacked out
+before the picture is taken, and if Moe cannot be sure they are covered, or
+the tab is in the background, there is no picture, only the list. The
+picture is kept only while the sheet is up and is deleted as soon as you
+answer, or when the sheet goes away unanswered.
+
+These come from the page, not from Moe's account of it. If the page cannot
+be read in time, the sheet does not wait: it appears as before, with the
+kind of step and where, and says plainly that Moe couldn't read the details
+from the page. When the question reaches you on your phone instead, the
+same details come as lines of text under the heading; the picture is only
+on the sheet on your Mac.
+
 ### Who it is going to, and who chose them
 
 Moe only messages people *you* named. Before a send reaches the sheet at
@@ -2766,7 +2797,7 @@ speaker and the time over it. Scroll up to reread something and the
 transcript stays where you put it while the meeting goes on; **Latest**
 takes you back down. **Ask Moe** is a chat, your questions on the right and
 the answers on the left, and **To do** lists what people have agreed to,
-grouped by person. A voice that is quiet on your microphone is turned
+yours first, then what was asked of you, then everyone else by person. A voice that is quiet on your microphone is turned
 up before Moe reads it. Under the
 transcript is a place to ask Moe something quietly: hold the talk key and
 whisper, or type into *Ask Moe about the call, quietly*. Pointing at the
@@ -2775,7 +2806,10 @@ your typing away from the call. Replies are shown,
 never spoken, while recording.
 
 A red **Stop** button is always in view at the bottom right of the panel: it
-ends the recording and writes the notes. The other controls are behind the
+ends the recording and writes the notes. The microphone is yours again the
+moment you press it: while the panel says *Writing your notes…*, "Hey Moe"
+and the talk key work as usual, and talking to Moe doesn't interrupt the
+notes. The other controls are behind the
 small **⋯** beside it, as in the rest of the island: **mark this moment**,
 **off the record**, **screenshot** and **record the screen**.
 Their keyboard shortcuts work whether the ⋯ is open or not. If one of them is
@@ -2801,7 +2835,7 @@ Other live touches:
   name comes up.
 - **Live action items** — every two minutes the new lines go to your AI to
   spot action items, shown as a count on the **To do** tab and confirmed by
-  the summary. This check uses the cheapest model your AI provider offers,
+  the summary. Once any are yours, the island counts yours ("2 for you"). This check uses the cheapest model your AI provider offers,
   so an hour-long call barely touches your allowance.
 - **Off the record** — pause; nothing said while paused is recorded or
   transcribed, and the notes say where the gap was.
@@ -2965,16 +2999,25 @@ a word from its notes, or something that was said in it. Each meeting has:
 
 - the date, how long it ran and who was in it, under the title,
 - the summary,
-- **Next steps**: who owes what, grouped by person with yours first. Tick
-  one and it goes into your Reminders (unticking is done in Reminders).
-  Under a step, in small type, is the moment it was agreed and what was
-  actually said, so you can check it against the meeting; a step Moe
-  cannot plainly match to a line shows nothing rather than a guess. A
-  step is put under a person only when the meeting supports it — you, a
-  name the call or you gave that voice, or a name that was said or
-  invited; otherwise it is under **Someone on the call**, never a guessed
-  name.
-  **Nobody took these** lists the things nobody put their name to,
+- **Your next steps**: what you took on, most important first. At most
+  five are shown; any more are kept under **N more of yours**, one click
+  away, never dropped. Tick one and it goes into your Reminders (unticking
+  is done in Reminders). Under a step, in small type, is the moment it was
+  agreed and what was actually said, so you can check it against the
+  meeting; a step Moe cannot plainly match to a line shows nothing rather
+  than a guess,
+- **Asked of you**: things someone asked you to do that you did not
+  clearly take on — "can you look at the invoice?" with no yes after it.
+  They are yours to decide on, so they sit apart from what you owe; tick
+  one if you will do it,
+- **Everyone else**, folded until you open it: everyone else's next steps,
+  grouped by person, then **Someone on the call** for a step whose owner
+  the meeting does not make plain, then **Nobody took these** for work the
+  meeting said needs doing that nobody put their name to. A step is put
+  under a person only when the meeting supports it — you, a name the call
+  or you gave that voice, or a name that was said or invited — never a
+  guessed name. Something that is already somebody's step is not repeated
+  under **Nobody took these**,
 - **Decided** and **Still open**, when the meeting left any,
 - the screens captured, as thumbnails,
 - three folded sections you open when you want them: **Discussion** (the
@@ -3137,7 +3180,21 @@ ones spotted along the way are suggestions: the end-of-meeting reading
 checks each against the whole meeting and keeps only what was really
 agreed, under the right person. A deadline is shown only when one was said.
 Talk about the meeting's own machinery, recording, muting, screen sharing,
-joining links, is never an action item.
+joining links, is never an action item, and nor is trivia: something done
+on the spot, finding a time for the next meeting, or "I'll send the link".
+
+**Asked is not agreed.** A step is yours only when you took it on: you
+said you would, or said yes when asked. When someone asks or tells you to
+do something and you do not clearly agree, it is listed under **Asked of
+you**, with who asked. The same goes for everyone else: a request nobody
+accepted is shown as asked, not agreed. During the meeting the count on the
+island is how many are yours. Only your own agreed steps are ever turned
+into reminders or follow-ups by Moe on its own; other people's are there to
+read.
+
+**A long meeting says each thing once.** When a meeting is read in parts,
+the parts' next steps are joined into one list, and the same commitment
+said in two parts in different words is written once.
 
 **Each job asks your AI separately.** A meeting makes five different
 requests, action items every two minutes, a recap when you come back, a
@@ -3194,8 +3251,8 @@ email with their own private link, so stopping one person's share leaves the
 others'. Choose **What they get**:
 
 - **Summary**
-- **Summary and next steps** (the default): the summary, the action items
-  and what was decided
+- **Summary and next steps** (the default): the summary, your next steps,
+  everyone else's in a short list after them, and what was decided
 - **Full notes and transcript**
 
 The recording itself is never shared. Press **Share** (**Share with 3**
@@ -4979,6 +5036,10 @@ says what to try, with **Look again**. The
 bot's `@username` is the one thing Moe does not choose beyond that pattern;
 Telegram lets you change it yourself, in BotFather, if you care to.
 
+When you message your bot, the chat shows Moe *typing…* from the moment the
+message arrives until the answer does, including the half a minute or so your
+cloud computer takes to wake up when your Mac is closed.
+
 Connecting the bot does not let Moe read your existing chats; that is
 *My own Telegram* under Connections, a separate thing.
 
@@ -6407,6 +6468,42 @@ conversation lives in the page until you close the tab. The privacy page
 says exactly what leaves your browser.
 
 ## Change log
+- **unreleased (2026-12-17)** — Browser sheets say exactly what Moe is about to do. Before a payment,
+  post, deletion, secret or consent sheet, the gate reads the page the step acts on in Moe's driven
+  browser (DevToolsActivePort under Hermes's browser-profile; loopback only; 1.5 s hard bound) and
+  puts the page's own facts on the card: the button (found on the page from the call's selector, label
+  or click point), item, when, how many, total/deposit, merchant; recipient and words; what is deleted.
+  A JPEG of the visible page with the button outlined and password/card fields (and payment iframes)
+  blacked out rides along, mode 600 under gate/shots, deleted when the hook exits however it exits; no
+  picture for a background tab or when the cover cannot be verified. Unreadable page → today's card
+  plus a plain "couldn't read the details" line. Facts reach the phone/AppleScript paths as text.
+  hooks/page-facts.py, confirm.sh args 10–11, MoeConfirm `facts=`/`image=` records.
+- **unreleased (2026-12-17)** — Meetings: Stop gives the microphone and "Hey Moe" back at once, not after the notes.
+  `stopMeeting` now ends the recording first (`MeetingSession.stopRecording`: live pass, recorder, files) and then
+  detaches the voice's external input and restores the wake word, before the clip, the captions and `finish` — none
+  of which needs the device (the tail recognition and diarization read the WAVs; the notes go to their own Hermes
+  session). `meetingOwnsMic` during `.stopping` follows whether the recorder still runs, so the hold key and the
+  hotkey take their ordinary paths while the notes are written. A call-switch split keeps the old order.
+  `MeetingVoiceBackTests`.
+- **unreleased (2026-12-17)** — Meeting next steps are one list, yours first. The notes used to carry two
+  parallel lists ("Action items" and "To do"), 15–22 lines a meeting and most of them other people's (one
+  stand-up: 1 of 21 was the owner's). Now `NextSteps` (MoeMeeting) renders every surface — `summary.md`, the
+  Meetings page, the island's notes panel, the live To do tab, sharing, the agent's memory line — as **Your next
+  steps** (ranked by a model-given `importance` 1–3, at most 5 shown, the rest folded under "N more of yours"),
+  **Asked of you** (`status: "asked"` — a request he did not clearly accept), then **Everyone else** by person,
+  with unowned to-dos merged in after dropping any an owned item covers. Both prompts (final notes and the
+  two-minute scan) gained the asked-vs-agreed rule and a trivia rule (`AskedOrAgreed`); a later "yes" upgrades an
+  ask in `ActionItemScan.merge`. `NextSteps.settle` merges, dedupes to-dos and saves items in reading order after
+  every writing path. Long meetings: the NotesInParts combine call now also merges the parts' action items and
+  to-dos semantically, kept only when its list reads. The meetings promise source (`moe_items.py`) now passes only
+  the owner's own agreed items. Old records decode unchanged (new fields optional; no status = agreed).
+  `MeetingNotesRedo --out DIR` re-derives notes into a scratch folder, reading the meeting only.
+  Tests: `NextStepsTests.swift`, `test_promise_sources.py`. App change: needs a release.
+- **unreleased (2026-12-17)** — Telegram shows "typing…" while Moe works. The edge used to answer the relay's
+  `typing` op and drop it, so nothing ever called `sendChatAction`; now it does, on the chat's own key, at most
+  once per chat per 4 s, in the background and best effort. It also types from the moment a Telegram webhook's
+  message is accepted until a device has it (bounded at 90 s), so an Away machine's ~40 s boot is not silence.
+  the edge's own typing test. Edge only: needs `./scripts/deploy.sh edge`, no release.
 - **unreleased (2026-12-16)** — A Mac user who is not an administrator can install and run Memoe. `/Applications`
   is root:admin 775, so for a standard account Move to Applications failed (and told them to drag it into the
   folder they could not write), and a copy in `~/Applications` met RunningFromHere's developer refusal

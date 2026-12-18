@@ -378,6 +378,24 @@ final class Conductor: ObservableObject {
     /// Tests: a meeting state without a meeting having run.
     func poseMeetingForTest(_ state: MeetingState) { meeting = state }
 
+    /// Tests: `session` is being recorded, wired as `startMeeting` leaves
+    /// it — the voice quiet and fed from the meeting's microphone — without
+    /// `session.start()`, so no device is opened.
+    func poseRecordingMeetingForTest(_ session: MeetingSession) {
+        quietVoiceForMeeting()
+        voice.attachExternalInput()
+        meetingSession = session
+        meeting = .recording(since: session.recorder.epoch)
+    }
+
+    /// Tests: stands in for `MeetingSession.finish` — the notes job — in
+    /// `stopMeeting`, so a test can hold the notes open and look at what
+    /// the person can do meanwhile. Nil in the app.
+    var meetingNotesForTest: (@MainActor @Sendable (MeetingSession) async -> MeetingSummary.Outcome)?
+
+    /// Tests: whether the meeting holds the microphone right now.
+    var meetingOwnsMicForTest: Bool { meetingOwnsMic }
+
     /// DEBUG only: the island's meeting states without a microphone, a
     /// consent sheet or a recording on disk. `MOE_FAKE_MEETING=1`.
     func debugEnterFakeMeeting() {
@@ -486,10 +504,17 @@ final class Conductor: ObservableObject {
     /// processing — is untested (MEETING-MODE.md), so nothing here starts it
     /// until the meeting is over: the hold key bookmarks, dictation and
     /// "Talk to Moe" say so, wake-word standby is paused and restored.
+    ///
+    /// While the notes are written (`.stopping`) the microphone is the
+    /// meeting's only for as long as its recorder still runs — which is
+    /// never, after a Stop (`stopMeeting` ends the recording first and gives
+    /// the voice back), and until `finish` lets go when the call window
+    /// moved on to the next call (`meetingCaptureReleased`).
     private var meetingOwnsMic: Bool {
         switch meeting {
         case .starting, .recording: return true
-        case .off, .stopping, .done: return false
+        case .stopping: return meetingSession.map { !$0.recordingStopped } ?? false
+        case .off, .done: return false
         }
     }
     private var meetingSession: MeetingSession?
@@ -6384,6 +6409,16 @@ final class Conductor: ObservableObject {
         voice.setWakeWord(true)
     }
 
+    /// The meeting's recorder has stopped: the input device is free, so
+    /// the voice stops listening to the meeting's buffers and the wake word
+    /// comes back. Both are idempotent; the end of the notes calls them
+    /// again for the one path that did not come through here.
+    private func giveVoiceBackAfterRecording() {
+        voice.detachExternalInput()
+        restoreVoiceAfterMeeting()
+        Log.write("meeting: recording stopped — the microphone is the voice's again while the notes are written")
+    }
+
     private func startMeetingClock(since: Date) {
         meetingClockTimer?.invalidate()
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
@@ -6425,7 +6460,21 @@ final class Conductor: ObservableObject {
     func stopMeeting() {
         guard case .recording = meeting, let session = meetingSession else { return }
         stopMeetingWatchers()
+        // The recording ends here, and the microphone and "Hey Moe" come
+        // back now — not when the notes are written, which after an hour's
+        // meeting is minutes later and left the person unable to talk to
+        // Moe the whole time (the owner, 2026-12-17). Nothing after this
+        // needs the device: the clip and the captions are the screen's, and
+        // `finish` reads the recording from disk and asks the brain on a
+        // session of its own (`HermesMeetingBrain`), which no chat turn can
+        // cancel. Not when the call window moved on to the next call: that
+        // recording runs on until the next meeting takes the microphone over
+        // (`meetingCaptureReleased`) and the voice stays down for it; if
+        // that next one is only offered, the voice comes back there.
+        let endsHere = !splitContinues
+        if endsHere { session.stopRecording() }
         meeting = .stopping
+        if endsHere { giveVoiceBackAfterRecording() }
         meetingStatus = "Writing your notes…"
         statusLine = "Writing your notes…"
         let summarise = config.meetingSummarise && connected
@@ -6458,10 +6507,12 @@ final class Conductor: ObservableObject {
             // hang, and when they do the meeting parks at `.stopping` and
             // the panel says "Writing your notes…" forever. Missing it falls
             // back to the transcript the live pass already wrote.
+            let notesForTest = self?.meetingNotesForTest
             let finished = await Deadline.run(seconds: deadline) {
-                await session.finish(brain: summarise ? brain : nil, summarise: summariseSetting,
-                                     deleteRecordings: deleteRecordings, liveActions: liveActions,
-                                     onCaptureStopped: released)
+                if let notesForTest { return await notesForTest(session) }
+                return await session.finish(brain: summarise ? brain : nil, summarise: summariseSetting,
+                                            deleteRecordings: deleteRecordings, liveActions: liveActions,
+                                            onCaptureStopped: released)
             }
             guard let self else { return }
             let outcome = finished ?? session.transcriptOnlyOutcome(
@@ -6477,9 +6528,11 @@ final class Conductor: ObservableObject {
                 return
             }
             self.captureFreeWhileStopping = false
-            // `finish` stops the recorder, so the input device is free from
-            // here — not from the top of this function, where the meeting's
-            // engine still had it. (The fallback stops it too.)
+            // Normally already done when the recording stopped
+            // (`giveVoiceBackAfterRecording`); kept as the backstop for any
+            // path that did not come through there. `finish` stops the
+            // recorder either way (the fallback too), so the device is free
+            // by now.
             self.voice.detachExternalInput()
             self.meetingSession = nil
             self.meetingOutcome = outcome
@@ -6612,9 +6665,20 @@ final class Conductor: ObservableObject {
         }
         if let notes = record.notes {
             if !notes.decisions.isEmpty { lines.append("Decisions I noted: " + notes.decisions.joined(separator: "; ")) }
-            if !notes.actionItems.isEmpty {
-                lines.append("Action items I noted: " + notes.actionItems.map {
-                    "\($0.who.isEmpty ? "someone" : $0.who) — \($0.what)\($0.when.isEmpty ? "" : " by \($0.when)")"
+            // Whose each one is, said plainly: only the user's own are
+            // theirs to be reminded of, and a request they did not take on
+            // is not a promise they made (`NextSteps`).
+            let steps = NextSteps(notes)
+            if !steps.yours.isEmpty {
+                lines.append("The user took on: " + steps.yours.map(\.text).joined(separator: "; "))
+            }
+            if !steps.asked.isEmpty {
+                lines.append("Asked of the user, not agreed to: " + steps.asked.map(\.text).joined(separator: "; "))
+            }
+            let others = steps.others.filter { $0.who != NextSteps.nobody }
+            if !others.isEmpty {
+                lines.append("Other people's action items (not the user's): " + others.map {
+                    "\($0.who) — " + $0.steps.map(\.text).joined(separator: ", ")
                 }.joined(separator: "; "))
             }
         }
@@ -7063,6 +7127,9 @@ final class Conductor: ObservableObject {
                 callWaiting = splitApp
                 splitApp = nil
                 Log.write("meeting: the call changed; asking before recording the next one")
+                // Nothing records until it is answered: the voice has the
+                // microphone meanwhile, as after any Stop.
+                if voice.externalInput { giveVoiceBackAfterRecording() }
                 offerTheCallThatWaited()
                 return
             }

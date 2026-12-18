@@ -54,6 +54,13 @@ struct ConfirmSheet: View {
     /// default: the sentence above it is what a person decides on.
     @State private var showDetail = false
 
+    /// The picture of the page, read once when the card opens: the hook
+    /// deletes the file as soon as the card is answered.
+    private let picture: NSImage?
+    /// The picture drawn large — the card widens to hold it. A click on it
+    /// toggles this; nothing about the answer depends on it.
+    @State private var bigPicture = false
+
     /// The tick under the question: "Always allow" on an act, "Allow
     /// everything this session" on a session. Off every time a card opens;
     /// when it is on, the answer button gives that wider answer.
@@ -80,6 +87,7 @@ struct ConfirmSheet: View {
         self.onAlways = onAlways
         self.onAllowSession = onAllowSession
         self.onResize = onResize
+        self.picture = request.loadImage()
         let parts = request.fields
         _editedBody = State(initialValue: parts.body)
         _editedSubject = State(initialValue: Self.subject(in: parts.headers) ?? "")
@@ -157,7 +165,7 @@ struct ConfirmSheet: View {
         }
         .padding(.horizontal, Theme.Space.wide)
         .padding(.vertical, Theme.Space.roomy)
-        .frame(width: 440)
+        .frame(width: bigPicture ? 820 : 440)
         .background(Ink.ground)
         .clipShape(shape)
         .overlay(shape.strokeBorder(Ink.edge, lineWidth: Theme.Stroke.hair))
@@ -215,6 +223,12 @@ struct ConfirmSheet: View {
         // Chosen on a count, never by laying the message out twice.
         return VStack(alignment: .leading, spacing: Theme.Space.small) {
             warnings
+            if !request.facts.isEmpty {
+                factsBlock
+            }
+            if let picture {
+                pictureBlock(picture)
+            }
             ForEach(Array(parts.headers.enumerated()), id: \.offset) { _, header in
                 if request.subjectEditable, header.0.caseInsensitiveCompare("Subject") == .orderedSame {
                     editableField("Subject", text: $editedSubject)
@@ -286,6 +300,65 @@ struct ConfirmSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Theme.Space.small)
             .padding(.vertical, Theme.Space.small)
+    }
+
+    /// What the page says, one fact a row: "Total  $40.00". Read off the
+    /// page by the hook, so it is the page's words, not Moe's account of it.
+    private var factsBlock: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.snug) {
+            ForEach(Array(request.facts.enumerated()), id: \.offset) { _, fact in
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.small) {
+                    Text(ConfirmRequest.legibleLine(fact.label))
+                        .font(Theme.Typo.ui(11))
+                        .foregroundStyle(Ink.ink3)
+                        .frame(width: 74, alignment: .leading)
+                        .lineLimit(1)
+                    Text(ConfirmRequest.legibleLine(fact.value))
+                        .font(Theme.Typo.ui(13, weight: fact.label == "Button" ? .semibold : .regular))
+                        .foregroundStyle(Ink.ink)
+                        .lineLimit(3)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .padding(.horizontal, Theme.Space.small)
+        .padding(.vertical, Theme.Space.small)
+        .background(fieldBackground)
+    }
+
+    /// The page as Moe sees it now, with the button it will press outlined.
+    /// Click to see it larger; click again to go back.
+    private func pictureBlock(_ picture: NSImage) -> some View {
+        let width: CGFloat = bigPicture ? 772 : 392
+        let ratio = picture.size.height / max(picture.size.width, 1)
+        let height = min(width * ratio, bigPicture ? 560 : 280)
+        return VStack(alignment: .leading, spacing: 4) {
+            Button(action: {
+                bigPicture.toggle()
+                onResize()
+            }) {
+                Image(nsImage: picture)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: width, height: height)
+                    .background(Color.black.opacity(0.3))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+                            .strokeBorder(Ink.edge, lineWidth: Theme.Stroke.hair)
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(bigPicture ? "Click to make it smaller" : "Click to see it larger")
+            Text("The page now. What Moe will press is outlined in orange."
+                 + (bigPicture ? "" : " Click to enlarge."))
+                .font(Theme.Typo.ui(11))
+                .foregroundStyle(Ink.ink3)
+        }
     }
 
     /// Who named the person above: quiet when it was the person, amber when

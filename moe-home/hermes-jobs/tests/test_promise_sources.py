@@ -96,7 +96,11 @@ class MeetingsTest(unittest.TestCase):
         notes = {"title": "Pricing", "summary": "We agreed the new tiers.",
                  "decisions": ["Launch Oct 1"], "todos": ["Update site"], "open_questions": [],
                  "action_items": [{"who": "Dana", "what": "send the draft contract", "when": "Friday"},
-                                  {"who": "", "what": "book the venue", "when": ""}]}
+                                  {"who": "", "what": "book the venue", "when": ""},
+                                  {"who": "you", "what": "price the new tiers", "when": "Monday"},
+                                  {"who": "you", "what": "review the deck, Dana asked", "when": "",
+                                   "status": "asked"},
+                                  {"who": "you", "what": "call the printer", "when": "", "status": "agreed"}]}
         self.meeting("2026-09-28-1038", {"summarised": True, "notes": notes}, NOW - 100)
         self.meeting("2026-09-28-1200", {"summarised": False, "notes": notes}, NOW - 50)
         self.meeting("2026-09-28-1300", {"summarised": True, "incomplete": True, "notes": notes}, NOW - 40)
@@ -105,8 +109,13 @@ class MeetingsTest(unittest.TestCase):
         it = items[0]
         self.assertEqual((it["kind"], it["thread"], it["thread_name"]),
                          ("meeting", "meeting:2026-09-28-1038", "Meeting: Pricing"))
-        self.assertIn("Action item: Dana will send the draft contract (by Friday)", it["text"])
-        self.assertIn("Action item: book the venue", it["text"])
+        # Only the owner's own, agreed: what reads this makes promises and
+        # cards of it. A "you" item from before `status` counts as agreed.
+        self.assertIn("Action item: I will price the new tiers (by Monday)", it["text"])
+        self.assertIn("Action item: I will call the printer", it["text"])
+        self.assertNotIn("draft contract", it["text"])
+        self.assertNotIn("book the venue", it["text"])
+        self.assertNotIn("review the deck", it["text"])
         self.assertEqual(float(cursor), NOW - 100)
         self.assertEqual(self.m.meetings(cursor, now=NOW)[0], [], "read once")
         self.assertEqual(it["id"], "2026-09-28-1038", "one item per meeting, however often it is rewritten")

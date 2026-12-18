@@ -418,17 +418,32 @@ public struct ShareDocument: Codable, Equatable, Sendable {
         if !notes.summary.isEmpty {
             sections.append(Section(heading: "Summary", lines: [notes.summary], list: false))
         }
+        // The sender's own first, then everyone else's compactly — one line
+        // a person — as the notes page has it (`NextSteps`). What was only
+        // asked of the sender is theirs to decide, so it goes out only with
+        // everything, and what nobody took the same.
+        let steps = NextSteps(notes)
+        let named = steps.others.filter { $0.who != NextSteps.nobody }
+        let unclaimed = steps.others.first { $0.who == NextSteps.nobody }?.steps.map(\.text) ?? []
         if level.rank >= ShareContentLevel.summaryAndActions.rank {
-            if !notes.actionItems.isEmpty {
-                sections.append(Section(heading: "Next steps", lines: notes.actionItems.map(\.label), list: true))
+            if !steps.yours.isEmpty {
+                sections.append(Section(heading: "Next steps", lines: steps.yours.map { "You: \($0.text)" }, list: true))
+            }
+            if !named.isEmpty {
+                sections.append(Section(heading: steps.yours.isEmpty ? "Next steps" : "Everyone else",
+                                        lines: named.map { "\($0.who): " + $0.steps.map(\.text).joined(separator: "; ") },
+                                        list: true))
             }
             if !notes.decisions.isEmpty {
                 sections.append(Section(heading: "Decided", lines: notes.decisions, list: true))
             }
         }
         if level == .full {
-            if !notes.todos.isEmpty {
-                sections.append(Section(heading: "Nobody took these", lines: notes.todos, list: true))
+            if !steps.asked.isEmpty {
+                sections.append(Section(heading: "Asked of you", lines: steps.asked.map(\.text), list: true))
+            }
+            if !unclaimed.isEmpty {
+                sections.append(Section(heading: "Nobody took these", lines: unclaimed, list: true))
             }
             if !notes.openQuestions.isEmpty {
                 sections.append(Section(heading: "Still open", lines: notes.openQuestions, list: true))

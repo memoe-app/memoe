@@ -5225,6 +5225,33 @@ def work_limit_from_moe_config(moe_home):
     return seconds if seconds in WORK_LIMIT_SECONDS else None
 
 
+def apply_keep_warm_chats(cfg, report):
+    """The person's chat-app conversations are the last warm `claude` to go.
+
+    Only on a Claude Code brain: every other provider is an HTTP call and has
+    no process to keep. Measured on the owner's Mac (158 turns, 110 spawned a
+    fresh `claude` at ~4.2 s): Moe's own one-off app requests (title, polish,
+    meeting scan, probe) each open a new session, and with
+    claude_code.max_sessions at 4 they push the Telegram or WhatsApp
+    conversation out of the registry between two of the person's messages.
+    `prewarm_session_keys` cannot name those conversations: it matches a
+    gateway session key exactly, and a chat's key carries its chat id.
+
+    `keep_warm_chats` asks the fork to mark a live conversation from a chat
+    platform (anything but api_server, local, cron, webhook, a subagent or a
+    background lane) as kept warm — the same flag "moe" gets — so it is
+    evicted after the one-offs and the max_sessions bound is unchanged. It
+    never mints a spare. Needs the fork's claude_code_runtime._kept_warm
+    change; until the pin carries it, Hermes ignores the key.
+
+    set_if_absent: a person who wrote false meant it."""
+    provider = str((cfg.get("model") or {}).get("provider") or "")
+    if provider not in CLAUDE_CLI_PROVIDERS:
+        return False
+    return set_if_absent(cfg, ["claude_code", "keep_warm_chats"], True, report,
+                         "claude_code.keep_warm_chats")
+
+
 def apply_runtime_limits(cfg, hermes_home, report, work_limit=None):
     """The bounds and lanes Hermes ships unset, which an always-on assistant
     on somebody's laptop needs set.
@@ -5317,6 +5344,7 @@ def apply_runtime_limits(cfg, hermes_home, report, work_limit=None):
                       "claude_code.prewarm_spares")
     set_if_absent(cfg, ["claude_code", "prewarm_session_keys"], ["moe"], report,
                   "claude_code.prewarm_session_keys")
+    apply_keep_warm_chats(cfg, report)
     # The work limit bounds a turn on EVERY runtime: claude_code.turn_timeout
     # is the Claude Code child's ceiling, agent.run_budget_seconds is Hermes's
     # own agent loop's (every other provider). Until 2026-11-25 only the first

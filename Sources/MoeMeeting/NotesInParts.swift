@@ -14,7 +14,8 @@ import Foundation
 /// prose, which loses who said what and when. Here every piece is asked for
 /// the same typed notes as a whole meeting, and the pieces' JSON is merged
 /// — the lists joined in order — with one last small request for a single
-/// title and summary.
+/// title and summary, and for the parts' action items and to-dos as one
+/// list each, the same work said in two parts written once.
 ///
 /// **Only after the whole-transcript request has failed**, and only for a
 /// transcript long enough for length to be the plausible reason. A setup
@@ -97,10 +98,18 @@ public enum NotesInParts {
     }
 
     static let combineSystem = """
-    You are given the notes of the consecutive parts of ONE meeting, as JSON. Reply with JSON \
-    only, no prose and no code fence: {"title": "...", "summary": "..."}. The title names the \
-    whole meeting in a few words. The summary is three to six sentences on the whole meeting, \
-    written to the person whose notes these are as "you", saying nothing about parts.
+    You are given the notes of the consecutive parts of ONE meeting, as JSON: each part's title \
+    and summary, then every part's action items and to-dos together. Reply with JSON only, no \
+    prose and no code fence: {"title": "...", "summary": "...", "action_items": [...], \
+    "todos": [...]}. The title names the whole meeting in a few words. The summary is three to \
+    six sentences on the whole meeting, written to the person whose notes these are as "you", \
+    saying nothing about parts. "action_items" is the parts' action items as ONE list: the \
+    parts overlap and a long meeting comes back to the same work, so one commitment worded \
+    differently in two parts is written once — under the person who took it on, "agreed" if \
+    any part shows them agreeing, the higher importance, the latest "when" given. Keep every \
+    field of each item ({"who", "what", "when", "status", "importance"}), never invent one, and \
+    order the list most important first. Drop an item only when another one already says it. \
+    "todos" is the parts' to-dos the same way, leaving out any that an action item now covers.
     """
 
     /// The notes written piece by piece, as the JSON text a whole-meeting
@@ -121,17 +130,54 @@ public enum NotesInParts {
         }
         // More than half of it, or it is not this meeting's notes.
         guard replies.count * 2 > parts.count, var notes = merged(replies) else { return nil }
-        let partSummaries = replies.compactMap { MeetingNotes.jsonObject(in: $0) }.enumerated().map { i, o in
-            "Part \(i + 1): \((o["title"] as? String) ?? "") — \((o["summary"] as? String) ?? "")"
-        }.joined(separator: "\n")
-        if let whole = try? await brain.complete(system: combineSystem, user: partSummaries),
+        if let whole = try? await brain.complete(system: combineSystem, user: combineRequest(replies, merged: notes)),
            let o = MeetingNotes.jsonObject(in: whole) {
-            if let t = o["title"] as? String, !t.isEmpty { notes["title"] = t }
-            if let s = o["summary"] as? String, !s.isEmpty { notes["summary"] = s }
+            notes = combined(notes, with: o)
         }
         guard let data = try? JSONSerialization.data(withJSONObject: notes),
               let text = String(data: data, encoding: .utf8), MeetingNotes.parse(text) != nil else { return nil }
         return (text, replies.count)
+    }
+
+    /// What the last request is shown: each part's title and summary, then
+    /// the parts' action items and to-dos as they were merged.
+    static func combineRequest(_ replies: [String], merged: [String: Any]) -> String {
+        let partSummaries = replies.compactMap { MeetingNotes.jsonObject(in: $0) }.enumerated().map { i, o in
+            "Part \(i + 1): \((o["title"] as? String) ?? "") — \((o["summary"] as? String) ?? "")"
+        }.joined(separator: "\n")
+        let lists: [String: Any] = ["action_items": merged["action_items"] ?? [], "todos": merged["todos"] ?? []]
+        let json = (try? JSONSerialization.data(withJSONObject: lists, options: [.sortedKeys]))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        return partSummaries + "\n\nEvery part's action items and to-dos:\n" + json
+    }
+
+    /// The merged notes with the last request's answer in them.
+    ///
+    /// Each part was read on its own, so a long meeting that came back to
+    /// one piece of work three times wrote it three times, in three sets of
+    /// words, and `merged` only drops a repeat that is word for word the
+    /// same. The last request has every part's list in front of it and is
+    /// asked for one. Its list is taken only when it is a list of items that
+    /// read — a reply that lost them all while the parts had some keeps the
+    /// parts' (the code-side merge in `NextSteps.settle` is the backstop
+    /// either way).
+    static func combined(_ notes: [String: Any], with answer: [String: Any]) -> [String: Any] {
+        var notes = notes
+        if let t = answer["title"] as? String, !t.isEmpty { notes["title"] = t }
+        if let s = answer["summary"] as? String, !s.isEmpty { notes["summary"] = s }
+        let had = (notes["action_items"] as? [Any]) ?? []
+        if let items = answer["action_items"] as? [Any] {
+            let readable = items.filter { item in
+                guard let d = item as? [String: Any] else { return false }
+                return !((d["what"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            if !readable.isEmpty || had.isEmpty { notes["action_items"] = readable }
+        }
+        if let todos = answer["todos"] as? [Any] {
+            let readable = todos.compactMap { $0 as? String }.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            if readable.count == todos.count { notes["todos"] = readable }
+        }
+        return notes
     }
 
     /// A model that thinks aloud first: its `<think>…</think>` is not part

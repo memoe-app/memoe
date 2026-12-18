@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// What the dialog has been asked to show.
@@ -54,6 +55,17 @@ struct ConfirmRequest {
     /// details" (the owner, 2026-09-29: "why do they look so technical and
     /// unsimple? There is no idea what's going on").
     var headline = ""
+    /// What the page itself says about the step, for a step in Moe's browser:
+    /// the button it presses, the total, the date, who a post goes to — read
+    /// off the page by the hook (moe-home/hermes/hooks/page-facts.py), never
+    /// the model's retelling. Arrives as one record of "label<TAB>value"
+    /// lines. The owner, 2026-12-17: the card said "This may pay for, buy or
+    /// book something" and never what.
+    var facts: [(label: String, value: String)] = []
+    /// A picture of that page with the button outlined and every password
+    /// and card field blacked out, as a path to a private file the hook
+    /// deletes once the card is answered. Empty when there is none.
+    var image = ""
     /// Whether the caller can put a rewritten message into what it sends.
     /// "no" from a caller that cannot — the hook, for a call whose message
     /// it found nowhere it can write back to — draws the message read-only.
@@ -113,6 +125,8 @@ struct ConfirmRequest {
             case "edit":    request.edit = value == "no" ? "no" : "yes"
             case "detail":  request.detail = value
             case "headline": request.headline = value
+            case "facts":   request.facts = Self.parseFacts(value)
+            case "image":   request.image = value
             case "requester": request.requester = value
             case "deadline":  request.deadline = value
             case "home":      request.home = value
@@ -136,6 +150,40 @@ struct ConfirmRequest {
             request.action = "Create account"
         }
         return request
+    }
+
+    /// At most this many facts, each this long: the card is a glance, and
+    /// the text came off a web page somebody else wrote.
+    static let maxFacts = 7
+    static let maxFactValue = 300
+
+    /// "label<TAB>value" lines → pairs. A line with no tab, or an empty half,
+    /// is not a fact and is dropped; both halves are drawn one line each.
+    static func parseFacts(_ text: String) -> [(label: String, value: String)] {
+        var out: [(label: String, value: String)] = []
+        for line in text.components(separatedBy: "\n") where out.count < maxFacts {
+            guard let tab = line.firstIndex(of: "\t") else { continue }
+            let label = String(line[line.startIndex..<tab]).trimmingCharacters(in: .whitespaces)
+            var value = String(line[line.index(after: tab)...]).trimmingCharacters(in: .whitespaces)
+            guard !label.isEmpty, !value.isEmpty else { continue }
+            if value.count > maxFactValue { value = String(value.prefix(maxFactValue)) + "…" }
+            out.append((String(label.prefix(24)), value))
+        }
+        return out
+    }
+
+    /// The picture, if the path names one the hook made and it is a picture.
+    /// Only a plain file called moe-shot-….jpg, never a link, and never a
+    /// file bigger than the hook would write.
+    func loadImage() -> NSImage? {
+        guard !image.isEmpty, (image as NSString).lastPathComponent.hasPrefix("moe-shot-"),
+              image.hasSuffix(".jpg") else { return nil }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: image),
+              (attrs[.type] as? FileAttributeType) == .typeRegular,
+              let size = attrs[.size] as? NSNumber, size.intValue <= 12 * 1024 * 1024
+        else { return nil }
+        guard let picture = NSImage(contentsOfFile: image), picture.size.width > 0 else { return nil }
+        return picture
     }
 
     /// A new account with a password Moe makes (the hook's "browser
@@ -345,6 +393,9 @@ struct ConfirmRequest {
 
     /// True when anything on screen had to be rewritten to be readable.
     var steered: Bool {
+        // What the page said may be in any script; only characters that
+        // steer what a screen shows count there, not right-to-left letters.
+        if facts.contains(where: { Self.legible($0.label + $0.value).steered }) { return true }
         for text in [to, body, channel, service, tool, action, headline] {
             if Self.legible(text).steered { return true }
             if text.rangeOfCharacter(from: Self.rightToLeft) != nil { return true }
