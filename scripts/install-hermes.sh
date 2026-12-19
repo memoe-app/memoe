@@ -200,7 +200,12 @@ HERMES_BRANCH="${HERMES_BRANCH:-claude-code-runtime}"
 # owner's Telegram conversation ran from Sept 19 to Dec 17 at ~290K tokens);
 # and claude_code.keep_warm_chats keeps a chat app's conversation warm past
 # the one-off api_server requests. No lock file moves.
-HERMES_COMMIT="${HERMES_COMMIT-51bc141a756deef8408a111424ed941ae22f24de}"
+# db86311bcf (on top of 51bc141a75, on memoe/v1-step4): vision_analyze runs
+# on the gateway's own process under a Claude Code brain, through the tool
+# bridge like cronjob_manage. In the hermes-tools MCP server it had no Claude
+# sign-in, so when the vision provider failed the rescue refused and Moe could
+# not look at images. No lock file moves.
+HERMES_COMMIT="${HERMES_COMMIT-db86311bcff2b350941e698826452695f9a4a447}"
 # The same set the seed is built with (stage-hermes-seed.sh SEED_EXTRAS). Since
 # the 3.14 line Hermes no longer installs an extra on first use here — lazy
 # installs are off — so what is not synced now is a feature that is refused.

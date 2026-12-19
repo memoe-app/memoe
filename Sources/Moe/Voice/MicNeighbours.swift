@@ -16,11 +16,17 @@ import MoeVoice
 /// and starts.
 @MainActor
 final class MicNeighbours {
-    /// Someone new is running input. Called once per watch.
-    var onArrival: (() -> Void)?
+    /// Someone new is running input, or an app has started playing sound.
+    /// Called once per watch, with which.
+    var onArrival: ((Arrival) -> Void)?
+
+    enum Arrival { case microphone, sound }
 
     private(set) var watching = false
     private var baseline: Set<AudioObjectID> = []
+    /// Who was already playing sound when the watch began: kept for a
+    /// shorter while for them (`MicProcessing.keepSeconds`), not let go.
+    private var playingBaseline: Set<AudioObjectID> = []
     private var listened: Set<AudioObjectID> = []
     private var listeningToList = false
     private var listenedDevice: AudioObjectID?
@@ -47,6 +53,17 @@ final class MicNeighbours {
         others().map { ProcessList.path(forPID: $0.pid) }
     }
 
+    /// Where every other process playing sound now lives, for
+    /// `MicProcessing.mayKeepSetUp(playing:)`.
+    static func otherPlayingPaths() -> [String?] {
+        otherPlaying().map { ProcessList.path(forPID: $0.pid) }
+    }
+
+    static func otherPlaying() -> [(objectID: AudioObjectID, pid: pid_t)] {
+        let me = getpid()
+        return ProcessList.runningOutput().filter { $0.pid != me }
+    }
+
     private static func defaultInput() -> AudioObjectID? {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
                                                  mScope: kAudioObjectPropertyScopeGlobal,
@@ -60,6 +77,7 @@ final class MicNeighbours {
 
     func watch() {
         baseline = Set(Self.others().map(\.objectID))
+        playingBaseline = Set(Self.otherPlaying().map(\.objectID))
         watching = true
         listen()
         backstop?.cancel()
@@ -80,10 +98,19 @@ final class MicNeighbours {
 
     private func check() {
         guard watching else { return }
+        // Sound first: it is what the person hears go quiet. Someone who
+        // has started playing since the watch began — pressing play — gets
+        // their sound back at once rather than after the hold.
+        let started = Self.otherPlaying().filter { !playingBaseline.contains($0.objectID) }
+        if MicProcessing.anyonePlaying(started.map { ProcessList.path(forPID: $0.pid) }) {
+            unwatch()
+            onArrival?(.sound)
+            return
+        }
         let now = Set(Self.others().map(\.objectID))
         guard !now.subtracting(baseline).isEmpty else { return }
         unwatch()
-        onArrival?()
+        onArrival?(.microphone)
     }
 
     /// A listener on the list of processes, and one on each process's
@@ -125,6 +152,14 @@ final class MicNeighbours {
                                                      mScope: kAudioObjectPropertyScopeWildcard,
                                                      mElement: kAudioObjectPropertyElementWildcard)
             let status = AudioObjectAddPropertyListenerBlock(id, &address, Self.notices) { [weak self] _, _ in
+                Task { @MainActor in self?.check() }
+            }
+            // And its output: pressing play while voice processing is kept
+            // must give the sound back at once, not at the backstop.
+            var output = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyIsRunningOutput,
+                                                    mScope: kAudioObjectPropertyScopeWildcard,
+                                                    mElement: kAudioObjectPropertyElementWildcard)
+            _ = AudioObjectAddPropertyListenerBlock(id, &output, Self.notices) { [weak self] _, _ in
                 Task { @MainActor in self?.check() }
             }
             if status == noErr { listened.insert(id) }

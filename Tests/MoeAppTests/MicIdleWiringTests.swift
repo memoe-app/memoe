@@ -119,12 +119,22 @@ struct MicIdleWiringTests {
         // else: a device change, a failed start and a silent tap let it go.
         #expect(fe.components(separatedBy: "mayKeepSetUp())").count - 1 == 2)
         #expect(!fe.contains("keep: true"))
-        let may = try #require(Self.slice(String(takeDown), from: "private func mayKeepSetUp() -> Bool {", to: "private func letGoKept()"))
+        let may = try #require(Self.slice(String(takeDown), from: "private func mayKeepSetUp() -> Bool {", to: "private func letGoKept("))
         #expect(may.contains("MicProcessing.mayKeepSetUp(others: othersOnMicrophone())"), "kept without asking who is listening")
+        // Kept twenty seconds while YouTube plays, it holds YouTube down that
+        // long after Moe has finished (owner, 2026-12-19): the hold asks who
+        // is playing, and the timer uses that answer.
+        #expect(kept.contains("MicProcessing.keepSeconds(playing: othersPlayingSound())"), "kept as long while sound plays")
+        #expect(kept.contains("try? await Task.sleep(for: .seconds(seconds))"))
+        #expect(kept.contains("shouldLetGo(keptAt: keptAt, now: Date(), after: seconds)"))
         #expect(may.contains("echoCancellationActive"))
-        let letGo = try #require(Self.slice(String(takeDown), from: "private func letGoKept() {", to: "/// The main engine down"))
+        let letGo = try #require(Self.slice(String(takeDown), from: "private func letGoKept(", to: "/// The main engine down"))
         #expect(letGo.contains("closeMain()"), "another app arrives and the microphone stays raw")
-        #expect(fe.contains("neighbours.onArrival = { [weak self] in self?.letGoKept() }"), "nothing hears another app arrive")
+        #expect(fe.contains("neighbours.onArrival = { [weak self] in self?.letGoKept($0) }"), "nothing hears another app arrive")
+        // The watch hears sound start, not only the microphone.
+        let nb = try Self.source("Sources/Moe/Voice/MicNeighbours.swift")
+        #expect(nb.contains("kAudioProcessPropertyIsRunningOutput"), "pressing play while kept waits for the backstop")
+        #expect(nb.contains("onArrival?(.sound)"))
         let changed = try #require(Self.slice(fe, from: "private func deviceChanged() {", to: "/// The default input and output devices"))
         #expect(changed.contains("takeDown()"), "a device change keeps an engine set up for the old device")
         let bringUpKept = try #require(Self.slice(fe, from: "private func bringUp(forPlayback: Bool) throws {", to: "private func logGraphUp()"))
@@ -162,7 +172,7 @@ struct MicIdleWiringTests {
             #expect(!text.contains("queue: .main"), "\(file) has an engine's notice wait for the main thread")
         }
         let neighbours = try Self.source("Sources/Moe/Voice/MicNeighbours.swift")
-        #expect(neighbours.components(separatedBy: "Self.notices) { [weak self] _, _ in").count - 1 == 3)
+        #expect(neighbours.components(separatedBy: "Self.notices) { [weak self] _, _ in").count - 1 == 4)   // the process list, the microphone, and each process's input and output
         // The scope Core Audio sends "running input" in is not the global one.
         #expect(neighbours.contains("mScope: kAudioObjectPropertyScopeWildcard"))
     }

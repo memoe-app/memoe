@@ -152,6 +152,10 @@ final class AudioFrontEnd {
     /// Where the program of every other process on the microphone is.
     /// Replaceable for tests.
     var othersOnMicrophone: () -> [String?] = { MicNeighbours.otherPaths() }
+    /// Who else is playing sound, replaceable for tests: while anyone is,
+    /// voice processing is kept only briefly, because kept it turns them
+    /// down (`MicProcessing.keepForSecondsWhilePlaying`).
+    var othersPlayingSound: () -> [String?] = { MicNeighbours.otherPlayingPaths() }
     /// Watches for anyone arriving while it is kept.
     private let neighbours = MicNeighbours()
     /// The devices it was kept on; on any others it is of no use.
@@ -235,7 +239,7 @@ final class AudioFrontEnd {
         engine.attach(player)
         engine.attach(speed)
         engine.attach(cuePlayer)
-        neighbours.onArrival = { [weak self] in self?.letGoKept() }
+        neighbours.onArrival = { [weak self] in self?.letGoKept($0) }
         startDrain()
         observeConfiguration()
         observePlainConfiguration()
@@ -938,9 +942,12 @@ final class AudioFrontEnd {
 
     /// Someone else has started listening to the microphone while voice
     /// processing was kept set up: give it back to them as it is.
-    private func letGoKept() {
+    private func letGoKept(_ why: MicNeighbours.Arrival = .microphone) {
         guard voiceProcessingKept else { return }
-        Log.write("audio: another app is on the microphone — voice processing let go so it hears you")
+        switch why {
+        case .microphone: Log.write("audio: another app is on the microphone — voice processing let go so it hears you")
+        case .sound: Log.write("audio: another app started playing sound — voice processing let go so it is not turned down")
+        }
         closeMain()
     }
 
@@ -976,17 +983,19 @@ final class AudioFrontEnd {
             if !already {
                 keptDevices = Self.defaultDevices()
                 neighbours.watch()
-                Log.write("audio: voice processing kept set up for the next turn — nobody else is on the microphone")
+                let seconds = MicProcessing.keepSeconds(playing: othersPlayingSound())
+                Log.write(String(format: "audio: voice processing kept set up for the next turn, %.0f s — nobody else is on the microphone%@",
+                                 seconds, seconds < MicProcessing.keepForSeconds ? ", another app is playing sound" : ""))
                 // Not for ever: while it is set up macOS keeps every other
                 // app's sound turned down (`MicProcessing.keepForSeconds`).
                 keptGeneration &+= 1
                 let generation = keptGeneration, keptAt = Date()
                 Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .seconds(MicProcessing.keepForSeconds))
+                    try? await Task.sleep(for: .seconds(seconds))
                     guard let self, self.keptGeneration == generation, self.voiceProcessingKept,
-                          MicProcessing.shouldLetGo(keptAt: keptAt, now: Date()) else { return }
+                          MicProcessing.shouldLetGo(keptAt: keptAt, now: Date(), after: seconds) else { return }
                     Log.write(String(format: "audio: voice processing let go after %.0f s with no turn — other apps' sound is back to full volume",
-                                     MicProcessing.keepForSeconds))
+                                     seconds))
                     self.closeMain()
                 }
             }

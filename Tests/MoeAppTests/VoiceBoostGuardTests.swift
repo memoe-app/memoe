@@ -18,6 +18,14 @@ struct VoiceBoostGuardTests {
         #expect(!VocabularyBoost.keepCorrection(from: "area", to: "Karen", common: Self.common))
         #expect(!VocabularyBoost.keepCorrection(from: "check", to: "Chesky", common: Self.common))
         #expect(VocabularyBoost.keepCorrection(from: "Quilan,", to: "Quillon", common: Self.common))
+        // Not in macOS's word list is not "mangled" (owner, 2026-12-19:
+        // "Asia" became a saved name, Akiva, three times).
+        #expect(!VocabularyBoost.keepCorrection(from: "asia", to: "Akiva", common: Self.common))
+        #expect(!VocabularyBoost.keepCorrection(from: "Asia", to: "Akiva", common: Self.common))
+        #expect(VocabularyBoost.keepCorrection(from: "akeeva", to: "Akiva", common: Self.common))
+        #expect(VocabularyBoost.keepCorrection(from: "Kiva", to: "Akiva", common: Self.common))
+        #expect(VocabularyBoost.keepCorrection(from: "Bastian", to: "Bastien", common: Self.common))
+        #expect(VocabularyBoost.keepCorrection(from: "Adal", to: "Adele", common: Self.common))
     }
 
     /// The text the voice entry point returns: refused corrections are

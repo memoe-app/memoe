@@ -94,6 +94,23 @@ struct MicProcessingTests {
         #expect(!MicProcessing.mayKeepSetUp(others: [nil]))
     }
 
+    /// Kept five seconds, not twenty, while another app plays sound: kept,
+    /// voice processing turns it down, and Apple's smallest ducking is still
+    /// a dip (owner, 2026-12-19: YouTube "quieter and then louder" after
+    /// every answer). macOS's own sounds do not count; an app, or a process
+    /// that cannot be placed, does.
+    @Test func keptBrieflyWhileAnotherAppPlaysSound() {
+        #expect(MicProcessing.keepSeconds(playing: []) == 20)
+        #expect(MicProcessing.keepSeconds(playing: ["/System/Library/CoreServices/SystemUIServer.app/Contents/MacOS/SystemUIServer"]) == 20)
+        #expect(MicProcessing.keepSeconds(playing: ["/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper"]) == 5)
+        #expect(MicProcessing.keepSeconds(playing: ["/Applications/Spotify.app/Contents/MacOS/Spotify"]) == 5)
+        #expect(MicProcessing.keepSeconds(playing: ["/usr/bin/afplay"]) == 5)
+        #expect(MicProcessing.keepSeconds(playing: [nil]) == 5)
+        let kept = Date(timeIntervalSince1970: 0)
+        #expect(!MicProcessing.shouldLetGo(keptAt: kept, now: kept.addingTimeInterval(4.9), after: 5))
+        #expect(MicProcessing.shouldLetGo(keptAt: kept, now: kept.addingTimeInterval(5), after: 5))
+    }
+
     /// What the probe lets a turn lose at its start, against what was
     /// measured: with the bridge (2026-12-01, 12-02) and without it
     /// (2026-11-30, where the loss was most of the switch).

@@ -94,9 +94,31 @@ public enum MicProcessing {
     /// audio waits on a turn that may never come.
     public static let keepForSeconds: Double = 20
 
+    /// How long it is kept while another app is playing sound.
+    ///
+    /// Kept, it turns that sound down — Apple's smallest ducking level is
+    /// still a dip, and there is no "off" (`AUVoiceIOOtherAudioDuckingLevel`).
+    /// Twenty seconds of it after every answer was YouTube going "quieter
+    /// and then louder" with follow-up listening off and no key held (owner,
+    /// 2026-12-19). The owner chose five: a quick follow-up keeps its speed
+    /// (first processed buffer 168 ms kept, 669 ms set up again, the same
+    /// day's log), and the dip is a quarter as long.
+    public static let keepForSecondsWhilePlaying: Double = 5
+
+    /// How long to keep it, given who else is playing sound.
+    public static func keepSeconds(playing: [String?]) -> Double {
+        anyonePlaying(playing) ? keepForSecondsWhilePlaying : keepForSeconds
+    }
+
+    /// Whether any of these is an app playing sound, rather than macOS's own
+    /// services. One that cannot be placed counts as an app.
+    public static func anyonePlaying(_ playing: [String?]) -> Bool {
+        !playing.allSatisfy(isSystemService)
+    }
+
     /// Whether a kept set-up has outlived its welcome.
-    public static func shouldLetGo(keptAt: Date, now: Date) -> Bool {
-        now.timeIntervalSince(keptAt) >= keepForSeconds
+    public static func shouldLetGo(keptAt: Date, now: Date, after seconds: Double = keepForSeconds) -> Bool {
+        now.timeIntervalSince(keptAt) >= seconds
     }
 
     public static func mayKeepSetUp(others: [String?]) -> Bool {

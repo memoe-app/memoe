@@ -286,8 +286,34 @@ actor VocabularyBoost {
         guard !heard.isEmpty else { return false }
         // A contraction ("I'm", "don't") is everyday speech by construction.
         let everyday = heard.allSatisfy { $0.contains("'") || common.containsInflected($0) }
-        guard everyday else { return true }
+        guard everyday else { return soundsClose(heard: heard, to: to) }
         return soundsTheSame(heard: heard, to: to)
+    }
+
+    /// A word the dictionary does not know may give way to a name only when
+    /// it sounds nearly like it: Metaphone keys at most one sound apart.
+    /// "Not in the dictionary" is not "mangled": macOS's word list has no
+    /// "Asia", so on 2026-12-19 the owner said "Asia" three times and got a
+    /// saved name, Akiva, each time (AX against AKF — two sounds apart).
+    /// What the boost is for still passes: "Quilan" → Quillon (KLN, KLN),
+    /// "Adal" → Adele, "Bastian" → Bastien (BSXN, BSTN), "Kiva" → Akiva.
+    static func soundsClose(heard: [String], to: String) -> Bool {
+        let a = Metaphone.key(heard.joined()), b = Metaphone.key(to.filter(\.isLetter))
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        return editDistance(Array(a), Array(b)) <= 1
+    }
+
+    static func editDistance(_ a: [Character], _ b: [Character]) -> Int {
+        var row = Array(0...b.count)
+        for i in 1...max(a.count, 1) where !a.isEmpty {
+            var prev = row[0]; row[0] = i
+            for j in stride(from: 1, through: b.count, by: 1) {
+                let cur = row[j]
+                row[j] = min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] == b[j - 1] ? 0 : 1))
+                prev = cur
+            }
+        }
+        return a.isEmpty ? b.count : row[b.count]
     }
 
     /// The exception in `keepCorrection`: same Metaphone key, five letters or

@@ -968,7 +968,9 @@ you. On a Mac's built-in microphone it changes the sound for every app at
 once, and while it runs macOS plays other apps' sound a little quieter. So
 between conversations Moe keeps it ready only for about twenty seconds after
 a reply, for a quick follow-up, and only while no other app is using the
-microphone; then it lets go and your music or video is back to full volume. The moment another app starts using it (a call, a
+microphone; then it lets go and your music or video is back to full volume.
+While music or a video is playing, it keeps it ready for only about five
+seconds, and if you press play after a reply it lets go at once. The moment another app starts using it (a call, a
 recorder, a voice typing app), Moe lets go, and that app hears the microphone exactly
 as it would without Moe. The first time you talk to Moe after that can take
 a moment longer to start. When nothing is listening, Moe closes the
@@ -6468,6 +6470,16 @@ conversation lives in the page until you close the tab. The privacy page
 says exactly what leaves your browser.
 
 ## Change log
+- **unreleased (2026-12-19)** — Other apps' sound after a reply: voice processing is kept set up for
+  5 s instead of 20 while another app plays sound (CoreAudio IsRunningOutput, own pid and macOS
+  services excluded), and an app that starts playing while it is kept makes Moe let go at once
+  (MicNeighbours listens to output as well as input). Apple's smallest ducking level is still a dip;
+  the owner heard YouTube go quieter and back up after every answer. Saved-name guard: a heard word
+  the dictionary does not know is replaced by a name only when their Metaphone keys are at most one
+  sound apart ("Asia" → Akiva was let through because /usr/share/dict/words has no Asia).
+  Images: Hermes pin db86311bcf runs vision_analyze on the gateway's own process through the tool
+  bridge, since the hermes-tools MCP server has no Claude sign-in and the CLI rescue refused there
+  when the configured vision provider failed (the owner's was out of credit).
 - **unreleased (2026-12-17)** — Browser sheets say exactly what Moe is about to do. Before a payment,
   post, deletion, secret or consent sheet, the gate reads the page the step acts on in Moe's driven
   browser (DevToolsActivePort under Hermes's browser-profile; loopback only; 1.5 s hard bound) and

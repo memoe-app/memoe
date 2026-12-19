@@ -167,6 +167,14 @@ public enum ProcessList {
             .map { ($0, readPID($0)) }
     }
 
+    /// Who is playing sound now: the same one read per process as
+    /// `runningInput`, for output. For `MicNeighbours`, because Moe's echo
+    /// canceller turns every one of them down for as long as it is set up.
+    public static func runningOutput() -> [(objectID: AudioObjectID, pid: pid_t)] {
+        processObjects().filter { readBool($0, kAudioProcessPropertyIsRunningOutput) }
+            .map { ($0, readPID($0)) }
+    }
+
     /// Where a process's program is, nil when that cannot be read.
     public static func path(forPID pid: pid_t) -> String? {
         var buf = [CChar](repeating: 0, count: 4096)
