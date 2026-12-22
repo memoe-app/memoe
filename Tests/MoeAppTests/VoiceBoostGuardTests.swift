@@ -28,6 +28,29 @@ struct VoiceBoostGuardTests {
         #expect(VocabularyBoost.keepCorrection(from: "Adal", to: "Adele", common: Self.common))
     }
 
+    /// The dictionary behind `CommonWords.system` is Webster's 1934 list and
+    /// has no "email", so "email" read as a mangled word and a company name
+    /// from memory one sound away took its place (owner, 2026-12-17, 12-19
+    /// and 12-20; "Evail" here is invented, EFL against EML). The real
+    /// `system` also asks macOS's spell checker, which knows "email", and
+    /// still lets a name fix a word it does not know.
+    @Test func modernWordsTheOldDictionaryLacksStayAsSaid() {
+        let system = CommonWords([], asksSpelling: true)
+        #expect(!CommonWords.system.words.contains("email"))
+        #expect(system.contains("email") && system.containsInflected("emails"))
+        #expect(!VocabularyBoost.keepCorrection(from: "email", to: "Evail", common: system))
+        #expect(!VocabularyBoost.keepCorrection(from: "Email", to: "Evail", common: .system))
+        #expect(!VocabularyBoost.keepCorrection(from: "app", to: "Abb", common: system))
+        #expect(!VocabularyBoost.keepCorrection(from: "asia", to: "Akiva", common: system))
+        #expect(VocabularyBoost.keepCorrection(from: "akeeva", to: "Akiva", common: system))
+        #expect(VocabularyBoost.keepCorrection(from: "Adal", to: "Adele", common: system))
+        #expect(VocabularyBoost.keepCorrection(from: "Quilan,", to: "Quillon", common: system))
+        // Asked in lower case, so a capitalised proper noun is not let in as
+        // an everyday word.
+        #expect(!SpellingWords.known("asia") && !SpellingWords.known("evail"))
+        #expect(!CommonWords([]).contains("email"))
+    }
+
     /// The text the voice entry point returns: refused corrections are
     /// dropped, the kept one is written in, every other word is as heard.
     @Test func theVoiceTextKeepsOnlyTheCorrectionsThatPass() {

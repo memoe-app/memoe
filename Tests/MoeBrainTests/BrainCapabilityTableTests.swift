@@ -35,6 +35,11 @@ struct BrainCapabilityTableTests {
 
     @Test func codexGPT5() {
         #expect(caps("openai-codex", "gpt-5.6-sol").vision == .yes)
+        for m in ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"] {
+            #expect(caps("openai-codex", m) == BrainCapabilities(vision: .yes, tools: .yes, reasoningEffort: .yes,
+                                                                streaming: .yes, source: "table"), "\(m)")
+            #expect(caps("openai-api", m).vision == .yes, "\(m)")
+        }
         #expect(caps("openai-codex", "gpt-5.3-codex").tools == .yes)
         #expect(caps("openai-codex", "GPT-5.5").reasoningEffort == .yes)   // case-insensitive
         #expect(caps("openai-codex", "davinci") == .unknown)
@@ -52,6 +57,9 @@ struct BrainCapabilityTableTests {
 
     @Test func gemini() {
         #expect(caps("gemini", "gemini-3.1-pro-preview").vision == .yes)
+        for m in ["gemini-4-carbon", "gemini-4-neon", "gemini-helium", "gemini-3.5-flash-lite"] {
+            #expect(caps("gemini", m).tools == .yes, "\(m)")
+        }
         #expect(caps("gemini", "imagen-4") == .unknown)
     }
 

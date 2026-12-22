@@ -91,7 +91,7 @@ public enum AwayBrainField {
         if trimmed.count > modelMaxLength || longestAlnumRun(trimmed) > modelMaxRun
             || announced(trimmed) {
             return "That looks like a key, not a model name. Keys go in the field above — "
-                + "this one is the model, like \"claude-sonnet-5\"."
+                + "this one is the model, like \"claude-sonnet-5-6\"."
         }
         // The character class the far side spells as `MODEL_RE`. Anything
         // outside it reaches a YAML file and a log line as itself.

@@ -25,8 +25,23 @@ struct ModelTiersTests {
     @Test("a provider with an entry gets its own cheap model, never another's")
     func cheapestPerProvider() {
         #expect(ModelTiers.cheapest(provider: "claude-code-cli", chosen: "opus") == "haiku")
-        #expect(ModelTiers.cheapest(provider: "openai-codex", chosen: "gpt-5.5") == "gpt-5.4-mini")
-        #expect(ModelTiers.cheapest(provider: "deepseek", chosen: "deepseek-v4-pro") == "deepseek-v4-flash")
+        #expect(ModelTiers.cheapest(provider: "openai-codex", chosen: "gpt-6.2-sol") == "gpt-6-luna")
+        #expect(ModelTiers.cheapest(provider: "deepseek", chosen: "deepseek-v4-pro") == "deepseek-flash")
+    }
+
+    @Test("no cheap model is one the table has retired, and retired ids still count as Moe's")
+    func retiredIsNotCurrent() throws {
+        // `retired` is how configure-hermes.py recognises a cron.model Moe
+        // wrote before a bump. An id on both lists would be retired and
+        // current at once, and the list going missing strands every install
+        // on the old id.
+        let data = try Data(contentsOf: jsonURL)
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let retired = try #require(object?["retired"] as? [String])
+        #expect(retired.contains("gpt-5.4-mini"))
+        for (provider, model) in ModelTiers.cheapest {
+            #expect(!retired.contains(model), "\(provider): \(model) is listed as retired")
+        }
     }
 
     @Test("no entry, or no chosen model, keeps what the person has")

@@ -5098,8 +5098,8 @@ Things to know before you connect it:
   about thirty thousand characters and files up to 10 MB. A scanned PDF has
   no text to read. Other files, such as Word documents and spreadsheets,
   can't be opened there yet, and Moe tells you so.
-- Moe can't see photos, videos or stickers sent there yet, and tells you
-  so instead of ignoring them. Describe the photo, or send it as a PDF.
+- Photos and videos you send are passed to Moe to look at, with any
+  caption. Stickers can't be opened there yet, and Moe tells you so.
 - WhatsApp limits how often an agent can write, about twelve messages a
   minute, so a very long answer can arrive in pieces.
 - The key is kept by Moe's cloud, locked, and is never shown again. If you
@@ -5331,11 +5331,15 @@ allowance as the [premium hearing](#premium-voice-and-hearing-on-paid-plans)
 recording is used once and not kept, and the written-out words travel
 sealed like everything else you send.
 
-If a voice note cannot be listened to, Moe still knows you sent one, and
-tells you, usually by asking you to type it. That happens when your plan
-does not include Away, when this month's Listening allowance is used up,
-when a note is longer than 30 minutes, or if the listening service does
-not answer in time. A note from someone you have not let in yet is not
+On any plan, a voice note Moe's cloud does not listen to — because your
+plan does not include Away, this month's Listening allowance is used up, or
+the listening service does not answer in time — is passed on to Moe itself,
+which listens to it on your Mac at no cost. A note longer than 30 minutes
+is not listened to, and Moe tells you so.
+
+Photos, screenshots, files and videos you send on Telegram or WhatsApp are
+passed to Moe the same way, with any caption, so Moe can look at a picture
+or read a file you send. A note from someone you have not let in yet is not
 listened to at all; they wait to be approved, the same as when they type.
 **Premium hearing and voice** in Settings › Voice is about your Mac's
 microphone and does not change this.
@@ -6470,6 +6474,33 @@ conversation lives in the page until you close the tab. The privacy page
 says exactly what leaves your browser.
 
 ## Change log
+- **unreleased (2026-12-22)** — Photos and voice notes on channels: Telegram dropped every photo
+  and file (the parser kept only text), and a voice note the edge did not transcribe (no Away plan,
+  allowance spent, no AssemblyAI key, vendor timeout) reached Moe as an "unheard" line; on the Mac,
+  Hermes had no STT provider at all. Attachments now ride inside the sealed words as trailing
+  `memoe-media` lines (`relay_media`; fork `gateway/relay/sealed_attachments.py`) holding an
+  AES-GCM reference only this edge opens; the runtime fetches `/relay/media/<ref>` with its device
+  bearer (fork: raw bearer in raw auth mode) and the edge streams from the provider, keeping
+  nothing. Unheard voice notes go on as audio; the Mac's Hermes hears them with a new `memoe`
+  command STT provider (`Moe --transcribe`, on-device). Slack, LINE and Discord stay text-only.
+- **unreleased (2026-12-22)** — Model lists brought to what each provider serves today (vendor pages read
+  2026-12-22): ChatGPT plan gpt-6.3-astra/6.2-sol/6.1-terra/6-sol/6-luna (default gpt-6.2-sol; 5.4/5.5/5.6 are
+  retired from Codex), OpenAI API adds the gpt-6 line and drops deprecated 4o/4.1/5.4-nano, Anthropic
+  Fable 5.2/Opus 5.6/Sonnet 5.6/Haiku 5.5 (default Sonnet 5.6), Gemini 4 Carbon/Neon/Helium (default Helium,
+  the free-tier model; 3-pro-preview and 3.1-flash-lite-preview are shut down), grok-4.7, deepseek-flash,
+  OpenRouter off the retired Sonnet 4.5. Cheapest tiers: gpt-6-luna, claude-haiku-5-5, gemini-3.5-flash-lite,
+  deepseek-flash; model-tiers.json gains a `retired` list so a cron.model Moe wrote before is moved on, not
+  kept as the person's choice. The away machine's Claude aliases follow Claude Code's (sonnet → Sonnet 5.6).
+- **unreleased (2026-12-22)** — Meeting shares while SES is in the sandbox: AWS's review read
+  Granted while ProductionAccessEnabled stayed false, so every share was refused ("Sharing is not
+  available yet"). The edge now mails a share by Resend while SES cannot mail anyone and Resend's
+  key is set, and by SES again the moment GetAccount says it can (owner's call; Resend has no BAA).
+  The production-access request was resubmitted to AWS the same day.
+- **unreleased (2026-12-20)** — "email" heard as a name: the everyday-word guard read
+  /usr/share/dict/words (Webster 1934), which has no "email", "app", "website" or "wifi", so a
+  company name from memory one sound away replaced "email" on three days. CommonWords.system now
+  also asks NSSpellChecker in lower case (memoised, one lock; ~0.075 ms a word), which knows those
+  words and still does not know "asia", "adal" or "quilan".
 - **unreleased (2026-12-19)** — Other apps' sound after a reply: voice processing is kept set up for
   5 s instead of 20 while another app plays sound (CoreAudio IsRunningOutput, own pid and macOS
   services excluded), and an app that starts playing while it is kept makes Moe let go at once

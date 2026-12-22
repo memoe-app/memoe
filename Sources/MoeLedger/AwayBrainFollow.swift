@@ -188,7 +188,9 @@ public enum AwayBrainFollow {
     /// `claude-sonnet-4-6` while his Mac thought with Claude Code's `sonnet`,
     /// which is Sonnet 5. Sonnet rather than Opus for `docs/DEFAULTS.md` row
     /// 2's reason: a new person should not burn their plan on day one.
-    public static let defaultClaudeModel = "claude-sonnet-5"
+    /// 2026-12-22: `sonnet` is Sonnet 5.6 now (code.claude.com/docs/en/
+    /// model-config), so the machine follows it.
+    public static let defaultClaudeModel = "claude-sonnet-5-6"
 
     /// Claude Code's aliases, as the full names the machine needs.
     ///
@@ -198,11 +200,16 @@ public enum AwayBrainFollow {
     /// API as written — and the Messages API has no model called `sonnet`. So
     /// the Mac's tier word is translated here, once, rather than published
     /// raw for the machine to fail on.
+    ///
+    /// What each alias resolves to on the Anthropic API, from
+    /// code.claude.com/docs/en/model-config (read 2026-12-22), as the
+    /// dateless ids platform.claude.com lists. Re-read it when a model ships:
+    /// the Mac's alias moves on its own, and this table does not.
     public static let claudeAliases: [String: String] = [
-        "sonnet": "claude-sonnet-5",
-        "opus": "claude-opus-5-5",
-        "haiku": "claude-haiku-4-5-20251001",
-        "fable": "claude-fable-5",
+        "sonnet": "claude-sonnet-5-6",
+        "opus": "claude-opus-5-6",
+        "haiku": "claude-haiku-5-5",
+        "fable": "claude-fable-5-2",
     ]
 
     /// What the machine should think with, given the model this Mac's Claude
@@ -334,7 +341,7 @@ public enum AwayBrainFollow {
         }
 
         if here.provider == claudePlanProvider {
-            // This Mac's `sonnet` is the machine's `claude-sonnet-5`: the
+            // This Mac's `sonnet` is the machine's `claude-sonnet-5-6`: the
             // machine calls the Messages API, which has no aliases.
             let wanted = machineModel(forClaudePlan: here.model)
             // A sign-in the machine does not have — a different kind, or a

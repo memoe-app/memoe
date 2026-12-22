@@ -26,12 +26,12 @@ public enum ModelTiers {
     public static let cheapest: [String: String] = [
         "claude-code-cli": "haiku",
         "claude-code": "haiku",
-        "openai-codex": "gpt-5.4-mini",
-        "anthropic": "claude-haiku-4-5-20251001",
-        "openai-api": "gpt-5.4-nano",
+        "openai-codex": "gpt-6-luna",
+        "anthropic": "claude-haiku-5-5",
+        "openai-api": "gpt-6-luna",
         "openrouter": "deepseek/deepseek-v4-flash",
-        "gemini": "gemini-3.1-flash-lite-preview",
-        "deepseek": "deepseek-v4-flash",
+        "gemini": "gemini-3.5-flash-lite",
+        "deepseek": "deepseek-flash",
         "xai": "grok-4.20-0309-non-reasoning",
     ]
 

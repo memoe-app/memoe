@@ -497,8 +497,8 @@ struct BrainPane: View {
 
     private var otherPrompt: String {
         switch provider {
-        case .claudeCode: return "opus, sonnet, haiku, or a full name like claude-sonnet-4-6"
-        case .openRouter: return "company/model, e.g. anthropic/claude-sonnet-4.5"
+        case .claudeCode: return "opus, sonnet, haiku, or a full name like claude-sonnet-5-6"
+        case .openRouter: return "company/model, e.g. anthropic/claude-sonnet-5.6"
         case .lmStudio, .local: return "the model name your server lists"
         default: return "a model name this service accepts"
         }

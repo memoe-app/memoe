@@ -76,6 +76,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shlex
 import re
 import secrets
 import shutil
@@ -4742,6 +4743,91 @@ def apply_whatsapp_no_banner(cfg, hermes_home, report):
                   "platforms.whatsapp.reply_prefix")
 
 
+#: The STT provider Moe adds to Hermes: Memoe's own on-device recogniser,
+#: through `Moe --transcribe <file>` (main.swift), by a wrapper that finds the
+#: app when it runs rather than when this file was written.
+MOE_STT_PROVIDER = "memoe"
+MOE_STT_WRAPPER = "moe-transcribe"
+#: Explicit choices the person made that this never replaces: Hermes's built-in
+#: cloud backends and its own local whisper. "none" and an absent key are the
+#: two states that meant "no transcriber" on every Mac until 2026-12-22.
+STT_PERSONS_OWN = {"local", "local_command", "groq", "openai", "mistral", "xai", "elevenlabs",
+                   "deepinfra", "nous"}
+
+MOE_STT_WRAPPER_BODY = """#!/bin/bash
+# Written by configure-hermes.py: Hermes's speech-to-text for voice notes, on
+# Memoe's own on-device model. Never edit; it is rewritten on every configure.
+for bin in "${MOE_BIN:-}" %(baked)s \\
+           "/Applications/Memoe.app/Contents/MacOS/Moe" \\
+           "$HOME/Applications/Memoe.app/Contents/MacOS/Moe" \\
+           "/Applications/Memoe Dev.app/Contents/MacOS/Moe"; do
+  [ -n "$bin" ] && [ -x "$bin" ] && exec "$bin" --transcribe "$1"
+done
+echo "Memoe is not installed where voice notes can find it" >&2
+exit 1
+"""
+
+
+def apply_voice_note_transcriber(cfg, moe_home, report, moe_bin=None):
+    """Voice notes Moe can hear, on every channel Hermes runs itself.
+
+    **The failure, 2026-12-22 (owner: "when I send voice notes, he can't
+    listen to it").** Hermes's gateway transcribes a voice note before the
+    brain sees it, with whatever ``stt.provider`` names, and auto-detects one
+    when none is named: faster-whisper, then a cloud key. A Memoe Mac has
+    neither, so every WhatsApp voice note reached Moe as "[voice message could
+    not be transcribed automatically; the audio is available at ...]" (logged
+    "No STT provider available", 12-18 and before) — while the Mac had a
+    speech model loaded the whole time. ``Moe --transcribe`` was written for
+    exactly this (WhatsApp notes) and was only ever wired to the reader.
+
+    So Hermes gets a command provider, ``memoe``, that runs the on-device
+    model through a wrapper in Moe's home: no key, no cost, the audio never
+    leaves the Mac. Named as the provider unless the person chose one of
+    Hermes's own (a cloud key, or local whisper they installed), which stays.
+    """
+    if not moe_home:
+        return False
+    bin_dir = os.path.join(moe_home, "bin")
+    wrapper = os.path.join(bin_dir, MOE_STT_WRAPPER)
+    baked = shlex.quote(moe_bin) if moe_bin else ""
+    body = MOE_STT_WRAPPER_BODY % {"baked": baked}
+    try:
+        os.makedirs(bin_dir, exist_ok=True)
+        if read_text(wrapper, keep_newlines=True) != body:
+            with open(wrapper, "w", encoding="utf-8") as f:
+                f.write(body)
+        os.chmod(wrapper, 0o755)
+    except OSError as exc:
+        report.notes.append("voice notes: could not write %s (%s)" % (wrapper, exc))
+        return False
+    stt = cfg.get("stt")
+    if not isinstance(stt, dict):
+        stt = {}
+        cfg["stt"] = stt
+    providers = stt.get("providers")
+    if not isinstance(providers, dict):
+        providers = {}
+        stt["providers"] = providers
+    want = {"type": "command", "command": shlex.quote(wrapper) + " {input_path}",
+            "timeout": 300, "output_format": "txt"}
+    if providers.get(MOE_STT_PROVIDER) != want:
+        providers[MOE_STT_PROVIDER] = want
+        report.written.append("stt.providers.%s (Memoe's on-device speech model)" % MOE_STT_PROVIDER)
+    current = str(stt.get("provider") or "").strip().lower()
+    if current in STT_PERSONS_OWN or (current and current not in ("none", MOE_STT_PROVIDER)
+                                      and current in providers):
+        report.kept.append("stt.provider = %r (the person's choice; Memoe's is %r)"
+                           % (stt.get("provider"), MOE_STT_PROVIDER))
+        return True
+    if stt.get("provider") != MOE_STT_PROVIDER:
+        stt["provider"] = MOE_STT_PROVIDER
+        report.written.append("stt.provider = %s" % MOE_STT_PROVIDER)
+    if stt.get("enabled") is False:
+        report.kept.append("stt.enabled = false (the person switched transcription off)")
+    return True
+
+
 def apply_channel_holder(cfg, moe_home, report):
     """One holder per chat app: the cloud's, off this Mac.
 
@@ -6083,6 +6169,7 @@ def build_config(cfg, args, api_key, telegram_found, moe_deny, hermes_home, repo
     if apply_channel_holder(cfg, args.moe_home, report):
         report.channel_holder_moved = True
     apply_whatsapp_no_banner(cfg, hermes_home, report)
+    apply_voice_note_transcriber(cfg, args.moe_home, report, os.environ.get("MOE_BIN"))
 
     merge_hooks(cfg, fragment_data, report)
 
@@ -7267,12 +7354,32 @@ def cheapest_model_for(provider):
     return cheapest_models().get(str(provider or "").strip() or PROVIDER)
 
 
+def retired_cheap_models():
+    """Values the table's `cheapest` once held, from `MODEL_TIERS_FILE`'s
+    `retired` list; empty when the table is missing or unreadable."""
+    try:
+        with open(MODEL_TIERS_FILE, encoding="utf-8") as fh:
+            old = json.load(fh).get("retired")
+    except (OSError, ValueError, AttributeError):
+        return set()
+    if not isinstance(old, list):
+        return set()
+    return {v.strip() for v in old if isinstance(v, str) and v.strip()}
+
+
 def is_moe_cheap_model(model):
     """True for a value Moe itself writes as a cheap model — any provider's
-    table entry, or `CRON_MODEL` from before the table. Such a value is
-    Moe's to replace when the brain changes; anything else the person chose."""
+    table entry, an entry the table has since replaced (its `retired` list),
+    or `CRON_MODEL` from before the table. Such a value is Moe's to replace
+    when the brain changes; anything else the person chose.
+
+    Without the retired list, a bump to the table (2026-12-22: gpt-5.4-mini,
+    retired from Codex on 2026-08-31, became gpt-6-luna) would leave every
+    existing install's cron.model on the old id, now read as the person's
+    own choice and kept — a model the provider refuses, on every tick."""
     model = model.strip() if isinstance(model, str) else ""
-    return bool(model) and (model == CRON_MODEL or model in cheapest_models().values())
+    return bool(model) and (model == CRON_MODEL or model in cheapest_models().values()
+                            or model in retired_cheap_models())
 
 
 def cron_model_for(cfg):

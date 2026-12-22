@@ -1,15 +1,23 @@
 {
   "_what": "The cheapest model each brain provider serves, for work nobody is waiting on: the meeting's live action-item scan, recap, captions and notes delivery (Swift, MoeBrain/ModelTiers.swift), and Hermes's cron.model and auxiliary.background_review (configure-hermes.py). One table, read by both; ModelTiersTests fails when the Swift copy drifts from this file. A provider missing here (a custom endpoint, LM Studio, a local server) has no list to choose from, so its cheap work stays on the model the person chose.",
-  "_sources": "claude-code-cli haiku: served on the owner's Claude plan (62 haiku turns in ~/.hermes/claude-code/projects, 2026-09-11..15). deepseek-v4-flash: answered 200 on the live key 2026-09-04 (configure-hermes.py AUX_MODEL). The rest are the smallest entry in Moe's curated list (BrainProviderKind.curatedModels) or Hermes's own table (hermes_cli/models.py, codex_models.py), not retyped from a vendor page; a request that fails on one falls back to the chosen model (HermesMeetingBrain).",
+  "_sources": "claude-code-cli haiku: served on the owner's Claude plan (62 haiku turns in ~/.hermes/claude-code/projects, 2026-09-11..15); the alias follows the newest Haiku (code.claude.com/docs/en/model-config). The rest were read off each vendor's own page on 2026-12-22, as the lowest-priced current text model it lists: claude-haiku-5-5 (platform.claude.com models overview, from $0.10/MTok in), gpt-6-luna on ChatGPT and the API ($0.10/MTok in; learn.chatgpt.com/docs/models, developers.openai.com/api/docs/models), gemini-3.5-flash-lite (aistudio.google.com/docs/pricing + deprecations: no shutdown date, Google's named successor to 3.1-flash-lite), deepseek-flash (api-docs.deepseek.com pricing; deepseek-v4-flash is a legacy name for it), deepseek/deepseek-v4-flash on OpenRouter (still served, cheapest DeepSeek route), grok-4.20-0309-non-reasoning (docs.grok.com: tied lowest price, no thinking). A request that fails on one falls back to the chosen model (HermesMeetingBrain).",
   "cheapest": {
     "claude-code-cli": "haiku",
     "claude-code": "haiku",
-    "openai-codex": "gpt-5.4-mini",
-    "anthropic": "claude-haiku-4-5-20251001",
-    "openai-api": "gpt-5.4-nano",
+    "openai-codex": "gpt-6-luna",
+    "anthropic": "claude-haiku-5-5",
+    "openai-api": "gpt-6-luna",
     "openrouter": "deepseek/deepseek-v4-flash",
-    "gemini": "gemini-3.1-flash-lite-preview",
-    "deepseek": "deepseek-v4-flash",
+    "gemini": "gemini-3.5-flash-lite",
+    "deepseek": "deepseek-flash",
     "xai": "grok-4.20-0309-non-reasoning"
-  }
+  },
+  "_retired": "Earlier cheapest values Moe wrote into ~/.hermes (cron.model, auxiliary.*). configure-hermes.py's is_moe_cheap_model counts them as Moe's, so an existing install moves to today's entry instead of keeping a retired id as if the person had chosen it. Add the old value here whenever an entry in `cheapest` changes.",
+  "retired": [
+    "gpt-5.4-mini",
+    "gpt-5.4-nano",
+    "claude-haiku-4-5-20251001",
+    "gemini-3.1-flash-lite-preview",
+    "deepseek-v4-flash"
+  ]
 }

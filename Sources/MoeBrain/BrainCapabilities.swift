@@ -125,7 +125,9 @@ public enum BrainCapabilityTable {
         case "anthropic":
             return isClaude(id) ? table(.yes, .yes, .yes) : .unknown
         case "openai-codex":
-            return id.hasPrefix("gpt-5") ? table(.yes, .yes, .yes) : .unknown
+            // gpt-6 Astra, Sol, Terra and Luna all take images and tools
+            // (developers.openai.com/api/docs/models/<id>, read 2026-12-22).
+            return id.hasPrefix("gpt-5") || id.hasPrefix("gpt-6") ? table(.yes, .yes, .yes) : .unknown
         case "openai-api":
             return openAI(id) ?? .unknown
         case "gemini":
@@ -161,7 +163,7 @@ public enum BrainCapabilityTable {
         func table(_ reasoning: BrainCapabilities.Support) -> BrainCapabilities {
             BrainCapabilities(vision: .yes, tools: .yes, reasoningEffort: reasoning, streaming: .yes, source: "table")
         }
-        if id.hasPrefix("gpt-5") { return table(.yes) }
+        if id.hasPrefix("gpt-5") || id.hasPrefix("gpt-6") { return table(.yes) }
         if id.hasPrefix("gpt-4o") || id.hasPrefix("gpt-4.1") { return table(.no) }
         // o1-mini/o3-mini never took images; the full o-series does.
         if id.hasPrefix("o1") || id.hasPrefix("o3") || id.hasPrefix("o4") {

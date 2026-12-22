@@ -205,7 +205,7 @@ HERMES_BRANCH="${HERMES_BRANCH:-claude-code-runtime}"
 # bridge like cronjob_manage. In the hermes-tools MCP server it had no Claude
 # sign-in, so when the vision provider failed the rescue refused and Moe could
 # not look at images. No lock file moves.
-HERMES_COMMIT="${HERMES_COMMIT-db86311bcff2b350941e698826452695f9a4a447}"
+HERMES_COMMIT="${HERMES_COMMIT-33f5c5a6e9dc46e2e39e15a219e7d21a0c1440e1}"
 # The same set the seed is built with (stage-hermes-seed.sh SEED_EXTRAS). Since
 # the 3.14 line Hermes no longer installs an extra on first use here — lazy
 # installs are off — so what is not synced now is a feature that is refused.

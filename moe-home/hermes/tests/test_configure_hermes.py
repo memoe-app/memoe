@@ -1539,22 +1539,22 @@ class ConfigureHermesTest(ConfigureFixture):
         code, out = self.run_script()
         self.assertEqual(code, 0, out)
         cfg = self.cfg()
-        self.assertEqual(cfg["cron"]["model"], "claude-haiku-4-5-20251001")  # never `haiku`
+        self.assertEqual(cfg["cron"]["model"], "claude-haiku-5-5")  # never `haiku`
         # And Hermes's own background calls (a watch's triage, a title) with it,
         # unless the DeepSeek lane already serves them (apply_background_aux_tier).
         monitor = (cfg.get("auxiliary") or {}).get("monitor") or {}
         self.assertIn((monitor.get("provider"), monitor.get("model")),
-                      [("anthropic", "claude-haiku-4-5-20251001"),
+                      [("anthropic", "claude-haiku-5-5"),
                        (configure.AUX_PROVIDER, configure.AUX_MODEL)], monitor)
         self.assertTrue(monitor, "the watch triage was left on the conversation's model")
         compression = (cfg.get("auxiliary") or {}).get("compression") or {}
         self.assertIn((compression.get("provider"), compression.get("model")),
-                      [("anthropic", "claude-haiku-4-5-20251001"),
+                      [("anthropic", "claude-haiku-5-5"),
                        (configure.AUX_PROVIDER, configure.AUX_MODEL)], compression)
         self.assertEqual(cfg["compression"]["threshold_tokens"], 80000)
         for name, job in self._jobs().items():
             self.assertEqual((job.get("provider"), job.get("model")),
-                             ("anthropic", "claude-haiku-4-5-20251001"), name)
+                             ("anthropic", "claude-haiku-5-5"), name)
         # A cron model the person set themselves is theirs, and is the pin.
         cfg["cron"] = {"model": "claude-sonnet-4-6"}
         with open(self.cfg_path, "w", encoding="utf-8") as f:
@@ -1583,16 +1583,20 @@ class ConfigureHermesTest(ConfigureFixture):
             return c
         # Every provider with a table entry gets its own cheap name — never
         # another provider's (haiku on Codex is a hard 400, met 2026-09-09).
-        cheap = {"claude-code-cli": "haiku", "openai-codex": "gpt-5.4-mini",
-                 "anthropic": "claude-haiku-4-5-20251001", "openai-api": "gpt-5.4-nano",
+        cheap = {"claude-code-cli": "haiku", "openai-codex": "gpt-6-luna",
+                 "anthropic": "claude-haiku-5-5", "openai-api": "gpt-6-luna",
                  "openrouter": "deepseek/deepseek-v4-flash",
-                 "gemini": "gemini-3.1-flash-lite-preview", "deepseek": "deepseek-v4-flash",
+                 "gemini": "gemini-3.5-flash-lite", "deepseek": "deepseek-flash",
                  "xai": "grok-4.20-0309-non-reasoning"}
         for provider, model in cheap.items():
             self.assertEqual(mod.cron_model_for(cfg(provider)), model, provider)
             # Moe's own earlier value, or another provider's entry, follows the brain.
             self.assertEqual(mod.cron_model_for(cfg(provider, cron="haiku")), model, provider)
+            self.assertEqual(mod.cron_model_for(cfg(provider, cron="grok-4.20-0309-non-reasoning")), model, provider)
+            # An entry the table has since replaced was Moe's too, and moves on
+            # rather than being kept as if the person had chosen it.
             self.assertEqual(mod.cron_model_for(cfg(provider, cron="gpt-5.4-nano")), model, provider)
+            self.assertEqual(mod.cron_model_for(cfg(provider, cron="gpt-5.4-mini")), model, provider)
             self.assertEqual(mod.cron_model_for(cfg(provider, cron="their-own")), "their-own", provider)
         # No list to choose from: the conversation's model.
         for provider in ("custom", mod.MOE_CUSTOM, "lmstudio"):
@@ -1618,7 +1622,10 @@ class ConfigureHermesTest(ConfigureFixture):
             mod.apply_cron_model(c, mod.Report())
             return c.get("cron", {}).get("model")
         self.assertEqual(run("claude-code-cli"), "haiku")
-        self.assertEqual(run("openai-codex", cron="haiku"), "gpt-5.4-mini")
+        self.assertEqual(run("openai-codex", cron="haiku"), "gpt-6-luna")
+        # 2026-12-22: the table moved on; the old entry Moe wrote moves with it.
+        self.assertEqual(run("openai-codex", cron="gpt-5.4-mini"), "gpt-6-luna")
+        self.assertEqual(run("gemini", cron="gemini-3.1-flash-lite-preview"), "gemini-3.5-flash-lite")
         self.assertEqual(run("openai-api", cron="their-own"), "their-own")
         self.assertIsNone(run("custom", cron="haiku"))
         self.assertIsNone(run("custom"))
@@ -5031,3 +5038,68 @@ class WhatsAppNoBannerFullRun(ConfigureFixture):
         with open(os.path.join(self.hermes_home, "config.yaml")) as f:
             cfg = yaml.safe_load(f)
         self.assertEqual(cfg["platforms"]["whatsapp"]["reply_prefix"], "", out)
+
+
+class VoiceNoteTranscriber(unittest.TestCase):
+    """Hermes hears voice notes with Memoe's on-device model (owner,
+    2026-12-22: "when I send voice notes, he can't listen to it"). Every
+    WhatsApp note had reached Moe as "could not be transcribed automatically"
+    because no ``stt.provider`` existed on a Memoe Mac.
+
+    To watch it go red: remove the `apply_voice_note_transcriber` call in
+    `build_config`, or the provider line it writes."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.script = configure
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="moe-stt-")
+
+    def tearDown(self):
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def apply(self, cfg, moe_bin=None):
+        report = self.script.Report()
+        self.script.apply_voice_note_transcriber(cfg, self.home, report, moe_bin)
+        return report
+
+    def test_no_transcriber_becomes_memoes_own(self):
+        cfg = {}
+        self.apply(cfg)
+        self.assertEqual(cfg["stt"]["provider"], "memoe")
+        p = cfg["stt"]["providers"]["memoe"]
+        self.assertEqual(p["type"], "command")
+        self.assertIn("{input_path}", p["command"])
+        wrapper = os.path.join(self.home, "bin", "moe-transcribe")
+        self.assertTrue(os.access(wrapper, os.X_OK))
+        self.assertTrue(p["command"].startswith("'" + wrapper + "'") or p["command"].startswith(wrapper))
+
+    def test_none_is_replaced_but_a_persons_backend_is_kept(self):
+        cfg = {"stt": {"provider": "none"}}
+        self.apply(cfg)
+        self.assertEqual(cfg["stt"]["provider"], "memoe")
+        for own in ("openai", "groq", "local"):
+            cfg = {"stt": {"provider": own}}
+            report = self.apply(cfg)
+            self.assertEqual(cfg["stt"]["provider"], own)
+            self.assertIn("memoe", cfg["stt"]["providers"])   # still offered
+            self.assertTrue(any("stt.provider" in k for k in report.kept))
+
+    def test_the_wrapper_runs_the_app_with_the_file(self):
+        fake = os.path.join(self.home, "fake-moe")
+        with open(fake, "w") as f:
+            f.write('#!/bin/bash\n[ "$1" = --transcribe ] && echo "heard: $(basename "$2")"\n')
+        os.chmod(fake, 0o755)
+        cfg = {}
+        self.apply(cfg, moe_bin=fake)
+        wrapper = os.path.join(self.home, "bin", "moe-transcribe")
+        env = dict(os.environ)
+        env.pop("MOE_BIN", None)
+        out = subprocess.run([wrapper, "/tmp/a note.ogg"], capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), "heard: a note.ogg")
+
+    def test_build_config_wires_it(self):
+        src = open(self.script.__file__, encoding="utf-8").read()
+        self.assertRegex(src, r"\n    apply_voice_note_transcriber\(cfg, args\.moe_home, report")

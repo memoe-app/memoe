@@ -41,20 +41,20 @@ import Testing
         // The owner's case: a new Claude plan signed in on the Mac after the old
         // one ran out; same model. The fold called this `upToDate` and the
         // machine kept answering with the exhausted account.
-        let machine = Self.away("set", kind: "setup_token", provider: "anthropic", model: "claude-sonnet-5")
+        let machine = Self.away("set", kind: "setup_token", provider: "anthropic", model: "claude-sonnet-5-6")
         #expect(AwayBrainFollow.step(here: Self.follows("claude-code-cli", "sonnet", changed: true),
-                                     away: machine) == .sendClaudeToken(model: "claude-sonnet-5"))
+                                     away: machine) == .sendClaudeToken(model: "claude-sonnet-5-6"))
         // The same sign-in already sent: nothing to do.
         #expect(AwayBrainFollow.step(here: Self.follows("claude-code-cli", "sonnet", changed: false),
                                      away: machine) == .upToDate)
-        #expect(AwayBrainFollow.travels(.sendClaudeToken(model: "claude-sonnet-5")))
+        #expect(AwayBrainFollow.travels(.sendClaudeToken(model: "claude-sonnet-5-6")))
     }
 
     @Test("A machine on another kind of brain is given this Mac's Claude sign-in")
     func claudeSignInReplacesAnotherKind() {
         let onKey = Self.away("set", kind: "api_key", provider: "deepseek", model: "deepseek-v4-flash")
         #expect(AwayBrainFollow.step(here: Self.follows("claude-code-cli", "opus", changed: false),
-                                     away: onKey) == .sendClaudeToken(model: "claude-opus-5-5"))
+                                     away: onKey) == .sendClaudeToken(model: "claude-opus-5-6"))
         // No sign-in stored here: still reported, never guessed.
         #expect(AwayBrainFollow.step(here: Self.follows("claude-code-cli", "opus", changed: false, available: false),
                                      away: onKey) == .needsItsOwnToken)
@@ -62,7 +62,7 @@ import Testing
 
     @Test("This Mac's own key follows without being typed again")
     func storedKeyFollows() {
-        let other = Self.away("set", kind: "api_key", provider: "anthropic", model: "claude-sonnet-5")
+        let other = Self.away("set", kind: "api_key", provider: "anthropic", model: "claude-sonnet-5-6")
         #expect(AwayBrainFollow.step(here: Self.follows("deepseek", "deepseek-v4-flash", changed: false),
                                      away: other)
                 == .sendKey(provider: "deepseek", model: "deepseek-v4-flash", baseURL: ""))
@@ -209,35 +209,42 @@ import Testing
                               model: "claude-sonnet-4-6")
         #expect(AwayBrainFollow.step(here: Self.here(AwayBrainFollow.claudePlanProvider, "sonnet"),
                                      away: stale)
-                == .retune(model: "claude-sonnet-5", baseURL: "", assertProvider: nil))
+                == .retune(model: "claude-sonnet-5-6", baseURL: "", assertProvider: nil))
         #expect(AwayBrainFollow.step(here: Self.here(AwayBrainFollow.claudePlanProvider, "opus[1m]"),
                                      away: stale)
-                == .retune(model: "claude-opus-5-5", baseURL: "", assertProvider: nil))
-        // Already there: `sonnet` here and `claude-sonnet-5` there are the same.
+                == .retune(model: "claude-opus-5-6", baseURL: "", assertProvider: nil))
+        // The alias moved (Sonnet 5 → 5.6, 2026-12-22): a machine still on the
+        // old target is brought up, not called current.
+        let lastSonnet = Self.away("set", kind: "setup_token", provider: "anthropic",
+                                   model: "claude-sonnet-5")
+        #expect(AwayBrainFollow.step(here: Self.here(AwayBrainFollow.claudePlanProvider, "sonnet"),
+                                     away: lastSonnet)
+                == .retune(model: "claude-sonnet-5-6", baseURL: "", assertProvider: nil))
+        // Already there: `sonnet` here and `claude-sonnet-5-6` there are the same.
         let current = Self.away("set", kind: "setup_token", provider: "anthropic",
-                                model: "claude-sonnet-5")
+                                model: "claude-sonnet-5-6")
         #expect(AwayBrainFollow.step(here: Self.here(AwayBrainFollow.claudePlanProvider, "sonnet"),
                                      away: current) == .upToDate)
     }
 
     @Test("The machine's Claude: the Mac's tier when it has one, else the current Sonnet")
     func machineModelForAClaudePlan() {
-        #expect(AwayBrainFollow.defaultClaudeModel == "claude-sonnet-5")
-        #expect(AwayBrainFollow.machineModel(forClaudePlan: "sonnet") == "claude-sonnet-5")
-        #expect(AwayBrainFollow.machineModel(forClaudePlan: "Opus") == "claude-opus-5-5")
-        #expect(AwayBrainFollow.machineModel(forClaudePlan: "haiku") == "claude-haiku-4-5-20251001")
-        #expect(AwayBrainFollow.machineModel(forClaudePlan: "sonnet[1m]") == "claude-sonnet-5")
-        #expect(AwayBrainFollow.machineModel(forClaudePlan: "") == "claude-sonnet-5")
+        #expect(AwayBrainFollow.defaultClaudeModel == "claude-sonnet-5-6")
+        #expect(AwayBrainFollow.machineModel(forClaudePlan: "sonnet") == "claude-sonnet-5-6")
+        #expect(AwayBrainFollow.machineModel(forClaudePlan: "Opus") == "claude-opus-5-6")
+        #expect(AwayBrainFollow.machineModel(forClaudePlan: "haiku") == "claude-haiku-5-5")
+        #expect(AwayBrainFollow.machineModel(forClaudePlan: "sonnet[1m]") == "claude-sonnet-5-6")
+        #expect(AwayBrainFollow.machineModel(forClaudePlan: "") == "claude-sonnet-5-6")
         // A full name the person chose is theirs.
         #expect(AwayBrainFollow.machineModel(forClaudePlan: "claude-opus-4-8") == "claude-opus-4-8")
         // Only a Claude plan speaks for the machine's Claude. A Mac on ChatGPT
         // or a DeepSeek key does not — and its model name must never leak in.
         #expect(AwayBrainFollow.machineModel(macProvider: AwayBrainFollow.claudePlanProvider,
-                                             macModel: "opus") == "claude-opus-5-5")
+                                             macModel: "opus") == "claude-opus-5-6")
         #expect(AwayBrainFollow.machineModel(macProvider: AwayBrainFollow.codexProvider,
-                                             macModel: "gpt-5.5") == "claude-sonnet-5")
+                                             macModel: "gpt-5.5") == "claude-sonnet-5-6")
         #expect(AwayBrainFollow.machineModel(macProvider: "deepseek",
-                                             macModel: "deepseek-v4-pro") == "claude-sonnet-5")
+                                             macModel: "deepseek-v4-pro") == "claude-sonnet-5-6")
     }
 
     @Test("Nothing is published when the machine already has exactly this")

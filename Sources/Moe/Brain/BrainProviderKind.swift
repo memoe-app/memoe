@@ -157,13 +157,27 @@ enum BrainProviderKind: String, Codable, CaseIterable, Identifiable {
             let older = ["4-6", "4-5", "4-2025"].contains { m.contains($0) }
             return older ? ["low", "medium", "high", "max"] : ["low", "medium", "high", "xhigh", "max"]
         case .openAI, .codex:
-            // Responses API: `minimal` is rejected; `max` is gpt-5.6 only.
+            // Responses API: `minimal` is rejected. The gpt-6 family differs
+            // by line (developers.openai.com/api/docs/models/<id>, read
+            // 2026-12-22): Terra and Luna take none…max; Astra takes low…max
+            // and lists no `none`; 6.2 Sol rejects `none` and its page lists
+            // no other values, so it is offered the levels every line shares.
+            if m.contains("gpt-6") {
+                if m.contains("terra") || m.contains("luna") {
+                    return ["none", "low", "medium", "high", "xhigh", "max"]
+                }
+                return m.contains("astra") ? ["low", "medium", "high", "xhigh", "max"]
+                                           : ["low", "medium", "high", "xhigh"]
+            }
             return m.contains("gpt-5.6") ? ["none", "low", "medium", "high", "xhigh", "max"]
                                          : ["none", "low", "medium", "high", "xhigh"]
         case .openRouter, .customKey:
             return ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
         case .gemini:
-            // thinkingLevel: Pro takes low/high, the Flash models the four.
+            // thinkingLevel: Gemini 4 (and Helium, its everyday line) takes
+            // low/medium/high (Hermes `GEMINI4_THINKING_LEVELS`); Pro takes
+            // low/high, the 3.x Flash models the four.
+            if m.contains("gemini-4") || m.contains("helium") { return ["low", "medium", "high"] }
             return m.contains("flash") ? ["minimal", "low", "medium", "high"] : ["low", "high"]
         case .deepSeek:
             return ["low", "medium", "high", "max"]
@@ -211,9 +225,10 @@ enum BrainProviderKind: String, Codable, CaseIterable, Identifiable {
             if tail.contains("opus") { return "Smartest, slower" }
             if tail.contains("sonnet") { return "Quick and capable" }
             if tail.contains("haiku") { return "Fastest, cheapest" }
-            if tail.contains("-sol") { return "Newest, largest" }
-            if tail.contains("-terra") { return "Newest, balanced" }
-            if tail.contains("-luna") { return "Newest, fastest" }
+            if tail.contains("-astra") { return "Smartest, slower" }
+            if tail.contains("-sol") { return "Quick and capable" }
+            if tail.contains("-terra") { return "Fast, reads screens" }
+            if tail.contains("-luna") { return "Fastest, cheapest" }
             if tail.contains("codex") { return "Made for code" }
             if tail.contains("nano") { return "Fastest, cheapest" }
             if tail.contains("mini") { return "Fast and cheap" }
@@ -222,7 +237,9 @@ enum BrainProviderKind: String, Codable, CaseIterable, Identifiable {
             if tail.hasPrefix("gpt-4") { return "Older" }
             if tail.contains("flash-lite") { return "Fastest, cheapest" }
             if tail.contains("flash") { return "Fast" }
-            if tail.contains("pro") { return "Smartest" }
+            if tail.contains("pro") || tail.contains("carbon") { return "Smartest" }
+            if tail.contains("neon") { return "Quick and capable" }
+            if tail.contains("helium") { return "Everyday, has a free tier" }
             if tail.contains("non-reasoning") { return "No thinking, fastest" }
             if tail.contains("reasoning") { return "Thinks before answering" }
             if tail.contains("glm") { return "Cheap and capable" }
@@ -263,38 +280,52 @@ enum BrainProviderKind: String, Codable, CaseIterable, Identifiable {
     }
 
     /// Curated ids, most capable first. The user can always type another
-    /// ("Other…"). Sources: `plugins/model-providers/claude-code` fallback
-    /// models and `claude --help` aliases; `hermes_cli/models.py`
-    /// _PROVIDER_MODELS; `hermes_cli/codex_models.py`.
+    /// ("Other…"). Checked against each vendor's own model page on
+    /// 2026-12-22 — platform.claude.com/docs/en/about-claude/models/overview,
+    /// learn.chatgpt.com/docs/models, developers.openai.com/api/docs/models,
+    /// aistudio.google.com/docs/models, docs.grok.com/docs/models,
+    /// api-docs.deepseek.com/quick_start/pricing, openrouter.ai — and
+    /// nothing a vendor lists as retired, shut down or deprecated is offered.
     var curatedModels: [String] {
         switch self {
+        // Claude Code's own aliases (code.claude.com/docs/en/model-config):
+        // each follows the newest model of its line, so this list needs no
+        // bump when a model ships.
         case .claudeCode:
             return ["opus", "sonnet", "haiku", "fable"]
-        // No gpt-5.3-codex: Hermes's list still carries it, and the ChatGPT
-        // backend refuses it — "HTTP 400: The 'gpt-5.3-codex' model is not
-        // supported when using Codex with a ChatGPT account", measured on the
-        // owner's Mac 2026-09-09. A button that can only fail is not a
-        // choice; "Other…" still takes any name.
+        // Only what Codex serves on a ChatGPT sign-in. Retired there: gpt-5.5
+        // (2026-10-14), gpt-5.4 and gpt-5.4-mini (2026-08-31), gpt-5.3-codex;
+        // gpt-5.6-sol/-terra left the picker 2026-12-02 and their threads move
+        // to gpt-6.2-sol/gpt-6.1-terra on 2026-12-23 (learn.chatgpt.com/docs/
+        // models, read 2026-12-22). A button that can only fail is not a
+        // choice. The account's own catalogue (`--codex-models`) is what the
+        // pane shows when it can be read; this is the fallback.
         case .codex:
-            return ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini"]
+            return ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"]
+        // No haiku-4-5, sonnet-4-6 or opus-4-8: a generation behind, and Opus
+        // 4.5 / Sonnet 4.5 are deprecated or retired. Opus 5.5 stays for an
+        // organisation that cannot meet Opus 5.6's data-retention rule.
         case .anthropic:
-            return ["claude-opus-5-5", "claude-sonnet-5", "claude-fable-5", "claude-opus-4-8",
-                    "claude-sonnet-4-6", "claude-haiku-4-5-20251001"]
+            return ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5",
+                    "claude-opus-5-5"]
+        // gpt-4o, gpt-4.1 (shut down 2027-01-14) and gpt-5.4-nano (2027-04-01)
+        // are deprecated (developers.openai.com/api/docs/deprecations).
         case .openAI:
-            return ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini",
-                    "gpt-5.4-nano", "gpt-4.1", "gpt-4o"]
+            return ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.5"]
         case .openRouter:
-            return ["anthropic/claude-sonnet-4.5", "anthropic/claude-opus-4.5", "openai/gpt-5.5",
-                    "google/gemini-3.1-pro-preview", "z-ai/glm-5.2", "deepseek/deepseek-v4-pro"]
+            return ["anthropic/claude-sonnet-5.6", "anthropic/claude-opus-5.6", "openai/gpt-6.2-sol",
+                    "google/gemini-4-carbon", "z-ai/glm-5.4", "deepseek/deepseek-v4-pro"]
+        // gemini-3-pro-preview and gemini-3.1-flash-lite-preview are shut down;
+        // gemini-3.1-pro-preview is a generation behind Gemini 4.
         case .gemini:
-            return ["gemini-3.1-pro-preview", "gemini-3-pro-preview", "gemini-3.6-flash",
-                    "gemini-3.1-flash-lite-preview"]
-        // Straight from Hermes's own table (`hermes_cli/models.py`
-        // _PROVIDER_MODELS), not retyped from a vendor page.
+            return ["gemini-4-carbon", "gemini-4-neon", "gemini-helium", "gemini-3.8-flash",
+                    "gemini-3.5-flash-lite"]
+        // `deepseek-flash` is the current id; `deepseek-v4-flash` is a legacy
+        // name DeepSeek still accepts and serves on the same model.
         case .deepSeek:
-            return ["deepseek-v4-pro", "deepseek-v4-flash"]
+            return ["deepseek-v4-pro", "deepseek-flash"]
         case .xai:
-            return ["grok-4.6", "grok-4.5", "grok-4.3",
+            return ["grok-4.7", "grok-4.6", "grok-4.3",
                     "grok-4.20-0309-reasoning", "grok-4.20-0309-non-reasoning"]
         case .customKey, .lmStudio, .local:
             return []
@@ -306,16 +337,24 @@ enum BrainProviderKind: String, Codable, CaseIterable, Identifiable {
         // Sonnet, not Opus: a new person should not burn through their plan
         // on day one (docs/DEFAULTS.md row 2, decided 2026-09-15).
         case .claudeCode: return "sonnet"
-        // Not gpt-5.5: OpenAI retires it from ChatGPT and Codex on every plan
-        // on 2026-10-14 (learn.chatgpt.com/docs/pricing, read 2026-09-24).
-        // The API keeps it, so `.openAI` below is unaffected.
-        case .codex:      return "gpt-5.6-sol"
-        case .anthropic:  return "claude-sonnet-5"
-        case .openAI:     return "gpt-5.5"
-        case .openRouter: return "anthropic/claude-sonnet-4.5"
-        case .gemini:     return "gemini-3.1-pro-preview"
+        // OpenAI's named replacement for gpt-5.5 on Plus, Pro, Business,
+        // Enterprise and Edu (learn.chatgpt.com/docs/models, read
+        // 2026-12-22). Only a preference: `BrainSettings.startingModel`
+        // takes the account's own first model when it does not offer this
+        // one — Free and Go are offered gpt-6-luna.
+        case .codex:      return "gpt-6.2-sol"
+        // The middle of each line, for DEFAULTS row 2's reason.
+        case .anthropic:  return "claude-sonnet-5-6"
+        case .openAI:     return "gpt-6.2-sol"
+        case .openRouter: return "anthropic/claude-sonnet-5.6"
+        // Helium, not Carbon or Neon: onboarding's "Start free" promises a
+        // Gemini key is free up to Google's daily allowance, and Helium is the
+        // current model the free tier serves — Carbon and Neon are paid only
+        // (aistudio.google.com/docs/pricing, read 2026-12-22). The 3.1 Pro
+        // preview this replaced was paid only too.
+        case .gemini:     return "gemini-helium"
         case .deepSeek:   return "deepseek-v4-pro"
-        case .xai:        return "grok-4.6"
+        case .xai:        return "grok-4.7"
         case .customKey, .lmStudio, .local: return ""
         }
     }

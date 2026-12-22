@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(AppKit)
+import AppKit
+#endif
 
 /// Everyday English words, used to keep the vocabulary from ever rewriting
 /// one. A Contacts card called "Will Bank" or a slip that turned "mark"
@@ -13,14 +16,19 @@ import Foundation
 public struct CommonWords: Sendable {
 
     public let words: Set<String>
+    /// Whether to also ask macOS's spell checker (`SpellingWords`). Only
+    /// `system` does; a list built in a test stays exactly that list.
+    public let asksSpelling: Bool
 
-    public init(_ words: Set<String>) {
+    public init(_ words: Set<String>, asksSpelling: Bool = false) {
         self.words = words.union(CommonWords.builtIn)
+        self.asksSpelling = asksSpelling
     }
 
     /// Whether `word` (any casing) is an everyday word.
     public func contains(_ word: String) -> Bool {
-        words.contains(word.lowercased())
+        let w = word.lowercased()
+        return words.contains(w) || (asksSpelling && SpellingWords.known(w))
     }
 
     /// Whether `word` is an everyday word or an ordinary inflection of one:
@@ -33,7 +41,7 @@ public struct CommonWords: Sendable {
     /// way the guard always has.
     public func containsInflected(_ word: String) -> Bool {
         let w = word.lowercased()
-        if words.contains(w) { return true }
+        if contains(w) { return true }
         return Self.bases(of: w).contains { words.contains($0) }
     }
 
@@ -67,8 +75,16 @@ public struct CommonWords: Sendable {
 
     public static let basic = CommonWords([])
 
-    /// The system dictionary, read once. About 200k words; ~40 ms.
-    public static let system = CommonWords(load(path: "/usr/share/dict/words"))
+    /// The system dictionary, read once (about 200k words; ~40 ms), and
+    /// macOS's spell checker for the words that list is too old to have.
+    /// `/usr/share/dict/words` is Webster's 1934 list: no "email", "app",
+    /// "website" or "wifi". So on 2026-12-17, 12-19 and 12-20 the owner said
+    /// "email" and got a company's name from Moe's memory, one sound away,
+    /// because "email" read as a mangled non-word, which is
+    /// what the boost is allowed to fix. The spell checker, asked in lower
+    /// case, knows those words and still does not know "asia", "adal",
+    /// "quilan" or that company's name, so names keep their way in (measured 2026-12-20).
+    public static let system = CommonWords(load(path: "/usr/share/dict/words"), asksSpelling: true)
 
     static func load(path: String) -> Set<String> {
         guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return [] }
@@ -100,4 +116,30 @@ public struct CommonWords: Sendable {
         "january", "february", "march", "april", "may", "june", "july", "august",
         "september", "october", "november", "december",
     ]
+}
+
+/// Lower-case words macOS's spell checker accepts in English, remembered once
+/// asked. About 0.075 ms a word, measured; a voice turn asks a handful.
+/// NSSpellChecker is not documented as thread-safe and the boost runs off the
+/// main thread, so every question goes through one lock.
+public enum SpellingWords {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var memo: [String: Bool] = [:]
+
+    public static func known(_ lowercased: String) -> Bool {
+        guard lowercased.count > 1, lowercased.allSatisfy({ $0.isLetter || $0 == "'" }) else { return false }
+        lock.lock(); defer { lock.unlock() }
+        if let hit = memo[lowercased] { return hit }
+        #if canImport(AppKit)
+        let checker = NSSpellChecker.shared
+        let miss = checker.checkSpelling(of: lowercased, startingAt: 0, language: "en", wrap: false,
+                                         inSpellDocumentWithTag: 0, wordCount: nil)
+        let ok = miss.location == NSNotFound
+        #else
+        let ok = false
+        #endif
+        if memo.count > 5000 { memo.removeAll() }
+        memo[lowercased] = ok
+        return ok
+    }
 }
