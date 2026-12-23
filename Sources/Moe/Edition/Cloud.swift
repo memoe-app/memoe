@@ -186,7 +186,7 @@ protocol MeetingShareCourier: Sendable {
     /// One share to one person. `id` is minted by the caller, once per
     /// share: the edge treats a repeat of it as the same share.
     func share(id: String, recipient: String, senderName: String, sealed: Data, keyText: String,
-               days: Int) async throws -> (id: String, expiresAt: Date?)
+               days: Int, pdf: Data?) async throws -> (id: String, expiresAt: Date?)
     /// "Stop sharing". True when there was a live share to stop.
     func stop(_ id: String) async throws -> Bool
     /// Memoe has a BAA with this account (docs/HIPAA.md). Nil when it could

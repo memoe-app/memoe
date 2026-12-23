@@ -29,7 +29,7 @@ struct MeetingSharerConductorTests {
         var baaDelay: Duration = .zero
 
         func share(id: String, recipient: String, senderName: String, sealed: Data, keyText: String,
-                   days: Int) async throws -> (id: String, expiresAt: Date?) {
+                   days: Int, pdf: Data?) async throws -> (id: String, expiresAt: Date?) {
             lock.lock(); _tried.append(id); lock.unlock()
             if let refuse { throw refuse }
             if refuseTo.contains(recipient) { throw MeetingShareRefusedForTest() }

@@ -61,6 +61,11 @@ struct MeetingShareSheet: View {
     @State private var found: [ShareRecipient] = []
     /// Why a person could not be shared with, by address, after a try.
     @State private var notShared: [String: String] = [:]
+    /// Who the last Share reached, each with what they got: the
+    /// confirmation shows them until Done.
+    @State private var sent: [(ShareRecipient, ShareContentLevel)] = []
+    /// Rules that Share made ("Every time"), for the confirmation to say.
+    @State private var madeRules = 0
 
     private var folder: URL { URL(fileURLWithPath: record.folder, isDirectory: true) }
     private var suggestions: [ShareRecipient] { MeetingSharing.suggestions(for: record) }
@@ -86,6 +91,90 @@ struct MeetingShareSheet: View {
     }
 
     var body: some View {
+        if sent.isEmpty { form } else { confirmation }
+    }
+
+    // MARK: The confirmation, until Done
+
+    /// What Share did, kept on screen until Done: who, at which address,
+    /// what they got, and how it reached them.
+    private var confirmation: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.cosy) {
+            HStack(spacing: Theme.Space.small) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(Theme.good)
+                    .accessibilityHidden(true)
+                Text(sent.count == 1 ? "Notes sent" : "Notes sent to \(sent.count) people")
+                    .font(Theme.Typo.heading(20))
+                    .foregroundStyle(Theme.ink)
+            }
+            Text(MeetingListing.title(record))
+                .font(Theme.Typo.ui(12))
+                .foregroundStyle(Theme.ink3)
+            VStack(alignment: .leading, spacing: Theme.Space.snug) {
+                ForEach(sent, id: \.0.address) { person, level in
+                    HStack(alignment: .firstTextBaseline, spacing: Theme.Space.small) {
+                        Image(systemName: "envelope").foregroundStyle(Theme.ink3).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(person.name ?? person.address)
+                                .font(Theme.Typo.ui(13, weight: .medium)).foregroundStyle(Theme.ink)
+                            Text(person.name == nil ? level.label : "\(person.address) · \(level.label)")
+                                .font(Theme.Typo.ui(11)).foregroundStyle(Theme.ink3)
+                        }
+                    }
+                }
+            }
+            Text(ShareConfirmation.text(people: sent.count, rules: madeRules))
+                .font(Theme.Typo.prose(12))
+                .foregroundStyle(Theme.ink3)
+                .fixedSize(horizontal: false, vertical: true)
+            if let left = leftOver, !left.isEmpty {
+                Text(left).font(Theme.Typo.prose(12)).foregroundStyle(Theme.bad)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                PaneButton(title: "See what they got") { preview() }
+                Spacer()
+                if leftOver != nil {
+                    PaneButton(title: "Try the others again") { sent = []; phase = .idle }
+                }
+                PaneButton(title: "Done", prominent: true, action: close)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(Theme.Space.wide)
+        .frame(width: 460)
+        .background(Theme.raised)
+    }
+
+    /// Who could not be shared with, when some could: said under the list.
+    private var leftOver: String? {
+        if case .failed(let why) = phase { return why }
+        return nil
+    }
+
+    /// The PDF the first person got, opened in Preview from a temporary
+    /// file: exactly what was attached, drawn again from the same notes.
+    private func preview() {
+        guard let (_, level) = sent.first else { return }
+        let transcript: String? = level == .full
+            ? (try? String(contentsOf: folder.appendingPathComponent(TranscriptFile.safeName(record.transcriptFile)),
+                           encoding: .utf8))
+            : nil
+        guard let doc = ShareDocument.render(record, level: level, from: MeetingSession.ownerName() ?? "",
+                                             transcript: transcript),
+              let pdf = ShareDocumentPDF.render(doc) else { return }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("memoe-shared-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(ShareDocumentPDF.fileName(doc.title))
+        guard (try? pdf.write(to: url, options: .atomic)) != nil else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    // MARK: The form
+
+    private var form: some View {
         VStack(alignment: .leading, spacing: Theme.Space.cosy) {
             VStack(alignment: .leading, spacing: Theme.Space.tight) {
                 Text("Share this meeting")
@@ -260,9 +349,7 @@ struct MeetingShareSheet: View {
         case .failed(let why): return why
         case .done(let line): return line
         default:
-            let each = people.count > 1 ? "Each person gets their own email with their own private link. " : "They get an email with a private link to the notes. "
-            return each + "A link stops working after \(MeetingSharing.days) days, or as soon as you stop "
-                + "sharing it. The recording is never shared."
+            return ShareConfirmation.before(people: people.count)
         }
     }
 
@@ -343,10 +430,12 @@ struct MeetingShareSheet: View {
             for (p, f) in failed { notShared[p.address] = f.sentence }
             let line = ShareResults.line(shared: shared.map(\.display), failed: failed.count)
             if !shared.isEmpty { onShared() }
+            madeRules = made.count
+            // Stays on screen until Done: who got it, at which address, and
+            // what they got. Nothing closes by itself.
+            sent = shared.map { ($0, levels[$0.address] ?? content) }
             if failed.isEmpty {
-                phase = .done(line + " " + (shared.count == 1 ? "They will get an email now." : "Each will get an email now."))
-                try? await Task.sleep(for: .seconds(1.4))
-                close()
+                phase = .done(line)
             } else {
                 phase = .failed(line + (line.hasSuffix(".") ? " " : ". ") + failed[0].1.sentence)
             }
@@ -382,6 +471,7 @@ struct MeetingSharedWith: View {
                             if r.isLive() {
                                 PaneButton(title: stopping.contains(r.id) ? "Stopping…" : "Stop sharing") { stop(r) }
                                     .disabled(stopping.contains(r.id))
+                                    .help("Takes the notes out of their Memoe. The email they got can't be taken back.")
                             }
                         }
                     }
@@ -399,12 +489,9 @@ struct MeetingSharedWith: View {
         let f = DateFormatter()
         f.dateStyle = .medium
         f.timeStyle = .none
-        var parts = [r.content.label]
-        if let stopped = r.revokedAt {
-            parts.append("stopped \(f.string(from: stopped))")
-        } else if let until = r.expiresAt {
-            parts.append(until > Date() ? "until \(f.string(from: until))" : "ran out \(f.string(from: until))")
-        }
+        var parts = [r.recipient.name == nil ? nil : r.recipient.address, r.content.label,
+                     "sent \(f.string(from: r.sentAt))"].compactMap { $0 }
+        if let stopped = r.revokedAt { parts.append("stopped \(f.string(from: stopped))") }
         if r.rule != nil { parts.append("by a rule") }
         return parts.joined(separator: " · ")
     }

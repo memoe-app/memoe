@@ -1,3 +1,4 @@
+import CoreGraphics
 import CryptoKit
 import Foundation
 import Testing
@@ -380,5 +381,59 @@ struct MeetingSharingTests {
         #expect(ShareResults.line(shared: ["a", "b", "c"], failed: 0) == "Shared with 3 people.")
         #expect(ShareResults.line(shared: ["a", "b", "c"], failed: 1) == "Shared with 3 · 1 could not be shared")
         #expect(ShareResults.line(shared: [], failed: 2) == "None of the 2 could be shared.")
+    }
+}
+
+// MARK: - The notes as a PDF, and the confirmation (2026-12-22)
+
+@Suite struct ShareDocumentPDFTests {
+    private func doc(lines: Int = 3) -> ShareDocument {
+        ShareDocument(title: "Weekly sync", when: "Thursday", from: "Eli", sections: [
+            .init(heading: "Summary", lines: ["We agreed the plan."], list: false),
+            .init(heading: "Transcript", lines: (0..<lines).map { "Line \($0) of what was said in the meeting." },
+                  list: false),
+        ])
+    }
+
+    private func pages(_ data: Data) -> Int {
+        CGPDFDocument(CGDataProvider(data: data as CFData)!)?.numberOfPages ?? 0
+    }
+
+    @Test func thePDFOpensAsOnePage() throws {
+        let data = try #require(ShareDocumentPDF.render(doc()))
+        #expect(data.starts(with: Data("%PDF-".utf8)))
+        #expect(pages(data) == 1)
+    }
+
+    @Test func aLongTranscriptRunsOntoMorePagesAndEnds() throws {
+        let data = try #require(ShareDocumentPDF.render(doc(lines: 600)))
+        #expect(pages(data) > 5 && pages(data) < 60)
+    }
+
+    @Test func thePDFIsSealedUnderTheShareKeyWithItsOwnLabel() throws {
+        let sealed = try SealedShare.seal(doc())
+        let pdf = try #require(ShareDocumentPDF.render(doc()))
+        let box = try #require(try sealed.sealPDF(pdf))
+        let opened = try AES.GCM.open(try AES.GCM.SealedBox(combined: box), using: SymmetricKey(data: sealed.key),
+                                      authenticating: SealedShare.pdfAssociatedData)
+        #expect(opened == pdf)
+        // Not under the notes' label: one cannot pass for the other.
+        #expect(throws: (any Error).self) { try SealedShare.open(box, key: sealed.key) }
+        #expect(try sealed.sealPDF(Data(count: SealedShare.maxPDFBytes + 1)) == nil)
+    }
+
+    @Test func theFileNameMatchesTheEdges() {
+        // The server names the attachment the same way.
+        #expect(ShareDocumentPDF.fileName("Q4 / plan: <draft>") == "Q4 plan draft.pdf")
+        #expect(ShareDocumentPDF.fileName("...") == "Meeting notes.pdf")
+    }
+
+    @Test func theWordsSayTheNotesAreInTheEmailAndCannotBeTakenBack() {
+        #expect(ShareConfirmation.before(people: 1).contains("can't be taken back"))
+        #expect(ShareConfirmation.before(people: 2).hasPrefix("Each person"))
+        #expect(!ShareConfirmation.before(people: 1).contains("link"))
+        #expect(ShareConfirmation.text(people: 1, rules: 0).contains("PDF attached"))
+        #expect(!ShareConfirmation.text(people: 1, rules: 0).contains("Settings"))
+        #expect(ShareConfirmation.text(people: 1, rules: 1).contains("Settings › Meeting Capture › Sharing"))
     }
 }

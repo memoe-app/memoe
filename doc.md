@@ -3249,8 +3249,7 @@ meeting's invite, people you have shared with before, and your contacts if
 Memoe may read them. Add as many people as you like — press Return or type
 a comma after each, or paste a list — and **Everyone from the invite** adds
 everyone the meeting's invite lists except you. Each person gets their own
-email with their own private link, so stopping one person's share leaves the
-others'. Choose **What they get**:
+email. Choose **What they get**:
 
 - **Summary**
 - **Summary and next steps** (the default): the summary, your next steps,
@@ -3258,19 +3257,19 @@ others'. Choose **What they get**:
 - **Full notes and transcript**
 
 The recording itself is never shared. Press **Share** (**Share with 3**
-for three people) and it goes at once. The sheet then says how it went —
-*Shared with 3 · 1 could not be shared* — and anyone it could not reach
-stays in the list, marked, so you can press Share again.
+for three people) and it goes at once. The sheet then shows **Notes sent**:
+each person it went to, at which address, and what they got. It stays open
+until you press **Done**. **See what they got** opens the same PDF they
+received. If someone could not be reached, the sheet says so, and **Try the
+others again** goes back with them still in the list, marked.
 
-**What they receive.** An email from Memoe saying you shared meeting notes,
-with a button, **Open the notes**. Nothing about the meeting is in the email
-itself, not even its title. The notes are on a private page that only the
-link opens, and they appear when the reader presses **Show the notes**:
-they are stored encrypted, and the key that unlocks them is only in the
-link. Replying to the email reaches you. The link stops working after 30
-days, or as soon as you stop sharing. Every such email has a **Stop these
-emails** link: whoever uses it gets no more shared notes by email from
-anyone using Memoe. You are still told the meeting was shared.
+**What they receive.** An email from Memoe whose subject names you and the
+meeting. The email is a short preview: the meeting's title, when it was,
+the summary, and what else is in the notes. The full notes, at the level
+you chose, are in a PDF attached to it. Replying to the email reaches you. Once an email is sent it can't
+be taken back. Every such email has a **Stop these emails** link: whoever
+uses it gets no more shared notes by email from anyone using Memoe. You are
+still told the meeting was shared.
 
 **When they use Memoe too.** If the address belongs to someone with a
 Memoe account, the notes also arrive in their Memoe, under Meetings ›
@@ -3310,8 +3309,9 @@ are. Opening the share sheet from there keeps each person at the level
 their rule shares; a paused rule adds nobody.
 
 **Shared with.** Under a meeting's title, *Shared with* lists everyone it
-went to, what they got and until when. **Stop sharing** ends the link at
-once: the page then says the share has ended.
+went to, at which address, what they got and when. **Stop sharing** takes
+the notes out of their Memoe if they use it; the email they got stays
+theirs.
 
 **Your rules.** Settings › Meeting Capture › **Sharing** lists every rule.
 **Add a rule…** makes one for **Meetings with someone**, **Meetings with a
@@ -3327,8 +3327,8 @@ time a person shares with you, it is a request that shows the name they
 gave and the address their Memoe account signs in with: **Accept** (what
 they share comes straight in from now on), **Decline** or **Block**. A
 request comes with the usual email, so Decline takes the share out of
-Memoe but the link in that email still opens the notes until it runs out
-or they stop sharing; Block also stops their emails from then on. Open an
+Memoe but the notes in that email stay; Block also stops their emails from
+then on. Open an
 accepted share to read the notes. They are read on your Mac and not kept
 on it, so a share that was stopped or ran out simply disappears.
 
@@ -6871,6 +6871,9 @@ says exactly what leaves your browser.
 - **unreleased (2026-12-07)** — Meetings: a second look when the meeting ends. Before the recording is deleted, Moe reads each side of the call again in one pass (the live words stay wherever that pass comes back short), regroups the voices with a slower offline model fetched quietly in the background (about 22 MB, never on a metered connection; the live grouping stays when it is absent, on macOS 14, or fails), splits a voice two people shared where the call showed who was talking, joins two voices the call shows were one person, and moves a single line to whoever the call plainly showed saying it. Unclear stays unnamed.
 - **unreleased (2026-12-07)** — Meetings: speaker names come from the call itself. While a Meet or Teams call in Chrome, or a Zoom or Teams app meeting, records, Moe reads the call window's participants and its speaking highlight (Accessibility, read only) into the meeting's folder, and at the end names each voice the call showed as one person for most of its time — ahead of the voice book, the transcript and the invite, behind only your own choice. On the 2026-12-07 stand-up this took the share of words with the right name from 29 % to 98 %.
 - **unreleased (2026-12-07)** — Meeting transcripts: your own name and names read from invite email addresses are given to the transcription and the readable copy; three-letter names are kept (under FluidAudio's short-term taper); a remembered voice is used only when the invite lists them too; the guard against a name replacing an everyday word now knows inflected forms ("calls", "closing") and lets a word give way only to a name with the same Metaphone key. `scripts/meeting-eval.py` scores attribution and key terms against a private local corpus (docs/MEETING-ACCURACY.md).
+- **unreleased (2026-12-23)** — The share email is a preview — title, date, the summary cut near 600 characters, and *Also in the PDF:* with each other part named and counted — and the attached PDF is the notes. A share with no PDF (a Mac before 0.3.32, or a PDF over 2 MB) still carries the full notes in the email.
+- **unreleased (2026-12-23)** — Every email Memoe sends now looks like Memoe: warm paper and cream card from the site's colours, the app icon and the name at the top, and *Memoe · memoe.app* at the foot (it said moebot.app). The share page and the edge's small pages say memoe.app too. Share mail drops the repeated *Shared by* line.
+- **unreleased (2026-12-22)** — Sharing a meeting now emails the notes themselves, formatted in the email, with a PDF of them attached, instead of a link to a page on the admin host. The server opens the stored ciphertext in memory with the key it already held for the request; the Mac sends the PDF sealed under the same key with its own label (`memoe.meeting-share.pdf.v1`, at most 2 MB). An account with a BAA still gets the content-free link mail while share mail is on Resend. The share sheet now stays on **Notes sent** — who, at which address, what they got, **See what they got**, **Done** — instead of closing after 1.4 s; *Shared with* shows the address and the day sent; Stop sharing now only takes the notes out of the recipient's Memoe. Shared notes name the sender where they said "You" (next steps, *Asked of*, the transcript's speaker), since someone else reads them.
 - **unreleased (2026-12-05)** — Sharing, after review: the countdown now runs only while the notes panel is open on screen, holding while it is folded, the screen is locked or the display asleep, and carrying on where it stopped. Shares that match while you are signed out wait on the meeting's page; that page's share sheet keeps each person's own level and skips paused rules. Pressing Share again after a failure is the same share (one email). Edge: a link that was mailed is never ended by the sweep; the sweep runs even when the retention pass fails; no refusal by how many shares an address got from everybody — mail from strangers to a busy address is held instead; the daily count is taken under a per-account lock; the edge says at boot when `MOE_EDGE_SHARE_HASH_KEY` is missing, and docs/KEYS.md §5 says never to rotate it.
 - **unreleased (2026-12-04)** — Sharing a meeting with several people at once: add any number of people, or **Everyone from the invite**; each gets their own link, and *Every time* makes a rule for each. The countdown names two people and counts the rest; Edit opens the sheet with everyone. Closing the notes panel, starting another meeting or another meeting ending no longer lets a countdown send unseen: the shares wait on the meeting's page (*Not shared yet*). Sleep restarts the countdown. Share emails have **Stop these emails**; the notes page shows the notes only after **Show the notes**; requests under Shared with me show the sender's account address. Limits of 5 a day to one person and 20 a day to one address. Edge: shares are ended, never deleted; addresses kept as an HMAC under `MOE_EDGE_SHARE_HASH_KEY`; share mail only over SES; an hourly sweep; Mac-minted share ids.
 - **unreleased (2026-12-04)** — Meetings shared with you by someone using Memoe arrive under Meetings › Shared with me: Accept, Decline or Block the first one from each person, then read their notes on your Mac. Settings › Meeting Capture › Sharing › Shares sent to my address: Open in Memoe or Email only. The person sharing is never told whether you use Memoe.

@@ -423,11 +423,16 @@ public struct ShareDocument: Codable, Equatable, Sendable {
         // asked of the sender is theirs to decide, so it goes out only with
         // everything, and what nobody took the same.
         let steps = NextSteps(notes)
+        // Written for someone else to read: "You" would read as them. The
+        // sender's own lines carry the sender's name; "You" only when there
+        // is no name to use.
+        let me = from.trimmingCharacters(in: .whitespaces)
+        let mine = me.isEmpty ? "You" : me
         let named = steps.others.filter { $0.who != NextSteps.nobody }
         let unclaimed = steps.others.first { $0.who == NextSteps.nobody }?.steps.map(\.text) ?? []
         if level.rank >= ShareContentLevel.summaryAndActions.rank {
             if !steps.yours.isEmpty {
-                sections.append(Section(heading: "Next steps", lines: steps.yours.map { "You: \($0.text)" }, list: true))
+                sections.append(Section(heading: "Next steps", lines: steps.yours.map { "\(mine): \($0.text)" }, list: true))
             }
             if !named.isEmpty {
                 sections.append(Section(heading: steps.yours.isEmpty ? "Next steps" : "Everyone else",
@@ -440,7 +445,7 @@ public struct ShareDocument: Codable, Equatable, Sendable {
         }
         if level == .full {
             if !steps.asked.isEmpty {
-                sections.append(Section(heading: "Asked of you", lines: steps.asked.map(\.text), list: true))
+                sections.append(Section(heading: me.isEmpty ? "Asked of you" : "Asked of \(me)", lines: steps.asked.map(\.text), list: true))
             }
             if !unclaimed.isEmpty {
                 sections.append(Section(heading: "Nobody took these", lines: unclaimed, list: true))
@@ -455,11 +460,20 @@ public struct ShareDocument: Codable, Equatable, Sendable {
             if let transcript, !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let paragraphs = transcript.components(separatedBy: "\n")
                     .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                    .map { me.isEmpty ? $0 : Self.namingSender($0, me) }
                 sections.append(Section(heading: "Transcript", lines: paragraphs, list: false))
             }
         }
         return ShareDocument(title: notes.title, when: "\(f.string(from: record.startedAt)) · \(minutes) min",
                              from: from, sections: sections)
+    }
+
+    /// A transcript line's speaker "You" (`[00:01:02] You: …`) as the
+    /// sender's name; any other line as it is.
+    static func namingSender(_ line: String, _ name: String) -> String {
+        guard let r = line.range(of: #"^(\[[0-9:]+\] )?You:"#, options: .regularExpression) else { return line }
+        let stamp = line[r].dropLast("You:".count)
+        return stamp + name + ":" + line[r.upperBound...]
     }
 
     public func json() throws -> Data {
@@ -502,6 +516,21 @@ public struct SealedShare: Equatable, Sendable {
     public init(key: Data, sealed: Data) {
         self.key = key
         self.sealed = sealed
+    }
+
+    /// Bound into the PDF's seal (`meeting_shares.PDF_ASSOCIATED_DATA`), so
+    /// the notes' ciphertext cannot pass for the PDF, or the PDF for them.
+    public static let pdfAssociatedData = Data("memoe.meeting-share.pdf.v1".utf8)
+    /// The edge attaches no bigger PDF (`meeting_shares.MAX_PDF`).
+    public static let maxPDFBytes = 2 * 1024 * 1024
+
+    /// The notes as a PDF, sealed under this share's key, for the email to
+    /// carry as an attachment. Nil when the PDF is too big to go.
+    public func sealPDF(_ pdf: Data) throws -> Data? {
+        guard pdf.count <= Self.maxPDFBytes else { return nil }
+        let box = try AES.GCM.seal(pdf, using: SymmetricKey(data: key), nonce: AES.GCM.Nonce(),
+                                   authenticating: Self.pdfAssociatedData)
+        return box.combined
     }
 
     /// The key as it goes after `#`: base64url, no padding.
@@ -821,6 +850,30 @@ public struct ShareRecipientList: Equatable, Sendable {
 /// What the share sheet says once it has tried everybody. Every failure
 /// here is the Mac's or the edge's — never anything about who the address
 /// belongs to, which the edge never says.
+/// The share sheet's words before Share and after it (the owner,
+/// 2026-12-22: what happens, and who got what, said plainly and kept on
+/// screen). The notes are in the email itself, with a PDF of them.
+public enum ShareConfirmation {
+    /// Under the form, before Share.
+    public static func before(people: Int) -> String {
+        (people > 1 ? "Each person gets their own email" : "They get an email")
+            + " with the notes written in it and a PDF of them attached. Once it is sent it can't be "
+            + "taken back. The recording is never shared."
+    }
+
+    /// Under the list of who got it, after Share.
+    public static func text(people: Int, rules: Int) -> String {
+        var out = (people > 1 ? "Each of them got an email" : "They got an email")
+            + " with the notes in it and a PDF attached. Someone who uses Memoe may get them in Memoe "
+            + "instead."
+        if rules > 0 {
+            out += " They will get the notes after every matching meeting from now on. Change that in Settings › "
+                + "Meeting Capture › Sharing."
+        }
+        return out
+    }
+}
+
 public enum ShareResults {
     public static func line(shared: [String], failed: Int) -> String {
         if failed == 0 {

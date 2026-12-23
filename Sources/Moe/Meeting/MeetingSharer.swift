@@ -98,6 +98,9 @@ enum MeetingSharing {
         guard sealed.sealed.count <= SealedShare.maxBytes else {
             return .failure(ShareFailure("This meeting is too long to share with its transcript. Share the notes without it."))
         }
+        // The same notes as a PDF, attached to the email. One that cannot be
+        // drawn or is too big costs the attachment, never the share.
+        let pdf = ShareDocumentPDF.render(document).flatMap { try? sealed.sealPDF($0) }
         // The id is minted once and written down before the request goes:
         // the edge treats the same id as the same share, so a request whose
         // answer was lost -- retried, or Share pressed again -- reuses it and
@@ -117,7 +120,8 @@ enum MeetingSharing {
         }
         do {
             let sent = try await courier.share(id: shareID, recipient: recipient.address, senderName: from,
-                                               sealed: sealed.sealed, keyText: sealed.keyText, days: days)
+                                               sealed: sealed.sealed, keyText: sealed.keyText, days: days,
+                                               pdf: pdf)
             let receipt = ShareReceipt(id: sent.id, recipient: recipient, content: content, sentAt: Date(),
                                        expiresAt: sent.expiresAt, rule: rule)
             do { try ShareReceipts.finish(receipt, in: folder) } catch {
@@ -140,7 +144,7 @@ enum MeetingSharing {
             Log.write("share: stopped sharing \(folder.lastPathComponent) (\(receipt.id))")
             return nil
         } catch {
-            return "Memoe's server could not be reached, so the link still works. Try again in a moment."
+            return "Memoe's server could not be reached, so they still have the notes in Memoe. Try again in a moment."
         }
     }
 

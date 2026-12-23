@@ -177,11 +177,17 @@ private func item(_ who: String, _ what: String, _ when: String = "",
         let headings = doc.sections.map(\.heading)
         #expect(Array(headings.prefix(3)) == ["Summary", "Next steps", "Everyone else"])
         #expect(doc.sections[1].lines.count == 7)                       // all of his, ranked
-        #expect(doc.sections[1].lines.first == "You: Send the pricing sheet to Omar — by Friday")
+        // Read by someone else: the sender's own lines carry the sender's name.
+        #expect(doc.sections[1].lines.first == "Me: Send the pricing sheet to Omar — by Friday")
         #expect(doc.sections[2].lines.first == "Priya: Rebook the venue — by Monday; Call the caterer (asked, not agreed)")
-        #expect(headings.contains("Asked of you") && headings.contains("Nobody took these"))
+        #expect(headings.contains("Asked of Me") && headings.contains("Nobody took these"))
+        let nameless = try #require(ShareDocument.render(record, level: .full, from: ""))
+        #expect(nameless.sections[1].lines.first == "You: Send the pricing sheet to Omar — by Friday")
+        #expect(ShareDocument.namingSender("[00:00:03] You: Shall we?", "Sam") == "[00:00:03] Sam: Shall we?")
+        #expect(ShareDocument.namingSender("You: hi", "Sam") == "Sam: hi")
+        #expect(ShareDocument.namingSender("[00:00:09] Speaker 1: You: no", "Sam") == "[00:00:09] Speaker 1: You: no")
         let short = try #require(ShareDocument.render(record, level: .summaryAndActions, from: "Me"))
-        #expect(!short.sections.map(\.heading).contains("Asked of you"))
+        #expect(!short.sections.map(\.heading).contains { $0.hasPrefix("Asked of") })
     }
 }
 
