@@ -2927,6 +2927,15 @@ run "settings change Moe may make, louder → still asks" 2 yes \
   '{"tool_name":"moe_settings_change","tool_input":{"id":"speakReplies","value":"loud"}}'
 [ -s "$STUB_LOG" ] && ok "  …the person was asked" || fail "  …the person was asked" "no dialog"
 rm -f "$MOE_HOME/settings-catalogue.json"
+: >"$STUB_LOG"; : >"$STUB_LOG.headline"
+run "connect_service names the service it asks about" 2 yes \
+  '{"tool_name":"connect_service","tool_input":{"service":"notion"}}'
+[ "$(cat "$STUB_LOG.headline")" = "Connect Notion?" ] && ok "  …“Connect Notion?”" \
+  || fail "  …the headline does not name it" "$(cat "$STUB_LOG.headline")"
+: >"$STUB_LOG"
+run "find_service only looks → no dialog" 0 no \
+  '{"tool_name":"find_service","tool_input":{"query":"invoicing"}}'
+[ ! -s "$STUB_LOG" ] && ok "  …and nobody was asked" || fail "  …and nobody was asked" "$(cat "$STUB_LOG")"
 export STUB_ANSWER=yes
 : >"$STUB_LOG"
 run "connect_service, the person says yes → runs" 0 no \

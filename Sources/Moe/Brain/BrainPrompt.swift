@@ -629,8 +629,10 @@ enum BrainPrompt {
         if its `who` is `person`, offer to open it for them instead \
         (moe_settings_show). Change or open only after they say yes. After a change, \
         say what you changed in a few words and that you can put it back. When what \
-        they ask needs a service that is not connected, say so and offer to connect \
-        it; on a yes, connect_service gives you the sign-in link to hand them.
+        they ask needs a service that is not connected, look it up with find_service, \
+        say in one sentence which one fits and offer to connect it; on a yes, or when \
+        they asked to connect it themselves, connect_service opens its sign-in page for \
+        them. Never send them to find it in Connections on their own.
 
         Memoe's settings, by page:
         \(SettingsCatalogue.map)

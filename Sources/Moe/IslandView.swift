@@ -32,6 +32,9 @@ struct IslandView: View {
     /// beside the capsule (`MicIndicatorWatch`). Memoe's own microphone is
     /// counted without being told (`indicatorLive`).
     var micOpenSomewhere = false
+    /// Another app is playing sound, so macOS may be drawing its Now
+    /// Playing activity round the capsule (`AudioOutputWatch`).
+    var nowPlayingSomewhere = false
     /// The pointer is on the folded island and the arrow is out
     /// (`NotchIsland.arrowOut`). Drawn only: the folded island's clicks are
     /// the hosting view's, so a click on the arrow is a click on the notch.
@@ -135,6 +138,21 @@ struct IslandView: View {
     var indicatorLive: Bool {
         capsule != nil && (micOpenSomewhere || Self.usesMicrophone(conductor))
     }
+    /// Every pill macOS may be drawing round the capsule just now: the
+    /// microphone's (`indicatorLive`) and Now Playing's. The island's shape
+    /// steps round all of them (`CapsuleIsland.occupied`).
+    var livePills: NotchGeometry.SystemPills {
+        Self.livePills(capsule: capsule, micLive: indicatorLive, nowPlaying: nowPlayingSomewhere)
+    }
+    /// The same from the three facts, for `NotchIsland`'s own geometry.
+    static func livePills(capsule: NotchGeometry.CapsuleCutout?, micLive: Bool,
+                          nowPlaying: Bool) -> NotchGeometry.SystemPills {
+        guard capsule != nil else { return [] }
+        var p: NotchGeometry.SystemPills = []
+        if micLive { p.insert(.mic) }
+        if nowPlaying { p.insert(.nowPlaying) }
+        return p
+    }
     /// Memoe itself has the microphone: listening, in a conversation,
     /// waiting for its name, dictating, or recording a meeting.
     static func usesMicrophone(_ c: Conductor) -> Bool {
@@ -216,10 +234,16 @@ struct IslandView: View {
 
     /// The most the right side may reach past the cutout: a capsule's cap,
     /// or the window's edge. `notchWidth` is what is drawn (`drawnNotch`).
+    static func rightLimit(capsule: NotchGeometry.CapsuleCutout?, live: NotchGeometry.SystemPills,
+                           notchWidth: CGFloat) -> CGFloat {
+        capsule.map { CapsuleIsland.rightLimit($0, live: live) }
+            ?? IslandEars.windowReach - notchWidth / 2
+    }
+
     static func rightLimit(capsule: NotchGeometry.CapsuleCutout?, indicatorLive: Bool,
                            notchWidth: CGFloat) -> CGFloat {
-        capsule.map { CapsuleIsland.rightLimit($0, indicatorLive: indicatorLive) }
-            ?? IslandEars.windowReach - notchWidth / 2
+        rightLimit(capsule: capsule, live: CapsuleIsland.pills(indicatorLive: indicatorLive),
+                   notchWidth: notchWidth)
     }
 
     /// Something just arrived (`Conductor.noticePeek`). Never during a
@@ -235,20 +259,20 @@ struct IslandView: View {
     /// capped (`CapsuleIsland.maximumLeftReach`); a notch's ears are not.
     private var reach: (left: CGFloat, right: CGFloat) {
         let r = Self.earReach(ears, arrow: showsArrow,
-                              rightLimit: Self.rightLimit(capsule: capsule, indicatorLive: indicatorLive,
+                              rightLimit: Self.rightLimit(capsule: capsule, live: livePills,
                                                           notchWidth: drawnNotch.width))
         guard let capsule else { return r }
-        return CapsuleIsland.reach(capsule, left: r.left, right: r.right, indicatorLive: indicatorLive)
+        return CapsuleIsland.reach(capsule, left: r.left, right: r.right, live: livePills)
     }
 
     /// How far the folded island runs each side of the cutout's centre.
     /// On a capsule that is `CapsuleIsland.folded`, which steps round the
-    /// system's microphone pill.
+    /// system's pills (microphone, Now Playing).
     var foldedExtent: (left: CGFloat, right: CGFloat) {
         let r = reach
         guard let capsule else { return (drawnNotch.width / 2 + r.left, drawnNotch.width / 2 + r.right) }
         let f = CapsuleIsland.folded(capsule, leftReach: r.left, rightReach: r.right,
-                                     indicatorLive: indicatorLive)
+                                     live: livePills)
         return (-f.minX, f.maxX)
     }
 
@@ -410,7 +434,7 @@ struct IslandView: View {
         let e = ears
         let r = reach
         let frame = CapsuleIsland.folded(c, leftReach: r.left, rightReach: r.right,
-                                         indicatorLive: indicatorLive)
+                                         live: livePills)
         return Capsule(style: .circular)
             .fill(Color.black)
             .frame(width: frame.width, height: frame.height)
@@ -896,7 +920,7 @@ struct IslandView: View {
     private func bandWord<W: View>(@ViewBuilder _ word: () -> W) -> some View {
         if let capsule {
             let room = CapsuleIsland.header(capsule, cardWidth: contentSize.width, inset: Self.bandInset,
-                                            height: 14, indicatorLive: indicatorLive).left.width
+                                            height: 14, live: livePills).left.width
             word()
                 .frame(maxWidth: room, alignment: .leading)
                 .padding(.leading, Self.bandInset)
@@ -2943,7 +2967,7 @@ struct IslandView: View {
     private var headerRoom: CGFloat {
         guard chromeInBand, floating == nil else { return .infinity }
         let half = contentSize.width / 2
-        if let capsule { return half - CapsuleIsland.inner(capsule, indicatorLive: indicatorLive).right }
+        if let capsule { return half - CapsuleIsland.inner(capsule, live: livePills).right }
         return half - notchSize.width / 2
     }
 

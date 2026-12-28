@@ -407,6 +407,8 @@ enum SettingsSnapshot {
             ("main-memory-chats", .init(tab: .chats)),
             ("main-memory-chats-hover", .init(tab: .chats, state: .hover)),
             ("main-memory-past", .init(tab: .past, state: .hover)),
+            ("main-memory-map", .init(tab: .map)),
+            ("main-memory-map-chosen", .init(tab: .map, state: .hover)),
         ]
         for (name, demo) in memoryShots {
             shoot(name, size: memoryTall, MemoryPane(conductor: conductor, demo: demo))
@@ -505,7 +507,7 @@ enum SettingsSnapshot {
                 let window = MainWindow(conductor: conductor, section: .connections,
                                         selectingConnection: pose.select, connectionsChecked: checked)
                 shoot(name, size, AnyView(window))
-                report(window.content, in: CGSize(width: size.width - 186, height: size.height))
+                report(window.content, in: CGSize(width: size.width - 80, height: size.height))
             }
         }
         // The other panes the window draws, at its smallest: built the same
@@ -516,7 +518,7 @@ enum SettingsSnapshot {
             guard only.isEmpty || name.contains(only) else { continue }
             let window = MainWindow(conductor: conductor, section: section)
             shoot(name, windowSizes[0].size, AnyView(window))
-            report(window.content, in: CGSize(width: windowSizes[0].size.width - 186, height: windowSizes[0].size.height))
+            report(window.content, in: CGSize(width: windowSizes[0].size.width - 80, height: windowSizes[0].size.height))
         }
         // And every Settings pane at that window's smallest (640 × 460).
         let settingsMin = CGSize(width: 640, height: 460)
@@ -675,6 +677,17 @@ enum MemoryFixture {
             try? fm.removeItem(at: dst)
             try? fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? fm.copyItem(at: src.resolvingSymlinksInPath(), to: dst)
+        }
+        // The Map's meetings: each record only, never a transcript or audio.
+        let meetings = moeHome.appendingPathComponent("meetings", isDirectory: true)
+        let into = home.appendingPathComponent("meetings", isDirectory: true)
+        try? fm.removeItem(at: into)
+        for name in (try? fm.contentsOfDirectory(atPath: meetings.path)) ?? [] {
+            let rec = meetings.appendingPathComponent(name).appendingPathComponent("meeting.json")
+            guard fm.fileExists(atPath: rec.path) else { continue }
+            let dir = into.appendingPathComponent(name, isDirectory: true)
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? fm.copyItem(at: rec, to: dir.appendingPathComponent("meeting.json"))
         }
     }
 

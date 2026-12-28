@@ -61,6 +61,16 @@ public struct LedgerRecord: Equatable, Sendable {
 
         /// What the Mac did about an `intent`, naming it by record id.
         public static let intentResult = "intent.result"
+
+        /// "Don't remember this chat", turned on or off (docs/RECALL.md).
+        /// Body `{"chat": id, "remember": bool}`, plus `"from"` (a §1.3
+        /// timestamp) when it applies from earlier than the record itself —
+        /// the one-time carry-over of a mark made before this record existed.
+        /// Turns said while it is off are never indexed for recall, on any
+        /// device. It names the chat as `chat`, not `thread`, on purpose: it
+        /// is a setting, not part of the conversation, and must not become a
+        /// thread's head or make a thread with no turns exist.
+        public static let chatMemory = "chat.memory"
     }
 
     /// Where this record sits among ones it has no causal relationship with.

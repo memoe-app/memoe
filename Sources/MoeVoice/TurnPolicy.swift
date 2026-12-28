@@ -221,4 +221,22 @@ extension TurnPolicy {
     public static func fellBackToLiveWords(read: ReadOutcome, live: String) -> Bool {
         read == .neverAnswered && !live.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+
+    /// When a turn's recording overflowed the capture ceiling, the accurate
+    /// re-read was built from the capped audio and stops partway, while the
+    /// live recogniser heard the whole turn. Return the live transcript to
+    /// stand in its place only when the recording was truncated *and* the
+    /// live text actually has more words — otherwise the (usually more
+    /// accurate) re-read stands. `nil` means keep the re-read.
+    ///
+    /// This is the fix for a 13½-minute dictation that lost its last quarter
+    /// silently: the re-read came from a 10-minute buffer and the overflow
+    /// was simply gone.
+    public static func liveTranscriptWhenTruncated(truncated: Bool,
+                                                   read: String,
+                                                   live: String) -> String? {
+        guard truncated else { return nil }
+        let liveTrimmed = live.trimmingCharacters(in: .whitespacesAndNewlines)
+        return words(liveTrimmed).count > words(read).count ? liveTrimmed : nil
+    }
 }

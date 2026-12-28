@@ -149,6 +149,61 @@ public final class ConversationLedger {
         return written
     }
 
+    // MARK: - Don't remember this chat
+
+    /// Say on the ledger that the chat `id` is (or is no longer) one the
+    /// person asked not to be remembered, so every device's recall index
+    /// leaves out what is said in it from here (`LedgerRecord.Kind.chatMemory`).
+    /// `from` back-dates it, for a mark that predates the record.
+    ///
+    /// `wait: false` is the app's way in: queued behind whatever save is
+    /// already in flight and ahead of the next turn's, without holding the
+    /// main thread.
+    public func setRemembered(_ remember: Bool, chat id: String, from: Date? = nil,
+                              wait: Bool = true,
+                              onError: (@Sendable (any Error) -> Void)? = nil) throws {
+        guard !ThreadKeyring.isReserved(id) else { return }
+        var body: [String: JSONValue?] = ["chat": .string(id), "remember": .bool(remember)]
+        if let from { body["from"] = .string(LedgerRecord.timestamps.string(from: from)) }
+        let record = JSONValue.of(body)
+        let work = { [ledger] in
+            _ = try ledger.append(kind: LedgerRecord.Kind.chatMemory, body: record, after: [])
+        }
+        if wait { try queue.sync(execute: work) }
+        else { queue.async { do { try work() } catch { onError?(error) } } }
+    }
+
+    /// What the ledger says about each chat's mark, latest record winning.
+    public func rememberedMarks() -> [String: Bool] {
+        queue.sync {
+            var out: [String: Bool] = [:]
+            for record in ledger.records(kind: LedgerRecord.Kind.chatMemory) {
+                guard let chat = record.body["chat"]?.stringValue,
+                      case .bool(let remember)? = record.body["remember"] else { continue }
+                out[chat] = remember
+            }
+            return out
+        }
+    }
+
+    /// Once per launch: every chat marked "Don't remember" on this Mac whose
+    /// mark the ledger has not heard about gets its record, back-dated to the
+    /// chat's start — so a mark made before recall existed still keeps the
+    /// whole chat out of it. Returns how many were written.
+    @discardableResult
+    public func carryRememberMarks(_ marks: [String: ConversationStore.Marks],
+                                   startedAt: (String) -> Date?) -> Int {
+        let known = rememberedMarks()
+        var wrote = 0
+        for (id, mark) in marks where mark.forget && known[id] == nil {
+            do {
+                try setRemembered(false, chat: id, from: startedAt(id) ?? Date(timeIntervalSince1970: 0))
+                wrote += 1
+            } catch { continue }
+        }
+        return wrote
+    }
+
     /// Forget a thread: the record says so, and the file goes.
     ///
     /// A reserved id (LEDGER-WIRE §13.2, `moe:memory`) is not a thread and cannot be

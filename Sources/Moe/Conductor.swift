@@ -750,6 +750,9 @@ final class Conductor: ObservableObject {
             if oldValue, !awaitingReply, queuedTyped != nil { sendQueued() }
             // Nothing is owed, so nothing can have gone quiet.
             if oldValue, !awaitingReply { stopQuietWatch() }
+            // A chat deleted while its own turn ran, and Hermes's copies
+            // that were in use (docs/FORGET.md).
+            if oldValue, !awaitingReply { forgetWhatWaited() }
         }
     }
 
@@ -3024,6 +3027,7 @@ final class Conductor: ObservableObject {
         }
         lastStartAt = Date()
         finishMeetingsThatWereCutOff()
+        carryDontRememberMarks()
         watchForNudges()
         loadNotices()
         watchForInbox()
@@ -3035,6 +3039,20 @@ final class Conductor: ObservableObject {
         watchForOpenSettings()
         watchForLocation()
         watchForSettings()
+        // Hermes's copies of chats deleted before they went with the chat,
+        // once launch has settled: it reads the whole ledger.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+            guard let self else { return }
+            HermesCopies.sweep(ledger: self.conversationLedger,
+                               busy: self.awaitingReply ? self.bridge.currentSessionID : nil)
+            if !self.awaitingReply { self.forgetWhatWaitedOverQuit() }
+            Scrub.sweep(conversations: self.conversationStore)
+            self.advanceMemoryKeyChange()
+            // A change waiting on another device is looked at again hourly.
+            Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.advanceMemoryKeyChange() }
+            }
+        }
         startMeetingWatcher()
         // Memoe's cloud, when this build has one: the sync, Away's starter,
         // a problem report still owed, the away machine's brain, and the
@@ -4729,37 +4747,10 @@ final class Conductor: ObservableObject {
         progressTimer = timer
     }
 
-    /// Write every exchange to ~/.moe/history/, one markdown file per day.
-    ///
-    /// Kept as plain files for the same reason memory is: you can read them,
-    /// search them, back them up, or delete them, without the app's help.
-    private func recordHistory(_ turn: Turn) {
-        guard turn.role != .system,
-              !turn.text.trimmingCharacters(in: .whitespaces).isEmpty || !turn.attachments.isEmpty
-        else { return }
-        let dir = Paths.home.appendingPathComponent("history", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-
-        let day = DateFormatter()
-        day.dateFormat = "yyyy-MM-dd"
-        let clock = DateFormatter()
-        clock.dateFormat = "HH:mm"
-
-        let url = dir.appendingPathComponent("\(day.string(from: turn.at)).md")
-        let who = turn.role == .you ? "You" : "Moe"
-        let attached = turn.attachments.isEmpty ? ""
-            : " _(attached: \(turn.attachments.map(\.name).joined(separator: ", ")))_"
-        let line = "**\(clock.string(from: turn.at)) · \(who)** — \(turn.text)\(attached)\n\n"
-
-        if let handle = try? FileHandle(forWritingTo: url) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: Data(line.utf8))
-        } else {
-            let header = "# \(day.string(from: turn.at))\n\n"
-            try? (header + line).write(to: url, atomically: true, encoding: .utf8)
-        }
-    }
+    // `recordHistory` (a markdown diary of every turn under history/) is
+    // gone: nothing read it, it kept chats that were not to be remembered,
+    // and a deleted chat stayed in it (docs/FORGET.md). The conversation
+    // store is the record.
 
     /// `memoryChangedAt` and `reloadMemory` are gone with the prompt blocks
     /// they served. Both existed because Moe baked memory into the system
@@ -4973,7 +4964,6 @@ final class Conductor: ObservableObject {
         browsing = false
         let yours = Turn(role: .you, text: trimmed, attachments: attachments)
         turns.append(yours)
-        recordHistory(yours)
         let streaming = Turn(role: .moe, text: "", isStreaming: true)
         streamingTurnID = streaming.id
         turns.append(streaming)
@@ -5509,8 +5499,25 @@ final class Conductor: ObservableObject {
         do { try conversationStore.setForget(forget, for: conversationID) }
         catch { Log.write("conversations: could not set don't-remember: \(error.localizedDescription)") }
         chatForgets = conversationStore.marks()[conversationID]?.forget ?? false
+        // The ledger hears it too, so no device's recall index takes in what
+        // is said here from now on (docs/RECALL.md). Queued ahead of the next
+        // turn's save, which is what it has to precede.
+        try? conversationLedger.setRemembered(!chatForgets, chat: conversationID, wait: false,
+                                              onError: { Log.write("recall: could not record don't-remember: \($0.localizedDescription)") })
         bridge.remember(!chatForgets)
         NotificationCenter.default.post(name: .moeConversationsChanged, object: nil)
+    }
+
+    /// Chats marked "Don't remember" before the ledger carried the mark get
+    /// their record once, back-dated to the chat's start, off the main thread.
+    private func carryDontRememberMarks() {
+        let marks = conversationStore.marks().filter { $0.value.forget }
+        guard !marks.isEmpty else { return }
+        let ledger = conversationLedger, store = conversationStore
+        DispatchQueue.global(qos: .utility).async {
+            let n = ledger.carryRememberMarks(marks, startedAt: { store.load(id: $0)?.startedAt })
+            if n > 0 { Log.write("recall: carried \(n) don't-remember mark(s) onto the ledger") }
+        }
     }
 
     /// Pinned and archived, for the Chat list.
@@ -5576,14 +5583,22 @@ final class Conductor: ObservableObject {
             knownTurns: convo.turns, startedAt: convo.startedAt))
     }
 
-    func deleteConversation(id: String) {
+    func deleteConversation(id: String, sessionsByThread: [String: String]? = nil,
+                            push: Bool = true, keepFacts: Bool = false) {
+        // Hermes's sessions for it, read off the app's own note before
+        // anything changes (docs/FORGET.md). The brain's session waits if a
+        // turn is still running in it.
+        let words = conversationStore.load(id: id)?.turns.map(\.text) ?? []
+        let byThread = sessionsByThread ?? Chats.sessionsByThread(conversationLedger)
+        let hermesSessions = byThread.filter { $0.value == id }.map(\.key).sorted()
+        let inUse = awaitingReply ? bridge.currentSessionID : nil
         // Through the ledger, or the next projection would bring it back.
         try? conversationLedger.delete(id: id)
         // And the wrapped copies of its key this Mac left at the edge, so a
         // device that has not collected them yet never does. The tombstone
         // itself travels with the next push.
         cloud.threadDeleted(id)
-        cloud.ledgerSaved()
+        if push { cloud.ledgerSaved() }
         // Deleting the thread you are looking at leaves you on a fresh one
         // rather than on turns with nowhere to be saved.
         if id == conversationID {
@@ -5597,6 +5612,220 @@ final class Conductor: ObservableObject {
                 thread: conversationID, brain: bridge.brainFingerprint,
                 startedAt: conversationStartedAt))
         }
+        // And Hermes's own copy, and the facts learned in it.
+        HermesCopies.forget(hermesSessions, busy: inUse, keepFacts: keepFacts)
+        // A rewrite keeps most of its words in the new chat: only the
+        // messages it lost are scrubbed (`deleteMessages`).
+        Scrub.thread(id, words: keepFacts ? [] : words)
+    }
+
+    /// Deletes `moe_forget` asked for that wait for the reply running in
+    /// their chat to finish: confirmed, so kept on disk, and done at the
+    /// next launch if Memoe quits first (docs/FORGET.md).
+    struct Waiting: Codable, Equatable {
+        var chats: [String] = []
+        var messages: [String: [String]] = [:]
+    }
+    static var waitingURL: URL { Paths.ledger.appendingPathComponent("forget-after-reply.json") }
+    private var forgetAfterTurn = Waiting() {
+        didSet {
+            if forgetAfterTurn == Waiting() {
+                try? FileManager.default.removeItem(at: Self.waitingURL)
+            } else if let data = try? JSONEncoder().encode(forgetAfterTurn) {
+                try? data.write(to: Self.waitingURL, options: .atomic)
+            }
+        }
+    }
+
+    /// `moe_forget`'s delete (claimstore/forget.py; SettingsBridge's
+    /// `forget`). Resolved here, against what this Mac holds right now, put
+    /// on Moe's own card, and done only on the person's Delete: chats go the
+    /// way the chat list deletes one, messages by rewriting their chat
+    /// without them, meetings the way the Meetings page deletes one (none
+    /// while one is being recorded). What the card shows is what goes —
+    /// "everything" is the chats that existed when it was drawn.
+    func forget(_ r: SettingsBridge.ForgetRequest) async -> [String: Any] {
+        let all = conversationStore.all()
+        let titles = conversationStore.titles()
+        let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let chats = r.everything ? all.map(\.id) : r.chats.filter { byID[$0] != nil }
+        var meetings = r.meetings
+        if r.allMeetings {
+            meetings = ((try? FileManager.default.contentsOfDirectory(atPath: Paths.meetings.path)) ?? [])
+                .filter { FileManager.default.fileExists(atPath: Paths.meetings.appendingPathComponent($0)
+                    .appendingPathComponent("meeting.json").path) }.sorted()
+        }
+        meetings = meetings.filter {
+            FileManager.default.fileExists(atPath: Paths.meetings.appendingPathComponent($0).path)
+        }
+        var messages: [String: [String]] = [:]
+        var messageLines: [ForgetCard.Item] = []
+        for (chat, ids) in r.messages where !chats.contains(chat) {
+            guard let convo = conversationStore.load(id: chat) else { continue }
+            let want = Set(ids)
+            let hit = convo.turns.filter { want.contains($0.id) }
+            guard !hit.isEmpty else { continue }
+            messages[chat] = hit.map(\.id)
+            let name = titles[chat] ?? "Untitled chat"
+            messageLines += hit.map { ForgetCard.Item(title: "\(name): \($0.role == .you ? "You" : "Moe") — “\($0.text)”",
+                                                      when: Self.forgetDate($0.at)) }
+        }
+        if chats.isEmpty && meetings.isEmpty && messages.isEmpty && r.factCount == 0 {
+            return SettingsBridge.refused("Nothing was deleted: none of it is on this Mac any more.")
+        }
+        let chatItems = chats.map { ForgetCard.Item(title: titles[$0] ?? "Untitled chat",
+                                                    when: Self.forgetDate(byID[$0]?.updatedAt)) }
+        let meetingItems = meetings.map { name -> ForgetCard.Item in
+            let url = Paths.meetings.appendingPathComponent(name).appendingPathComponent("meeting.json")
+            let obj = (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            return ForgetCard.Item(title: (obj?["title"] as? String) ?? name, when: "")
+        }
+        var (headline, body) = ForgetCard.words(chats: chatItems, meetings: meetingItems, facts: r.facts,
+                                                factCount: r.factCount, everything: r.everything)
+        if !messageLines.isEmpty {
+            let n = messageLines.count
+            headline = chats.isEmpty && meetings.isEmpty && r.factCount == 0
+                ? "Delete \(n) message\(n == 1 ? "" : "s")?" : headline.replacingOccurrences(of: "?", with: ", and \(n) message\(n == 1 ? "" : "s")?")
+            body = "Messages:\n" + messageLines.map { "• \(ForgetCard.clean($0.title, 160))" }.joined(separator: "\n")
+                + "\nThe rest of each chat stays; these go from all your devices and Away, and from search.\n" + body
+        }
+        guard await ForgetCard.ask(headline, body) else {
+            Log.write("forget: the person did not confirm; nothing deleted")
+            return ["status": "declined", "confirmed": false,
+                    "say": "Nothing was deleted: the person did not confirm."]
+        }
+        // One read of which Hermes sessions served which chat, and one push.
+        let sessionsByThread = Chats.sessionsByThread(conversationLedger)
+        var deleted = 0, later = 0, cut = 0
+        var waiting = forgetAfterTurn
+        for id in chats {
+            if id == conversationID && awaitingReply {
+                if !waiting.chats.contains(id) { waiting.chats.append(id) }
+                later += 1
+            } else {
+                deleteConversation(id: id, sessionsByThread: sessionsByThread, push: false)
+                deleted += 1
+            }
+        }
+        for (chat, ids) in messages {
+            if chat == conversationID && awaitingReply {
+                waiting.messages[chat, default: []].append(contentsOf: ids)
+                later += 1
+            } else if deleteMessages(ids, from: chat, sessionsByThread: sessionsByThread) {
+                cut += ids.count
+            }
+        }
+        forgetAfterTurn = waiting
+        cloud.ledgerSaved()
+        if r.everything {
+            // The copies that are this side's: the old diary and every line
+            // of words in the log, voice clips kept for tuning, and the
+            // pictures and files handed to chats. Meeting replays go with
+            // the meetings.
+            Scrub.everything()
+            let fm = FileManager.default
+            var dirs = ["voice/debug", "attachments"]
+            if r.allMeetings { dirs.append("eval") }
+            for d in dirs { try? fm.removeItem(at: Paths.home.appendingPathComponent(d, isDirectory: true)) }
+            // And the old copies only a new memory key can make unreadable:
+            // past versions of the profile and brief, the asks, and the
+            // words of facts deleted before (MemoryKeyChange). Once the
+            // plugin has retracted the facts, so nothing deleted is resealed.
+            cloud.forgetAllInbound()
+            MemoryKeyChange.request()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in self?.advanceMemoryKeyChange() }
+        }
+        var meetingsDeleted = 0, meetingsKept = 0
+        for name in meetings {
+            if meeting.isRecording || meeting.isBusy { meetingsKept += 1; continue }
+            deleteMeeting(folder: Paths.meetings.appendingPathComponent(name, isDirectory: true))
+            meetingsDeleted += 1
+        }
+        Log.write("forget: confirmed — \(deleted) chat(s), \(cut) message(s), \(later) after this reply, "
+                  + "\(meetingsDeleted) meeting(s) deleted, \(meetingsKept) kept")
+        var say = "Deleted"
+        var parts: [String] = []
+        if deleted > 0 { parts.append("\(deleted) chat\(deleted == 1 ? "" : "s")") }
+        if cut > 0 { parts.append("\(cut) message\(cut == 1 ? "" : "s")") }
+        if meetingsDeleted > 0 { parts.append("\(meetingsDeleted) meeting\(meetingsDeleted == 1 ? "" : "s")") }
+        say += parts.isEmpty ? " what was asked" : " " + parts.joined(separator: ", ")
+        if later > 0 { say += "; this chat's part goes as soon as Moe has finished answering" }
+        if meetingsKept > 0 { say += " (\(meetingsKept) meeting\(meetingsKept == 1 ? "" : "s") kept: one is being recorded)" }
+        return ["status": "ok", "confirmed": true, "chats": deleted, "messages": cut, "after_reply": later,
+                "meetings": meetingsDeleted, "say": say + "."]
+    }
+
+    private static func forgetDate(_ d: Date?) -> String {
+        guard let d else { return "undated" }
+        let f = DateFormatter()
+        f.dateFormat = "MMM d, yyyy"
+        return f.string(from: d)
+    }
+
+    /// A chat without some of its messages. A message cannot be unwritten
+    /// from the ledger, and its key opens every message of the chat; so the
+    /// rest is copied into a new chat — same name, marks and dates — and
+    /// the old one is deleted the whole way, key and all. Hermes's copy of
+    /// it goes; the facts it taught stay, except those the card listed.
+    @discardableResult
+    func deleteMessages(_ ids: [String], from chat: String,
+                        sessionsByThread: [String: String]? = nil) -> Bool {
+        guard let convo = conversationStore.load(id: chat) else { return false }
+        let drop = Set(ids)
+        let kept = convo.turns.filter { !drop.contains($0.id) }
+        guard kept.count < convo.turns.count else { return false }
+        let title = conversationStore.titles()[chat]
+        let marks = conversationStore.marks()[chat]
+        if !kept.isEmpty {
+            let fresh = ConversationStore.Conversation(
+                id: UUID().uuidString, startedAt: convo.startedAt, updatedAt: convo.updatedAt,
+                turns: kept.map { var t = $0; t.id = UUID().uuidString; return t })
+            do { try conversationLedger.save(fresh) } catch {
+                Log.write("forget: could not keep the rest of the chat; nothing deleted: \(error.localizedDescription)")
+                return false
+            }
+            if let title { try? conversationStore.setTitle(title, for: fresh.id) }
+            if let marks {
+                try? conversationStore.setPinned(marks.pinned, for: fresh.id)
+                try? conversationStore.setArchived(marks.archived, for: fresh.id)
+                try? conversationStore.setForget(marks.forget, for: fresh.id)
+                try? conversationStore.setTags(marks.tags, for: fresh.id)
+                if let model = marks.model, let provider = marks.provider {
+                    try? conversationStore.setModel(model, provider: provider, for: fresh.id)
+                }
+            }
+            // Looking at it: carry on in the copy, as if it had been opened.
+            if chat == conversationID { openConversation(id: fresh.id) }
+        }
+        deleteConversation(id: chat, sessionsByThread: sessionsByThread, push: false, keepFacts: true)
+        Scrub.thread(chat, words: convo.turns.filter { drop.contains($0.id) }.map(\.text))
+        NotificationCenter.default.post(name: .moeConversationsChanged, object: nil)
+        return true
+    }
+
+    /// The turn is over: what waited for it can go.
+    private func forgetWhatWaited() {
+        let waiting = forgetAfterTurn
+        guard waiting != Waiting() else { HermesCopies.drain(busy: nil); return }
+        forgetAfterTurn = Waiting()
+        for id in waiting.chats { deleteConversation(id: id, push: false) }
+        for (chat, ids) in waiting.messages { deleteMessages(ids, from: chat) }
+        cloud.ledgerSaved()
+        HermesCopies.drain(busy: nil)
+    }
+
+    /// Changing the memory key, as far as it can go now (MemoryKeyChange).
+    func advanceMemoryKeyChange() {
+        MemoryKeyChange.advance(MemoryKeyChange.live(keyring: conversationLedger.keyring, cloud: cloud))
+    }
+
+    /// At launch: deletes confirmed before Memoe last quit.
+    func forgetWhatWaitedOverQuit() {
+        guard let data = try? Data(contentsOf: Self.waitingURL),
+              let waiting = try? JSONDecoder().decode(Waiting.self, from: data) else { return }
+        Log.write("forget: \(waiting.chats.count) chat(s) confirmed before Memoe quit go now")
+        forgetAfterTurn = waiting
+        forgetWhatWaited()
     }
 
     /// File the current thread. Called on every finished turn and on the way
@@ -7732,7 +7961,7 @@ final class Conductor: ObservableObject {
         guard full.count > spokenUpTo.count else { return }
 
         var pending = String(full.dropFirst(spokenUpTo.count))
-        // Only the first thing out of the speaker may break at a clause. Once
+        // Only the first thing out of a quiet speaker may break at a clause. Once
         // Moe is talking, the rest of the reply is generating faster than it
         // is being spoken, so there is nothing left to save and whole
         // sentences read better.
@@ -7744,7 +7973,11 @@ final class Conductor: ObservableObject {
         // characters), so a long first sentence still starts about as soon
         // as it did.
         let cloud = voice.engineKind.isCloud
-        while let sentence = Self.popSentence(&pending, orClause: spokenUpTo.isEmpty,
+        // And when the speaker has gone quiet mid-reply, back from a step:
+        // the same silence, so the same way out of it (`ClauseBreak`).
+        while let sentence = Self.popSentence(&pending,
+                                              orClause: ClauseBreak.allowed(nothingSaidYet: spokenUpTo.isEmpty,
+                                                                            speakerQuiet: voice.speakerQuiet),
                                               clauseAfter: cloud ? 120 : 30) {
             spokenUpTo += sentence
             lastNarrationAt = Date()
@@ -8332,7 +8565,8 @@ final class Conductor: ObservableObject {
     /// settings and location gates look for their tool by name and so
     /// refused every request on that brain (2026-12-03: "turn that setting
     /// on" → "I can't switch that one on myself"; location since Nov 12).
-    /// Only the bridge is unwrapped, and only into a `moe_` name: the label
+    /// Only the bridge is unwrapped, and only into a `moe_` name or
+    /// `connect_service` (it opens Connections on a service): the label
     /// comes from Hermes's own progress stream, which nothing else on the
     /// Mac can write.
     nonisolated static func stepToolName(_ tool: String, detail: String) -> String {
@@ -8340,7 +8574,7 @@ final class Conductor: ObservableObject {
         var label = detail.trimmingCharacters(in: .whitespaces)
         if let plus = label.range(of: #" \+\d+$"#, options: .regularExpression) { label.removeSubrange(plus) }
         let inner = label.lowercased().replacingOccurrences(of: " ", with: "_")
-        guard inner.hasPrefix("moe_"), inner.allSatisfy({ $0.isLetter || $0 == "_" }) else { return tool }
+        guard inner.hasPrefix("moe_") || inner == "connect_service", inner.allSatisfy({ $0.isLetter || $0 == "_" }) else { return tool }
         return inner
     }
 
@@ -8386,6 +8620,17 @@ final class Conductor: ObservableObject {
             guard let self else { return }
             SettingsWindow.show(conductor: self, at: page, spotlight: title)
         }
+        settingsBridge.openConnection = { slug, name in
+            ConnectionsModel.shared.focus = .init(id: "composio/" + slug, name: name)
+            (NSApp?.delegate as? AppDelegate)?.showMainWindow(at: .connections)
+        }
+        settingsBridge.forgetStepRunning = { [weak self] in
+            guard let self else { return false }
+            return self.settingsStepRunning && self.runningToolNames.values.contains(where: SettingsBridge.isForgetTool)
+        }
+        settingsBridge.forget = { [weak self] request in
+            await self?.forget(request) ?? SettingsBridge.refused("Memoe is not ready.")
+        }
         settingsBridge.watch(self)
     }
 
@@ -8423,7 +8668,6 @@ final class Conductor: ObservableObject {
         turns[idx].links = links
         turns[idx].thinking = thinking
         turns[idx].isStreaming = false
-        recordHistory(turns[idx])
         if turns[idx].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             turns.remove(at: idx)
         }

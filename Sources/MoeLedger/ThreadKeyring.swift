@@ -496,6 +496,91 @@ public final class ThreadKeyring: @unchecked Sendable {
                                 resolving: .smallerWins, retiring: true).changed
     }
 
+    // MARK: - Changing the memory key (docs/FORGET.md)
+
+    /// SHA-256 of the raw key, hex: how a destroyed key is named without
+    /// keeping it. Python's `hashlib.sha256(key).hexdigest()`.
+    public static func fingerprint(_ key: SymmetricKey) -> String {
+        key.withUnsafeBytes { SHA256.hash(data: Data($0)) }.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The keyring's `destroyed` list (a top-level field both sides carry).
+    static func destroyedFingerprints(_ url: URL) -> Set<String> {
+        Set((rawObject(url)["destroyed"] as? [String]) ?? [])
+    }
+
+    /// `destroyed` and `superseded`: keys no device may make current again.
+    static func refusedFingerprints(_ url: URL) -> Set<String> {
+        let raw = rawObject(url)
+        return Set(((raw["destroyed"] as? [String]) ?? []) + ((raw["superseded"] as? [String]) ?? []))
+    }
+
+    public var destroyed: Set<String> { ThreadKeyring.destroyedFingerprints(url) }
+    /// Destroyed or superseded: what `commit` refuses to make current.
+    public var refused: Set<String> { ThreadKeyring.refusedFingerprints(url) }
+
+    /// A new memory key, current at once; the old one retired, so what it
+    /// sealed still opens until everything has been sealed again under the
+    /// new one. Returns (old, new) fingerprints. Refused with no memory key.
+    @discardableResult
+    public func rotateMemoryKey() throws -> (old: String, new: String) {
+        let thread = ThreadKeyring.memoryKeyID
+        lock.lock()
+        defer { lock.unlock() }
+        refreshLocked()
+        guard let old = keys[thread] else { throw ThreadKeyringError.notReserved(thread) }
+        let fresh = SymmetricKey(size: .bits256)
+        _ = try commitLocked(adding: [thread: fresh], removing: [], resolving: .callerWins, retiring: true)
+        // Named, so a peer handing the old key back cannot make it current.
+        try withFileLock {
+            var raw = ThreadKeyring.rawObject(url)
+            var list = (raw["superseded"] as? [String]) ?? []
+            let fp = ThreadKeyring.fingerprint(old)
+            if !list.contains(fp) { list.append(fp) }
+            raw["superseded"] = list
+            let data = try JSONSerialization.data(withJSONObject: raw, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            loadedFrom = ThreadKeyring.stamp(of: url)
+        }
+        return (ThreadKeyring.fingerprint(old), ThreadKeyring.fingerprint(fresh))
+    }
+
+    /// The last step of a key change: the retired memory key with this
+    /// fingerprint is dropped and named in `destroyed`, so no peer can hand
+    /// it back. Never the current key. Returns whether one was dropped.
+    @discardableResult
+    public func destroyRetiredMemoryKey(fingerprint fp: String) throws -> Bool {
+        let thread = ThreadKeyring.memoryKeyID
+        lock.lock()
+        defer { lock.unlock() }
+        return try withFileLock {
+            guard case .keys(let onDisk, let onDiskRetired) = ThreadKeyring.read(url) else {
+                throw ThreadKeyringError.unreadable(url)
+            }
+            if let current = onDisk[thread], ThreadKeyring.fingerprint(current) == fp { return false }
+            let before = onDiskRetired[thread] ?? []
+            let after = before.filter { ThreadKeyring.fingerprint($0) != fp }
+            var raw = ThreadKeyring.rawObject(url)
+            var named = (raw["destroyed"] as? [String]) ?? []
+            if !named.contains(fp) { named.append(fp) }
+            raw["destroyed"] = named
+            var retiredRaw = (raw["retired"] as? [String: Any]) ?? [:]
+            retiredRaw[thread] = after.isEmpty ? nil
+                : after.map { $0.withUnsafeBytes { Data($0).base64EncodedString() } }
+            raw["retired"] = retiredRaw.isEmpty ? nil : retiredRaw
+            let data = try JSONSerialization.data(withJSONObject: raw, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            keys = onDisk
+            var r = onDiskRetired
+            r[thread] = after.isEmpty ? nil : after
+            retired = r
+            loadedFrom = ThreadKeyring.stamp(of: url)
+            return after.count != before.count
+        }
+    }
+
     /// The total order that makes `adopt` converge. Raw bytes, compared as
     /// unsigned; both keys are 256 bits, so there is no length case.
     static func wins(_ candidate: SymmetricKey, over held: SymmetricKey) -> Bool {
@@ -609,12 +694,24 @@ public final class ThreadKeyring: @unchecked Sendable {
             // taken. `adopt` used to decide it outside and then commit
             // `.callerWins`, which loses a race with another writer.
             var accepted = adding
+            // A key a person's key change replaced or destroyed never comes
+            // back, by any route (docs/FORGET.md, "The memory key"): the old
+            // one is the smaller half the time, and `.smallerWins` would
+            // otherwise restore it the moment a peer re-sent it. (A key
+            // retired by two Macs converging is not refused — that dance is
+            // §15.1's and may hand one back.)
             if case .smallerWins = resolving {
                 accepted = adding.filter { thread, incoming in
                     guard let mine = merged[thread] else { return true }
                     return ThreadKeyring.wins(incoming, over: mine)
                 }
             }
+            // After the resolution, never before it: `.smallerWins` rebuilds
+            // `accepted` from `adding`, and a refusal placed above it was
+            // undone whenever the old key happened to be the smaller one
+            // (half the time — MemoryKeyChangeTests went red on main).
+            let refused = ThreadKeyring.refusedFingerprints(url)
+            accepted = accepted.filter { _, incoming in !refused.contains(ThreadKeyring.fingerprint(incoming)) }
             // §15.1: keep what we are about to displace, so it can still
             // *open*. Only on the path that asks — an ordinary mint or
             // enrolment must not quietly accumulate keys.

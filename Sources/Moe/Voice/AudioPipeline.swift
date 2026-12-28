@@ -22,6 +22,16 @@ actor AudioPipeline {
         case speechRose
         case partial(String)
         case endOfUtterance(String)
+        /// The capture is nearing its ceiling — about `secondsLeft` of room
+        /// is left before new audio stops being added to the buffer the
+        /// accurate re-read works from. Fired once per capture. The live
+        /// recogniser keeps hearing past this and nothing is lost; it is a
+        /// nudge to wrap up while the whole turn can still be re-read.
+        case captureNearLimit(secondsLeft: Double)
+        /// The capture just reached its ceiling: new audio is no longer kept
+        /// for the accurate re-read, so from here the live recogniser's
+        /// running transcript is the only complete record of the turn.
+        case captureTruncated
         /// The wake head heard the name (with its score).
         case woke(Float)
         /// One VAD chunk (256 ms): Silero's probability, the chunk's loudest
@@ -50,11 +60,24 @@ actor AudioPipeline {
     private var preroll: [Float] = []
     private let prerollCap = Int(rate * 2.5)
 
-    // Capture for the accurate re-read
+    // Capture for the accurate re-read. The ceiling bounds how much raw
+    // audio is held at once (30 min ≈ 115 MB at 16 kHz mono); the live
+    // recogniser is never capped, so a longer turn still has a full
+    // transcript — it just loses the accurate re-read past this point.
+    // It was 600 s once, and a 13½-minute dictation lost its last quarter
+    // silently: the re-read is built from this buffer, so the overflow was
+    // gone and nothing on screen said so.
     private var capturing = false
     private var capture: [Float] = []
-    private let captureCap = Int(rate * 600)
+    private let captureCap = Int(rate * 1800)
+    /// About two minutes of room left: the moment to nudge the person.
+    private let captureWarnAt = Int(rate * (1800 - 120))
     private var captureCapWarned = false
+    private var captureNearWarned = false
+    /// True once this capture has reached the ceiling and started dropping
+    /// audio. Read at the end of the turn so the live transcript, which is
+    /// complete, wins over a re-read that only saw the first part.
+    private(set) var captureTruncated = false
 
     // Streaming recogniser
     private var asr: StreamingEouAsrManager?
@@ -210,6 +233,8 @@ actor AudioPipeline {
         guard on != capturing || on else { return }
         capturing = on
         captureCapWarned = false
+        captureNearWarned = false
+        captureTruncated = false
         if on {
             let keep = min(preroll.count, Int(prerollSeconds * Self.rate))
             capture = Array(preroll.suffix(keep))
@@ -349,9 +374,16 @@ actor AudioPipeline {
             if capture.count < captureCap {
                 capture.append(contentsOf: frame)
                 cloudSink?(.audio(frame))
+                if !captureNearWarned, capture.count >= captureWarnAt {
+                    captureNearWarned = true
+                    sink(.captureNearLimit(secondsLeft: Double(captureCap - capture.count) / Self.rate))
+                }
             } else if !captureCapWarned {
                 captureCapWarned = true
-                Log.write("voice: hit the 600 s recording cap — anything after this is not kept")
+                captureTruncated = true
+                Log.write("voice: hit the \(Int(Double(captureCap) / Self.rate)) s recording cap — "
+                          + "the live transcript keeps the rest")
+                sink(.captureTruncated)
             }
         }
 

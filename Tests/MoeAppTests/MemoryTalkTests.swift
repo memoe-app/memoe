@@ -110,7 +110,8 @@ struct MemoryCardShapeTests {
                   "Who is \"he\" in \"he ran the other part\"?",
                   "What's the name of your landlord?",
                   "Is Dana your sister or your cousin?",
-                  "Which day is the half marathon?"] {
+                  "Which day is the half marathon?",
+                  "In April 2026 you told a friend you'd landed in Israel and were in your apartment, but other notes place you in Jackson, NJ. Do you live in Israel, in Jackson, or split your time between them?"] {
             #expect(!CheckCard.isYesNo(q), "\(q)")
         }
     }

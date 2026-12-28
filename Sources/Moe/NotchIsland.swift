@@ -107,6 +107,9 @@ final class NotchIsland {
     /// A capsule Mac only: the island steps round macOS's microphone pill
     /// while any app has the microphone open (`MicIndicatorWatch`).
     private var micObserver: AnyCancellable?
+    /// A capsule Mac only: the island steps round macOS's Now Playing pill
+    /// while another app plays sound (`AudioOutputWatch`).
+    private var nowPlayingObserver: AnyCancellable?
 
     init(conductor: Conductor) {
         self.conductor = conductor
@@ -363,6 +366,15 @@ final class NotchIsland {
     /// only ever started on a Mac that has a capsule.
     private func indicatorLive(_ capsule: NotchGeometry.CapsuleCutout?) -> Bool {
         capsule != nil && (MicIndicatorWatch.shared.open || IslandView.usesMicrophone(conductor))
+    }
+
+    /// Every pill macOS may be drawing round that capsule
+    /// (`IslandView.livePills`, from the same facts): the microphone's, and
+    /// Now Playing's while another app plays sound. Both watches are only
+    /// ever started on a Mac that has a capsule.
+    private func livePills(_ capsule: NotchGeometry.CapsuleCutout?) -> NotchGeometry.SystemPills {
+        IslandView.livePills(capsule: capsule, micLive: indicatorLive(capsule),
+                             nowPlaying: capsule != nil && AudioOutputWatch.shared.playing)
     }
 
     /// Reduce Motion (System Settings › Accessibility › Display): the island
@@ -768,6 +780,7 @@ final class NotchIsland {
                               notchSize: notch,
                               capsule: capsule,
                               micOpenSomewhere: capsule != nil && MicIndicatorWatch.shared.open,
+                              nowPlayingSomewhere: capsule != nil && AudioOutputWatch.shared.playing,
                               showsArrow: arrowOut,
                               contentSize: content,
                               draft: draft,
@@ -805,14 +818,14 @@ final class NotchIsland {
             let notch = notchSize(of: screen)
             let capsule = capsule(of: screen)
             // On a capsule the right side starts at the camera's edge, or
-            // past the system's microphone pill while that may be showing.
-            let live = indicatorLive(capsule)
-            let drawn = capsule.map { 2 * CapsuleIsland.inner($0, indicatorLive: live).right }
+            // past the system's pills while they may be showing.
+            let live = livePills(capsule)
+            let drawn = capsule.map { 2 * CapsuleIsland.inner($0, live: live).right }
                 ?? (notch.width > 0 && notch.height > 0 ? notch.width : NotchGeometry.virtualNotch.width)
             let right = IslandEars.of(IslandView.earInputs(conductor, open: false, waiting: earWaiting,
                                                            capsule: capsule != nil, arrow: arrowOut)).right
             if IslandEars.hitsStop(xFromCentre: x, notchWidth: drawn, right: right,
-                                   maximumReach: IslandView.rightLimit(capsule: capsule, indicatorLive: live,
+                                   maximumReach: IslandView.rightLimit(capsule: capsule, live: live,
                                                                        notchWidth: drawn),
                                    arrow: arrowOut,
                                    measure: IslandView.earMeasure) {
@@ -929,15 +942,15 @@ final class NotchIsland {
                                                       capsule: capsule != nil, arrow: arrowOut))
         let r = IslandView.earReach(ears, arrow: arrowOut,
                                     rightLimit: IslandView.rightLimit(capsule: capsule,
-                                                                      indicatorLive: indicatorLive(capsule),
+                                                                      live: livePills(capsule),
                                                                       notchWidth: drawn))
         var left = max(base / 2, drawn / 2 + r.left)
         var right = max(base / 2, drawn / 2 + r.right)
         if let capsule {
             // What is drawn (`CapsuleIsland.folded`): past the system's
-            // microphone pill while that may be showing.
+            // pills while they may be showing.
             let f = CapsuleIsland.folded(capsule, leftReach: r.left, rightReach: r.right,
-                                         indicatorLive: indicatorLive(capsule))
+                                         live: livePills(capsule))
             left = max(base / 2, -f.minX)
             right = max(base / 2, f.maxX)
         }
@@ -1248,6 +1261,7 @@ final class NotchIsland {
                               notchSize: notch,
                               capsule: capsule,
                               micOpenSomewhere: capsule != nil && MicIndicatorWatch.shared.open,
+                              nowPlayingSomewhere: capsule != nil && AudioOutputWatch.shared.playing,
                               contentSize: content,
                               draft: draft,
                               takesFocus: true,
@@ -1270,6 +1284,17 @@ final class NotchIsland {
                 .receive(on: RunLoop.main)
                 .sink { [weak self] _ in
                     guard let self, self.presentation.isOnScreen else { return }
+                    self.apply(self.presentation, animated: true)
+                }
+        }
+        if capsule != nil, nowPlayingObserver == nil {
+            nowPlayingObserver = AudioOutputWatch.shared.$playing
+                .removeDuplicates()
+                .dropFirst()
+                .receive(on: RunLoop.main)
+                .sink { [weak self] playing in
+                    guard let self, self.presentation.isOnScreen else { return }
+                    Log.write("island: another app's sound \(playing ? "started" : "stopped"); stepping \(playing ? "round" : "back from") the Now Playing pill")
                     self.apply(self.presentation, animated: true)
                 }
         }

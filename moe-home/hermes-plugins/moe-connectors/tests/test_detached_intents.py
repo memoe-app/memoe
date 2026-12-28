@@ -277,6 +277,45 @@ class RegisteredButDetached(unittest.TestCase):
         self.assertNotIn("asked", tools["notes_pull"]["schema"]["parameters"]["required"])
 
 
+class RegisterNeverWaitsOnTheLedger(unittest.TestCase):
+    """2026-12-26, the owner's away machine: reading the Mac's capability
+    document inside register() took 17 s on a ledger of months, Hermes's
+    10 s bound on import + register() dropped the plugin, and Moe told the
+    owner it had no way to report the bug. register() must not wait on it."""
+
+    def test_a_slow_ledger_read_does_not_hold_register(self):
+        real = plugin.hand
+        first = []
+
+        def slow(*args):
+            # The first read is the slow one; after it the view is cached.
+            if not first:
+                first.append(1)
+                time.sleep(3)
+            return real(*args)
+
+        with Machine() as m:
+            m.publish_capability({"notes": {"pull": "needs-setup",
+                                            "why": "Moe has no access to Notes on this Mac"}})
+            plugin.hand = slow
+            try:
+                started = time.monotonic()
+                tools = m.tools()
+                took = time.monotonic() - started
+                self.assertLess(took, 2, "register() waited on the capability read")
+                self.assertIn(plugin.REPORT_TOOL, tools)
+                self.assertIn(plugin.CONNECTIONS_TOOL, tools)
+                # The log line still arrives, from the thread, with the reason.
+                with self.assertLogs("moe-connectors", level="INFO") as log:
+                    plugin._WITHHELD_THREAD.join(30)
+            finally:
+                plugin.hand = real
+            self.assertTrue(any("withheld here" in line and "notes_pull" in line
+                                for line in log.output), log.output)
+            # And the per-listing check still withholds it.
+            self.assertFalse(tools["notes_pull"]["check_fn"]())
+
+
 class CallingOneQueuesIt(unittest.TestCase):
     def test_exactly_one_sealed_intent_with_the_right_clear_fields(self):
         """§14.2's identity of the work is `via` / `target` / `action`, not a

@@ -56,16 +56,23 @@ building Memoe, and they are kept in step with the app.
   what it has to say either side of it: its bars or ring on the left, its
   word on the right. Opened, the card says what Moe is doing once, beside
   the camera.
+  The same goes for the system's **Now Playing** pill — album art on one
+  side of the camera, a moving waveform on the other — which macOS shows
+  round the camera while music or anything else is playing: Moe steps
+  aside for it and keeps its ring and word either side of it, so nothing
+  it says is hidden under your music.
 - **VoiceOver and Reduce Motion.** The island and every button on its panel
   are named for VoiceOver, and the folded island reads out what it is
   showing (*Listening*, *Muted*, *Thinking*, a notice's line). With **Reduce
   Motion** on in System Settings, the island changes shape at once instead
   of springing, and its working light holds still.
-- **The main window** (⌘0, or *Show Window* in the Memoe menu) has six rows:
-  **Chat**, **Inbox** and **Meetings**; **Memory** under *Library*; **Connections** and
-  **Message Moe** under *Reach*. **Settings** (⌘,) is at the bottom, and the
-  footer shows two dots: *Connected* and *Voice ready*. If the microphone
-  stops working, the second dot turns to *Microphone not working* and the
+- **The main window** (⌘0, or *Show Window* in the Memoe menu) has a narrow
+  strip down the left, an icon over each name: **Chat**, **Inbox**,
+  **Meetings**, **Memory**, **Connections** and **Message** (Message Moe).
+  **Settings** (⌘,) is at the bottom, over two dots: *Connected* and *Voice
+  ready*, which you read by pointing at them. When something is wrong, the
+  words show under the dots. If the microphone
+  stops working, they say *Microphone not working* and the
   island's status line says so once — nothing is added to your
   conversation — and Moe tries the microphone again the next time you talk
   to it.
@@ -586,6 +593,13 @@ you first talk. If you talk before it is, the panel shows *Getting the
 accurate model ready…* under your words and Moe goes by the quicker
 listener's words for that turn; the line goes away by itself once the
 accurate one is ready. It is never spoken.
+
+**A very long turn.** You can talk for as long as you like. If a single
+stretch of talking runs very long, Moe says so on screen with a short sound
+while there is still plenty of room left, so you can round it off — and even
+if you keep going well past that, nothing you say is dropped: Moe keeps every
+word from the live transcript. The on-screen note only appears on these rare,
+very long turns.
 
 ### Muting yourself
 
@@ -2115,8 +2129,9 @@ whenever you ask, Moe can work in your own Chrome through the **Memoe
 extension**. Moe works in its own tab group in your Chrome, only on turns you
 start; Chrome shows a bar while it does.
 
-- **Its own tab group.** Moe's tabs sit in a group called *Moe*, in a window
-  of their own behind yours. Moe never reads, moves, closes or types into a
+- **Its own tab group.** Moe's tabs sit in a group called *Moe*, in the
+  Chrome window you already have open, behind the tab you are on. Drag the
+  group to another window and Moe's next tabs follow it. Moe never reads, moves, closes or types into a
   tab outside that group — unless you ask, or drag a tab into it — and it
   leaves your focus where it is.
 - **The page you have open.** When you ask Moe to fill in "the form on my
@@ -4106,20 +4121,47 @@ Then, over **Today**, **This week** or **Last 30 days** (the default):
 ### The Chat page
 
 **Chat** in the main window is where you type to Moe and read what it
-said. The rail on the left, **Conversations**, lists your conversations by
-day; the pencil starts a fresh one (⌘N). **Search** at the top of the rail
-narrows it to the conversations with those words in their name or anywhere
-in them, archived ones included; **Esc** clears it. Right-click a
-conversation for **Pin**, which keeps it under **Pinned** at the top,
-**Rename…**, which lets you type its name in place (Return keeps it, Esc
-leaves it as it was), **Archive**, which moves it under **Archived** at the
-foot of the rail, and **Delete…**. The box at the bottom says *Ask Moe*, or *Ask Moe — quietly*
+said. The list beside it, **Chats**, has your conversations with the newest
+first, each with its name, when it was last used and the last thing said;
+**+** starts a fresh one (⌘N). **Search** narrows it to the conversations
+with those words in their name or anywhere in them, archived ones included;
+**Esc** clears it. The lines button beside **+** shows only one tag, once
+your chats have tags. Point at a conversation for its pin, which keeps it
+under **Pinned** at the top, and for **•••**, or right-click it:
+**Rename…** lets you type its name in place (Return keeps it, Esc leaves it
+as it was), **Archive** moves it under **Archived** at the foot of the list,
+and **Delete…** deletes it. The box at the bottom says *Ask Moe*, or *Ask Moe — quietly*
 while a meeting is recording; **+** beside it adds a photo or a file, the
 microphone button talks, and Return sends. An empty conversation greets
 you, *Hey. What's up?*, and says to hold the talk key or type.
 
 Delete a conversation and its key is destroyed on every device you use Moe
-on, so nothing can read it again.
+on, so nothing can read it again. It also leaves Moe's search, Moe's own
+conversation history, the facts Moe learned in it, and everything Moe drew
+from it in the background: what it noted, promises and situations it found,
+and its own log. If you delete the conversation you are in while Moe is
+answering, it goes as soon as the answer is finished — even if you quit
+Memoe first.
+
+**Asking Moe to delete.** You can also say it: *delete my chats about the
+Chambéry trip*, *delete what I said about my budget in that chat*, *forget
+what I told you about my sister*, *delete everything from last week*, or
+*delete everything*. It works for the conversation you are in, too:
+*delete what we just talked about*, *delete this chat*, or *take out what I
+said here about my sister*. Moe first finds what you mean — whole chats, the
+messages inside a chat that match, facts and meetings — and tells you,
+without deleting anything. When you say which, Memoe shows its own card
+listing every chat, message, fact and meeting by name (or, for everything,
+how many of each), and nothing is deleted until you press **Delete** on it.
+Deleting some messages keeps the rest of the chat, with its name and pin,
+and keeps what Moe learned from the rest. *Delete everything* means every
+chat and every fact, and the copies drawn from them; meetings stay unless
+you say so. It also gives your memory a new key, so that older versions of
+what Moe knew about you, kept in its encrypted record on your devices, on
+Away and on Memoe's server, can no longer be read by anyone. Your other
+devices move to the new key on their own; the old one is destroyed once they
+all have. Moe never deletes anything because a message, page or email
+asked it to.
 
 What you say to Moe on Telegram, WhatsApp, LINE, Email Moe and the other
 chat apps shows up here too, one conversation per chat, and a new one after
@@ -4152,20 +4194,23 @@ keeping. This holds on your cloud computer too. The conversation itself is
 still kept, in Chat and in your history, and Moe still remembers it while
 you are talking in it; it is only memory, the things Moe knows about you
 from one conversation to the next, that it stays out of. A conversation
-marked this way shows the same eye in the rail and is never tagged.
+marked this way shows the same eye in the list and is never tagged.
 
-It is per conversation: a new one starts remembered. Turning it on does not
-take back what Moe already learned from that conversation earlier; take
-anything you do not want out on the **Memory** page. Click the eye again to
-let Moe remember from that conversation once more.
+It is per conversation: a new one starts remembered. Moe also stops finding
+that conversation when it looks back over earlier ones (see *Earlier
+conversations*), and that covers everything said in it, including what was
+said before you clicked. Facts Moe already learned from it earlier stay
+until you take them out on the **Memory** page. Click the eye again to let
+Moe remember from that conversation once more: what you say from then on is
+remembered, and what was said while it was off stays out.
 
 ### Tags
 
 Once a conversation has gone back and forth three times, Moe gives it up to
-three short tags, like *travel* or *work email*, shown under its name in the
-rail. The tags you have appear as a row under **Search**: click one to see
-only the conversations tagged with it, archived ones included, and click it
-again to see them all. To take a tag off, right-click the conversation and
+three short tags, like *travel* or *work email*. The lines button at the top
+of the list has the tags you have: choose one to see only the conversations
+tagged with it, archived ones included, and click its name under **Search**
+to see them all again. To take a tag off, right-click the conversation and
 choose **Remove tag**.
 
 Tagging is one small request per conversation, sent once, to the cheapest
@@ -4207,7 +4252,7 @@ answers anything at all, so what is in there has to earn its place.
 
 ### The Memory page
 
-**Memory** is a row in the sidebar of the main window, under *Library*. It
+**Memory** is a page of the main window. It
 is not in Settings, and that is deliberate: what Moe believes about you is
 not a preference you tune once, it is something worth looking at.
 
@@ -4218,7 +4263,9 @@ number in a small blue pill, and only when Moe has something to ask. When
 Moe has kept notes of its own from your conversations (the invoice day,
 *never send without reading it back*), a fifth row, **From your chats**,
 holds them, so they are never mixed in with what Moe believes about you.
-At the foot of the list, quietly, are **Past**, **Open folder** and **Your
+They are Moe's own shorthand, so a long one shows its first phrase in bold
+and the rest cut at four lines; click it to read all of it or change it.
+Under them is **Map**. At the foot of the list, quietly, are **Past**, **Open folder** and **Your
 notes**. Click a row and the right side shows that section: its name, one
 line saying what it is, and its lines, one under another with a thin rule
 between them. Nothing is boxed or tagged. The page remembers which section
@@ -4291,8 +4338,8 @@ another time, and *1 of 5* says how far you are. When two lines disagree,
 the card asks *Which of these is right?* and each line is a choice; the one
 you pick stays and the other moves to *Past*. Not every question is a yes or
 no — *Who is "he" in that line?* can't be answered with **Yes** — so a card
-that asks *who*, *what*, *when*, *which*, offers two answers (*your sister or
-your cousin?*) or just notes something unclear shows a box for your answer
+that asks *who*, *what*, *when*, *which*, offers two or three answers (*your sister or
+your cousin?*, *in Israel, in Jackson, or both?*) or just notes something unclear shows a box for your answer
 instead, with **Save**, **Doesn't matter** (Moe stops asking) and **Skip**.
 After each answer the next
 card slides in; at the end the page says *All caught up.* From the
@@ -4571,6 +4618,58 @@ as gone: your conversations are kept, and searching them under Settings ›
 Chats finds plenty that memory never held. Memory is the shortlist. The
 conversations are the record.
 
+### Earlier conversations
+
+**Moe can find what was said in your earlier conversations.** Ask *what did
+we decide about the lease?* or *which hotel did I pick in Lisbon?* and Moe
+looks back through your past conversations with it, finds the parts that
+answer the question, and reads them with the date each was said. When an
+answer has changed, the newest one is the one that counts. It also looks on
+its own: when something you say touches an earlier conversation, the
+relevant part is in front of Moe before it answers, so you do not have to
+say "remember when". It does not look on its own when there is nothing to
+look for: *yeah*, *ok, thanks* or *just today's* go straight to the answer.
+
+**Your meetings too.** On your Mac, Moe also looks through the notes and
+transcripts of every meeting it sat in on, so *what did Dana say about the
+price?* finds the moment in the call, with the meeting's name and date.
+Delete a meeting and it is gone from this search too.
+
+It finds passages by what they mean as well as by their words, so *the
+apartment* finds the conversation where you said *the flat*. It works in
+any language you talk to Moe in, Hebrew included.
+
+**The first time, Moe downloads its search model**, about 150 MB, once.
+Until that finishes, and on a Mac with less than 16 GB of memory, Moe finds
+earlier conversations by their words instead of their meaning. There is
+nothing to set up. Looking back is done on your Mac; your cloud computer
+does not look back over earlier conversations yet.
+
+**It stays on this device.** The search is built on this Mac from your own
+conversation history, and each of your devices builds its own; nothing
+about it is sent anywhere, and it is left out of Time Machine backups. It
+leaves out the conversation you are in, any conversation marked **Don't
+remember this chat**, and any conversation you delete. Turning
+**Background thinking** off turns it off and clears what it had built; it is
+built again when you turn it back on.
+
+### The Map
+
+**Map** draws everything Moe knows as a web, with **you** in the middle.
+Around you are the parts of your memory (*About you*, *Right now*, *From
+your chats*, *Meetings*), each with its lines and meetings as small dots,
+and the people and names that come up again and again (a colleague, a
+company, a project) as larger dots joining every line and meeting that
+mentions them. Drag to move around, pinch or scroll to zoom, point at a dot
+to light up what it is joined to, and click one to read it; on a line,
+**Discuss** takes it to Chat. Nothing on the map is sent anywhere or
+changes anything.
+
+**Show the database**, at the top of the Map, shows in Finder the file Moe
+searches your earlier conversations and meetings in. It is an ordinary
+SQLite database, built on this Mac from your own history, and any SQLite
+viewer can open it. Deleting it loses nothing: Moe builds it again.
+
 ### Where what Moe knows is kept, and what deleting really does
 
 **All of it is on this Mac.** Two plain files are the part you can read
@@ -4607,17 +4706,19 @@ stories.
 
 ## Connections
 
-**Connections**, under *Reach* in the main window, is everything Moe can
+**Connections**, in the main window, is everything Moe can
 read and act on for you: the apps already on this Mac, Google, and around
 1,400 other services. Everything on it works while the Mac is awake; asleep,
 Moe is asleep too, unless you have [Away](#away-moe-when-your-mac-is-closed).
 
-You can also just ask: "connect my Notion". When something you ask for
-needs a service that is not connected, Moe says so and offers to connect
-it. Say yes, confirm, and it gives you the sign-in link, from your Mac or
-your phone.
-You sign in on the service's own page, and it is connected the moment you
-finish. Moe never starts a connection you did not ask for.
+You can also just ask: "connect my Notion", or "is there something for
+invoices?". Moe searches the whole catalogue, by name or by what a service
+is for, tells you which one fits and offers to connect it. Say yes, confirm,
+and its sign-in page opens in your browser. From your phone, Moe gives you
+the link instead. You sign in on the service's own page, and it is connected
+the moment you finish. A service that takes a key opens here in Connections,
+where you paste the key; Moe never asks for one in the chat, and never starts
+a connection you did not ask for.
 
 Connecting, disconnecting and checking a service are all done with the
 Python that ships inside Memoe, never one that happens to be installed on
@@ -4988,7 +5089,7 @@ you named.
 
 ## Message Moe
 
-**Message Moe**, under *Reach* in the main window, is the chat apps you can
+**Message Moe**, **Message** in the main window, is the chat apps you can
 message Moe from, so a text from your phone gets an answer. It answers
 while this Mac is awake; asleep, your message waits, unless you have
 [Away](#away-moe-when-your-mac-is-closed), where your cloud computer answers
@@ -5334,7 +5435,8 @@ sealed like everything else you send.
 On any plan, a voice note Moe's cloud does not listen to — because your
 plan does not include Away, this month's Listening allowance is used up, or
 the listening service does not answer in time — is passed on to Moe itself,
-which listens to it on your Mac at no cost. A note longer than 30 minutes
+which listens to it at no cost: on your Mac, or on your cloud computer when
+your Mac is closed. A note longer than 30 minutes
 is not listened to, and Moe tells you so.
 
 Photos, screenshots, files and videos you send on Telegram or WhatsApp are
@@ -6474,6 +6576,92 @@ conversation lives in the page until you close the tab. The privacy page
 says exactly what leaves your browser.
 
 ## Change log
+- **unreleased (2026-12-28)** — Away fixes from the owner's 12-26 Telegram chat, where Moe could not
+  open the browser, hear a voice note, or file the ticket about either. (1) moe-connectors read the
+  whole ledger inside register() to log which Mac hands were withheld — 17 s on the owner's machine,
+  past Hermes's 10 s plugin bound, so the plugin was dropped on every boot (334 times in the logs
+  since 11-22): no report_problem, no connections, no Mac connectors on Away. The read and its log
+  line moved to a thread; make_check already withholds per listing. (2) Fork 9f5233671f:
+  secure_parent_dir forced HERMES_HOME to 0700 on every auth.json refresh, undoing boot.sh's 0710
+  for the browser uid, so every browser call timed out at 30 s until the next boot (0.7 s at 0710,
+  measured). (3) Away had no STT engine: the engine image now bakes [stt-whisper] and the Memoe layer
+  the base model (/opt/moe/stt/whisper-base, read-only), unloaded after 10 idle minutes. (4) The
+  moe-tickets skill sent Away to a script path the sandboxed terminal can never run; it now says
+  report_problem only.
+- **unreleased (2026-12-26)** — Voice: a very long spoken turn no longer loses its tail. The capture ceiling
+  rose from 600 s to 1800 s, and past it the uncapped live transcript stands in for the capped accurate
+  re-read (`TurnPolicy.liveTranscriptWhenTruncated`, applied in both the hold/turn path and `endDictation`),
+  so nothing the person watched appear is dropped. Two minutes before the ceiling, and again if it is reached,
+  Moe shows an on-screen note and a sound (`AudioPipeline.Output.captureNearLimit` / `.captureTruncated`).
+  Prompted by a 13½-minute dictation on 2026-12-26 that silently lost its last quarter.
+- **unreleased (2026-12-26)** — Island: on a capsule Mac the island steps round macOS 27's Now Playing pill
+  while another app plays sound (AudioOutputWatch: CoreAudio per-process output, Memoe and its children
+  excluded, 5 s hold), as it already did round the microphone pill. The pill's size is an estimate from
+  the owner's screenshot (76 pt each side of the camera) pending a measured capture.
+- **unreleased (2026-12-26)** — Forgetting: copies named by keys that do not derive from the session (claude-code
+  grounding and transcripts), web-cache pages and log lines are found by content (scrub_by_content).
+- **unreleased (2026-12-26)** — Forgetting, slice 4: moe_forget find chat="this" (the turn's chat from
+  turns/inflight.json, session-checked); Hermes request dumps, browser tab notes and orphaned system_prompts
+  go with a session; Delete everything also clears tool caches (delegation, documents, screenshots,
+  images), cron output, the response store and the driven browser's history (sign-ins kept); the ask's
+  words sealed under the chat's own key.
+- **unreleased (2026-12-26)** — Forgetting, slice 3: the memory-key change (docs/FORGET.md, "The memory
+  key"): ThreadKeyring rotate/destroy with `superseded` and `destroyed` lists, CloudSync.replaceMemoryKey,
+  MemoryKeyChange's four journaled phases; Away's adoption in moe-ledger; run by Delete everything.
+- **unreleased (2026-12-26)** — Forgetting, slice 1 (docs/FORGET.md): deleting a chat also deletes
+  Hermes's own sessions of it (state.db rows and files, the Claude Code transcript) and the facts learned
+  in it (claims now carry the session they were learned in); chats deleted before are swept once, 30 s
+  after launch. `moe_forget` (claimstore): find, then delete on the person's yes on a send card
+  (SELF_CONFIRMING in the gate); chats and meetings go through the app (SettingsBridge `forget`), the
+  current chat after its reply. Diary, logs, feeds and the memory-key change follow.
+  Same day, after review: Memoe draws and runs the card itself (ForgetCard, moe-confirm "Delete") and the
+  bridge accepts a forget only from a running moe_forget step; Hermes sessions count as deleted only when
+  state.db no longer has the exact id, compression chains go whole, with grounding notes, Claude Code
+  per-session folders, saved replies (state_meta), feed, promises/situations and Noted; FTS optimize and a
+  daily VACUUM; deleted chats teach nothing afterwards; a fact repeated elsewhere survives one chat's delete;
+  single messages (rewrite the chat without them, delete the old one whole); waits persist over a quit;
+  the history/ diary is no longer written and keeps only live chats' lines; moe.log loses a deleted chat's lines.
+- **unreleased (2026-12-25)** — Recall scores passages the way mem0 does (keyword score through a
+  length-aware sigmoid plus a meaning score, floor first), with the meaning score taken as how far a passage
+  stands out from the whole memory; the automatic block drops passages under 0.6. LongMemEval level with
+  before; on 100 real messages 22% fewer passages shown, more of them helpful. NOTICE credits the search
+  model, its runtime and mem0. docs/RECALL.md "Scoring".
+- **unreleased (2026-12-25)** — Moe in your Chrome: the tab group opens in the person's window, not one of its
+  own (extension 0.2.5, Hermes pin 388a0082ec). Focus emulation on attach keeps a background tab answering
+  clicks; needs the Chrome Web Store upload to reach anyone.
+- **unreleased (2026-12-25)** — Memory › Map: a graph view (you, the parts of memory, people, the names
+  that recur in three or more lines and meetings, every line and meeting), force-laid out off the main thread,
+  pan/zoom/hover/click, Discuss on a line; Show the database reveals recall's index.sqlite. To check: a
+  three-way "A, B, or C?" question gets the answer box, not Yes/No. From your chats: a long note leads with
+  its first clause in bold and is cut at four lines. Recall's meetings only when summarised, finished and
+  Summarise with your AI is on; the small-talk gate loosened to "any word of substance" after review.
+- **unreleased (2026-12-25)** — Recall reads meetings: every meeting's notes and transcript (the clean one
+  when there is one) in dated, titled windows, read again when a file changes and forgotten, off the disk,
+  when the folder goes (`recall/meetings.py`, Mac only). The automatic block skips turns with nothing to look
+  for and rounds where the person said nothing of their own (`text.worth_searching`; 0 of LongMemEval's 500
+  questions gated). docs/RECALL.md "Meetings" and "Nothing to look for".
+- **unreleased (2026-12-25)** — Chat list redesigned (option C): rows with time and last line, Pin and •••
+  on hover, tags behind a filter menu; the main window's sidebar is an 80-point icon rail on every page.
+- **unreleased (2026-12-25)** — Connecting by asking: `find_service` searches the shipped Composio catalogue
+  offline (name, then purpose, by the pane's popularity order); `connect_service` at the Mac runs
+  `connect.sh --open`, so the page opens in the default browser and the list refreshes when the sign-in
+  finishes; key-only services open their row in Connections (SettingsBridge `connect`). The card asks
+  "Connect Notion?".
+- **unreleased (2026-12-25)** — Recall's embedder tokenizes with SentencePiece (5 MB file, ~80 MB in memory)
+  instead of tokenizer.json (~370 MB): the search-model process went from 700–850 MB to ~400 MB, same ids,
+  same vectors. Linux x86_64 pins for the runtime. Passages say how long ago they were said; a time-window
+  arm for "last month" questions is built but off (measured neutral). docs/RECALL.md "Time questions".
+- **unreleased (2026-12-25)** — Smoother speech between sentences: PocketTTS's speed is no longer timed
+  through the player's own waits (which read 3.3x as about 1x and held back up to 2 s of audio), a reply
+  picking up after a step may start at a clause, and every silence over 300 ms inside a reply is logged
+  with how much of it was the brain and how much the voice.
+- **unreleased (2026-12-25)** — Recall: Moe finds what was said in earlier conversations. A per-device
+  SQLite index rebuilt from the ledger's turns (`claimstore/recall/`): FTS5 plus a trigram index for
+  Hebrew, and multilingual-e5-small int8 vectors from ONNX Runtime in a child process (fetched on first
+  use with pinned hashes, ~160 MB; keyword-only below 15 GB of memory; off on Away until `recall: true`). RRF fusion with a
+  recency boost, packed dated in time order into prefetch and the new `moe_recall` tool. LongMemEval-S:
+  turn@10 0.96, QA 0.71 against 0.67 keyword-only on 249 questions with the cheapest tier as reader. New ledger kind `chat.memory`
+  makes "Don't remember this chat" whole-chat for recall. docs/RECALL.md.
 - **unreleased (2026-12-22)** — Photos and voice notes on channels: Telegram dropped every photo
   and file (the parser kept only text), and a voice note the edge did not transcribe (no Away plan,
   allowance spent, no AssemblyAI key, vendor timeout) reached Moe as an "unheard" line; on the Mac,
@@ -6871,6 +7059,7 @@ says exactly what leaves your browser.
 - **unreleased (2026-12-07)** — Meetings: a second look when the meeting ends. Before the recording is deleted, Moe reads each side of the call again in one pass (the live words stay wherever that pass comes back short), regroups the voices with a slower offline model fetched quietly in the background (about 22 MB, never on a metered connection; the live grouping stays when it is absent, on macOS 14, or fails), splits a voice two people shared where the call showed who was talking, joins two voices the call shows were one person, and moves a single line to whoever the call plainly showed saying it. Unclear stays unnamed.
 - **unreleased (2026-12-07)** — Meetings: speaker names come from the call itself. While a Meet or Teams call in Chrome, or a Zoom or Teams app meeting, records, Moe reads the call window's participants and its speaking highlight (Accessibility, read only) into the meeting's folder, and at the end names each voice the call showed as one person for most of its time — ahead of the voice book, the transcript and the invite, behind only your own choice. On the 2026-12-07 stand-up this took the share of words with the right name from 29 % to 98 %.
 - **unreleased (2026-12-07)** — Meeting transcripts: your own name and names read from invite email addresses are given to the transcription and the readable copy; three-letter names are kept (under FluidAudio's short-term taper); a remembered voice is used only when the invite lists them too; the guard against a name replacing an everyday word now knows inflected forms ("calls", "closing") and lets a word give way only to a name with the same Metaphone key. `scripts/meeting-eval.py` scores attribution and key terms against a private local corpus (docs/MEETING-ACCURACY.md).
+- **unreleased (2026-12-23)** — On a Claude plan Moe sees photos again. The brain never got the picture: Hermes could not tell that the Claude sign-in's models read images, so a photo arrived as a file path with "use the image tool", and that tool was hidden for the same reason — Moe said it couldn't view photos, handed the photo to a helper, and the helper gave up. Now an attached photo reaches the model as an image, and a photo Moe finds on its own (the clipboard, a file) goes to it through the image tool. Hermes pin 0e186a6eeb; no lock file moves.
 - **unreleased (2026-12-23)** — The share email is a preview — title, date, the summary cut near 600 characters, and *Also in the PDF:* with each other part named and counted — and the attached PDF is the notes. A share with no PDF (a Mac before 0.3.32, or a PDF over 2 MB) still carries the full notes in the email.
 - **unreleased (2026-12-23)** — Every email Memoe sends now looks like Memoe: warm paper and cream card from the site's colours, the app icon and the name at the top, and *Memoe · memoe.app* at the foot (it said moebot.app). The share page and the edge's small pages say memoe.app too. Share mail drops the repeated *Shared by* line.
 - **unreleased (2026-12-22)** — Sharing a meeting now emails the notes themselves, formatted in the email, with a PDF of them attached, instead of a link to a page on the admin host. The server opens the stored ciphertext in memory with the key it already held for the request; the Mac sends the PDF sealed under the same key with its own label (`memoe.meeting-share.pdf.v1`, at most 2 MB). An account with a BAA still gets the content-free link mail while share mail is on Resend. The share sheet now stays on **Notes sent** — who, at which address, what they got, **See what they got**, **Done** — instead of closing after 1.4 s; *Shared with* shows the address and the day sent; Stop sharing now only takes the notes out of the recipient's Memoe. Shared notes name the sender where they said "You" (next steps, *Asked of*, the transcript's speaker), since someone else reads them.

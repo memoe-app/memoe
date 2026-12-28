@@ -75,6 +75,8 @@ struct MemoryPane: View {
     @State private var showNotes = false
     @State private var importing = false
     @State private var awayCopy = false
+    /// The meetings folder, for the Map; read when the page loads.
+    @State private var meetings: [MemoryGraph.Meeting] = []
 
     // The line being edited, its draft, the keyboard's line, the mouse's.
     @State private var editing: String?
@@ -136,7 +138,7 @@ struct MemoryPane: View {
         HStack(spacing: 0) {
             sectionList
             Rectangle().fill(Theme.rule).frame(width: 1)
-            content
+            if tab == .map { mapContent } else { content }
         }
         .background(Theme.paper)
         .overlay(alignment: .bottom) { if forgetting != nil { undoBar } }
@@ -177,6 +179,7 @@ struct MemoryPane: View {
                            pill: t == .check,
                            on: tab == t) { choose(t) }
             }
+            SectionRow(title: MemoryTab.map.title, on: tab == .map) { choose(.map) }
             Spacer(minLength: Theme.Space.base)
             SectionRow(title: "Review everything with Moe", quiet: true, small: true, on: false) { talk(MemoryTalk.everything) }
                 .help("Opens Chat with a draft: Moe goes through every memory file with you, one question at a time")
@@ -215,6 +218,49 @@ struct MemoryPane: View {
         conductor.chatDraft = draft
         NotificationCenter.default.post(name: .moeShowSection, object: nil,
                                         userInfo: ["section": MainWindow.Section.chat.rawValue])
+    }
+
+    // MARK: The map
+
+    private var graph: MemoryGraph { MemoryGraph.build(sections: sections, meetings: meetings) }
+
+    private var mapContent: some View {
+        let g = graph
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.base) {
+                Text(MemoryTab.map.title)
+                    .font(Theme.Typo.display(28)).fontWeight(.regular)
+                    .foregroundStyle(Theme.ink)
+                Spacer(minLength: 0)
+                QuietLink(title: "Show the database",
+                          help: "Shows, in Finder, the file Moe searches your earlier conversations and meetings in. It is a SQLite database, built on this Mac from your own history") {
+                    MemoryReader.revealDatabase()
+                }
+            }
+            .padding(.bottom, Theme.Space.small)
+            Text(g.isEmpty && !loading ? MemoryTab.map.empty : MemoryTab.map.subtitle)
+                .font(Theme.Typo.ui(14))
+                .foregroundStyle(Theme.ink3)
+            Text("Drag to move around, pinch or scroll to zoom, click a dot to read it.")
+                .font(Theme.Typo.ui(12))
+                .foregroundStyle(Theme.ink3)
+                .padding(.top, 2)
+        }
+        .padding(.horizontal, Theme.Space.vast)
+        .padding(.top, 44)
+        .padding(.bottom, Theme.Space.base)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.rule).frame(height: 1) }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .overlay {
+            if loading {
+                ProgressView().controlSize(.small)
+            } else if !g.isEmpty {
+                MemoryMapView(graph: g, discuss: { talk(MemoryTalk.discuss($0)) },
+                              chosen: demo?.state == .hover ? g.nodes.first { $0.kind == .person }?.id : nil)
+                    .padding(.top, 140)
+            }
+        }
     }
 
     // MARK: The section on the right
@@ -678,12 +724,14 @@ struct MemoryPane: View {
             let w: String? = (l.isEmpty && q.isEmpty)
                 ? await ScriptRunner.offMain { BackgroundLearning.explain() } : nil
             let keepsACopy = await conductor.cloud.keepsACopy()
+            let met = await ScriptRunner.offMain { MemoryGraph.meetings() }
             await MainActor.run {
                 lines = l
                 checkList = q
                 why = w
                 couldntLook = reading.couldntLook
                 awayCopy = keepsACopy
+                meetings = met
                 // A change the reload now shows is no longer pending; one a
                 // line of Hermes's memory is still waiting on stays.
                 let ids = Set(l.map(\.id) + q.map { "q:" + $0.text })

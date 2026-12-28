@@ -191,6 +191,15 @@ struct ConnectionsView: View {
             selectedID = ChromeExtension.rowID
             chrome.focusRequested = false
         }
+        // Moe was asked to connect a service that takes a key: this row.
+        // Searched for by name, because most of the catalog is only listed
+        // once somebody types it.
+        .onReceive(model.$focus) { wanted in
+            guard let wanted, mode == .services else { return }
+            search = wanted.name
+            selectedID = wanted.id
+            DispatchQueue.main.async { model.focus = nil }
+        }
         .onChange(of: model.checkingLive) { _, live in
             if !live { checkedAt = Date() }
         }

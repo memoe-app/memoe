@@ -44,6 +44,8 @@ struct ChatPane: View {
     @State private var confirmDelete: String?
     /// The conversation as one page a drag can run across (`Transcript`).
     @State private var selecting = false
+    /// The row under the pointer: its time gives way to Pin and the menu.
+    @State private var hovered: String?
     @ObservedObject private var ax = AccessibilityWatch.shared
 
     init(conductor: Conductor) {
@@ -80,31 +82,30 @@ struct ChatPane: View {
 
     private var sessions: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Conversations")
-                    .font(ChatType.section)
-                    .foregroundStyle(Theme.ink3)
+            HStack(spacing: Theme.Space.tight) {
+                Text("Chats")
+                    .font(Theme.Typo.ui(15, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
                 Spacer()
+                if !tags.isEmpty { tagMenu }
                 Button {
                     conductor.newConversation()
                     reloadThreads()
-                } label: {
-                    Image(systemName: "square.and.pencil")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Theme.ink3)
-                }
+                } label: { listIcon("plus", size: 14) }
                 .buttonStyle(.plain)
                 .help("Start a fresh conversation (⌘N)")
+                .accessibilityLabel("New chat")
             }
-            .padding(.horizontal, Theme.Space.base)
-            .padding(.top, Theme.Space.cosy)
-            .padding(.bottom, Theme.Space.small)
+            .padding(.leading, Theme.Space.cosy)
+            .padding(.trailing, Theme.Space.small)
+            .padding(.top, Theme.Space.small)
+            .padding(.bottom, Theme.Space.snug)
 
             searchField
                 .padding(.horizontal, Theme.Space.small)
-                .padding(.bottom, Theme.Space.tight)
+                .padding(.bottom, Theme.Space.snug)
 
-            if !tags.isEmpty { tagBar }
+            if let tagFilter { filterChip(tagFilter) }
 
             if threads.pinned.isEmpty, threads.recent.isEmpty,
                threads.archived.isEmpty || !query.isEmpty || tagFilter != nil {
@@ -121,12 +122,10 @@ struct ChatPane: View {
                         listHeading("Pinned")
                         ForEach(threads.pinned) { convo in threadRow(convo, pinned: true) }
                     }
-                    ForEach(grouped, id: \.0) { day, items in
-                        listHeading(day)
-                        ForEach(items) { convo in
-                            threadRow(convo)
-                        }
-                    }
+                    // Each row carries its own time, so the only heading the
+                    // rest needs is the one that ends the pinned ones.
+                    if !threads.pinned.isEmpty, !threads.recent.isEmpty { listHeading("Recent") }
+                    ForEach(threads.recent) { convo in threadRow(convo) }
                     if !threads.archived.isEmpty {
                         Button {
                             showArchived.toggle()
@@ -153,7 +152,7 @@ struct ChatPane: View {
                 .padding(.bottom, Theme.Space.base)
             }
         }
-        .frame(width: 172)
+        .frame(width: 268)
         .background(Theme.paper)
         .confirmationDialog("Delete this conversation?",
                             isPresented: .init(get: { confirmDelete != nil },
@@ -173,9 +172,17 @@ struct ChatPane: View {
         Text(title)
             .font(ChatType.section)
             .foregroundStyle(Theme.ink3)
-            .padding(.horizontal, Theme.Space.small)
-            .padding(.top, Theme.Space.base)
+            .padding(.horizontal, 10)
+            .padding(.top, Theme.Space.small)
             .padding(.bottom, Theme.Space.tight)
+    }
+
+    private func listIcon(_ symbol: String, size: CGFloat = 12, on: Bool = false) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: size, weight: .medium))
+            .foregroundStyle(on ? Theme.accentDeep : Theme.ink2)
+            .frame(width: 24, height: 24)
+            .contentShape(Rectangle())
     }
 
     /// Looks through every conversation's name and words, the archive too.
@@ -211,35 +218,46 @@ struct ChatPane: View {
         .onChange(of: query) { _, _ in reloadThreads() }
     }
 
-    /// The tags in use, as chips: one narrows the list to its chats, and
-    /// the same chip again shows them all.
-    private var tagBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Theme.Space.tight) {
-                ForEach(tags, id: \.self) { tag in
-                    let on = tag == tagFilter
-                    Button {
-                        tagFilter = on ? nil : tag
-                        reloadThreads()
-                    } label: {
-                        Text(tag)
-                            .font(Theme.Typo.ui(11, weight: on ? .semibold : .regular))
-                            .foregroundStyle(on ? Theme.accentDeep : Theme.ink2)
-                            .lineLimit(1)
-                            .padding(.horizontal, 8)
-                            .frame(height: 22)
-                            .background(Capsule().fill(on ? Theme.selected : Theme.sunk))
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help(on ? "Show every conversation" : "Show only conversations tagged \(tag)")
-                    .accessibilityLabel("Tag \(tag)")
-                    .accessibilityAddTraits(on ? .isSelected : [])
-                }
+    /// The tags in use, behind one button: as a strip of chips they ran off
+    /// the edge of the list.
+    private var tagMenu: some View {
+        Menu {
+            Picker("Show", selection: .init(get: { tagFilter }, set: { tagFilter = $0; reloadThreads() })) {
+                Text("All chats").tag(String?.none)
+                ForEach(tags, id: \.self) { Text($0).tag(String?.some($0)) }
             }
-            .padding(.horizontal, Theme.Space.small)
+            .pickerStyle(.inline)
+        } label: { listIcon("line.3.horizontal.decrease", size: 13, on: tagFilter != nil) }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Show only one tag")
+        .accessibilityLabel("Filter by tag")
+    }
+
+    /// What the list is narrowed to, always in sight while it is.
+    private func filterChip(_ tag: String) -> some View {
+        Button {
+            tagFilter = nil
+            reloadThreads()
+        } label: {
+            HStack(spacing: 5) {
+                Text(tag).lineLimit(1)
+                Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
+            }
+            .font(Theme.Typo.ui(11, weight: .semibold))
+            .foregroundStyle(Theme.accentDeep)
+            .padding(.horizontal, 9)
+            .frame(height: 22)
+            .background(Capsule().fill(Theme.selected))
+            .contentShape(Capsule())
         }
-        .padding(.bottom, Theme.Space.tight)
+        .buttonStyle(.plain)
+        .padding(.horizontal, Theme.Space.small)
+        .padding(.bottom, Theme.Space.snug)
+        .help("Show every conversation")
+        .accessibilityLabel("Showing \(tag). Show every conversation")
     }
 
     @ViewBuilder
@@ -271,16 +289,16 @@ struct ChatPane: View {
                               pinned: Bool, archived: Bool) -> some View {
         let on = convo.id == conductor.currentConversationID
         let mark = marks[convo.id] ?? .init()
+        let pointed = hovered == convo.id
         return Button {
             conductor.openConversation(id: convo.id)
         } label: {
             VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(convo.title)
-                        .font(Theme.Typo.ui(12, weight: on ? .semibold : .regular))
-                        .foregroundStyle(on ? Theme.ink : Theme.ink2)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
+                        .font(Theme.Typo.ui(13, weight: .semibold))
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
                     if mark.forget {
                         Image(systemName: "eye.slash")
                             .font(.system(size: 9.5, weight: .semibold))
@@ -288,50 +306,57 @@ struct ChatPane: View {
                             .help("Not remembered")
                             .accessibilityLabel("Not remembered")
                     }
-                }
-                if !mark.tags.isEmpty {
-                    Text(mark.tags.joined(separator: " · "))
-                        .font(Theme.Typo.ui(10.5))
-                        .foregroundStyle(Theme.ink3)
+                    Spacer(minLength: Theme.Space.tight)
+                    Text(ConversationPreview.when(convo.updatedAt))
+                        .font(Theme.Typo.ui(11))
+                        .foregroundStyle(Theme.ink2)
                         .lineLimit(1)
+                        .fixedSize()
+                        // Kept in the layout, so nothing moves under the pointer.
+                        .opacity(pointed ? 0 : 1)
                 }
+                Text(ConversationPreview.line(convo))
+                    .font(Theme.Typo.ui(12))
+                    .foregroundStyle(Theme.ink2)
+                    .lineLimit(1)
             }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Theme.Space.small)
-                .padding(.vertical, Theme.Space.snug)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous)
-                        .fill(on ? Theme.selected : Color.clear)
-                )
-                .contentShape(Rectangle())
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous)
+                    .fill(on ? Theme.selected : (pointed ? Theme.hover : Color.clear))
+            )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .contextMenu {
-            Button(pinned ? "Unpin" : "Pin") {
-                conductor.pinConversation(id: convo.id, !pinned)
-                reloadThreads()
-            }
-            Button("Rename…") {
-                renameText = convo.title
-                renaming = convo.id
-            }
-            Button(archived ? "Move out of the archive" : "Archive") {
-                conductor.archiveConversation(id: convo.id, !archived)
-                reloadThreads()
-            }
-            if !mark.tags.isEmpty {
-                Menu("Remove tag") {
-                    ForEach(mark.tags, id: \.self) { tag in
-                        Button(tag) {
-                            conductor.removeConversationTag(tag, id: convo.id)
-                            reloadThreads()
-                        }
-                    }
+        .overlay(alignment: .topTrailing) {
+            if pointed {
+                HStack(spacing: 0) {
+                    Button {
+                        conductor.pinConversation(id: convo.id, !pinned)
+                        reloadThreads()
+                    } label: { listIcon(pinned ? "pin.slash" : "pin", size: 11) }
+                    .buttonStyle(.plain)
+                    .help(pinned ? "Unpin" : "Pin")
+                    .accessibilityLabel(pinned ? "Unpin" : "Pin")
+                    Menu { threadMenu(convo, mark: mark, pinned: pinned, archived: archived) }
+                        label: { listIcon("ellipsis") }
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .help("More")
+                        .accessibilityLabel("More")
                 }
+                .padding(.top, 3)
+                .padding(.trailing, Theme.Space.tight)
             }
-            Divider()
-            Button("Delete…", role: .destructive) { confirmDelete = convo.id }
         }
+        .onHover { inside in
+            if inside { hovered = convo.id } else if hovered == convo.id { hovered = nil }
+        }
+        .contextMenu { threadMenu(convo, mark: mark, pinned: pinned, archived: archived) }
         .accessibilityAction(named: pinned ? "Unpin" : "Pin") {
             conductor.pinConversation(id: convo.id, !pinned)
             reloadThreads()
@@ -340,6 +365,36 @@ struct ChatPane: View {
             renameText = convo.title
             renaming = convo.id
         }
+    }
+
+    /// The same choices on a right-click and behind the row's ••• button.
+    @ViewBuilder
+    private func threadMenu(_ convo: ConversationStore.Conversation, mark: ConversationStore.Marks,
+                            pinned: Bool, archived: Bool) -> some View {
+        Button(pinned ? "Unpin" : "Pin") {
+            conductor.pinConversation(id: convo.id, !pinned)
+            reloadThreads()
+        }
+        Button("Rename…") {
+            renameText = convo.title
+            renaming = convo.id
+        }
+        Button(archived ? "Move out of the archive" : "Archive") {
+            conductor.archiveConversation(id: convo.id, !archived)
+            reloadThreads()
+        }
+        if !mark.tags.isEmpty {
+            Menu("Remove tag") {
+                ForEach(mark.tags, id: \.self) { tag in
+                    Button(tag) {
+                        conductor.removeConversationTag(tag, id: convo.id)
+                        reloadThreads()
+                    }
+                }
+            }
+        }
+        Divider()
+        Button("Delete…", role: .destructive) { confirmDelete = convo.id }
     }
 
     // MARK: - Thread
@@ -745,25 +800,6 @@ struct ChatPane: View {
         threads = ConversationList.arrange(conductor.conversations(matching: query),
                                            marks: marks,
                                            searching: !query.isEmpty, tag: tagFilter)
-    }
-
-    private static let day: DateFormatter = {
-        let f = DateFormatter()
-        f.dateStyle = .medium
-        f.timeStyle = .none
-        f.doesRelativeDateFormatting = true
-        return f
-    }()
-
-    private var grouped: [(String, [ConversationStore.Conversation])] {
-        var order: [String] = []
-        var byDay: [String: [ConversationStore.Conversation]] = [:]
-        for convo in threads.recent {
-            let key = Self.day.string(from: convo.updatedAt)
-            if byDay[key] == nil { order.append(key) }
-            byDay[key, default: []].append(convo)
-        }
-        return order.map { ($0, byDay[$0] ?? []) }
     }
 }
 

@@ -437,6 +437,71 @@ struct NotchGeometryTests {
         #expect(posed.indicator.pill == CGRect(x: -72, y: 3, width: 152, height: 40))
     }
 
+    // MARK: - macOS 27's Now Playing pill
+
+    /// ESTIMATED from the owner's screenshot (2026-12-26), pending a
+    /// measured capture: round the camera, 76 pt each side of the centre
+    /// line, the microphone pill's rows. It covers where the screenshot lost
+    /// the ring (42 pt left) and the "Thin" of "Thinking" (37–62 pt right),
+    /// and it is flagged as not measured.
+    @Test func theNowPlayingPillIsTheEstimateAndSaysSo() throws {
+        let c = try #require(Self.capsuleMac().capsule)
+        #expect(c.nowPlaying == CGRect(x: -76, y: 3, width: 152, height: 40))
+        #expect(NotchGeometry.measuredCapsules["Mac17,13"]?.nowPlayingMeasured == false)
+        #expect(c.nowPlaying.contains(CapsuleIsland.hardware(c)))
+        #expect(c.nowPlaying.minX < -42 && c.nowPlaying.maxX > 62)
+        // The hand-posed capsule gets the same.
+        let posed = NotchGeometry.CapsuleCutout(topGap: 8.5, size: CGSize(width: 58, height: 31), measured: true)
+        #expect(posed.nowPlaying == c.nowPlaying)
+        // And an unmeasured one gets it in proportion, round its camera.
+        let scaled = NotchGeometry.capsule(reported: CGSize(width: 50, height: 34), model: nil)
+        #expect(scaled.nowPlaying.contains(CapsuleIsland.hardware(scaled)))
+        #expect(scaled.nowPlaying.width < c.nowPlaying.width)
+    }
+
+    /// What the island cannot be seen in is the union of whichever pills
+    /// are live; the microphone-only answer is unchanged.
+    @Test func theOccupiedRectangleIsTheUnionOfLivePills() throws {
+        let c = try #require(Self.capsuleMac().capsule)
+        #expect(CapsuleIsland.occupied(c, live: []) == CapsuleIsland.hardware(c))
+        #expect(CapsuleIsland.occupied(c, live: .mic) == CapsuleIsland.occupied(c, indicatorLive: true))
+        #expect(CapsuleIsland.occupied(c, live: .nowPlaying) == CGRect(x: -76, y: 3, width: 152, height: 40))
+        #expect(CapsuleIsland.occupied(c, live: [.mic, .nowPlaying]) == CGRect(x: -76, y: 3, width: 156, height: 40))
+    }
+
+    /// The screenshot's defect, as numbers: with music playing, each side's
+    /// content is beside the Now Playing pill, 4 pt clear, for every pair
+    /// of reaches the folded states produce — and with both pills, beside
+    /// both.
+    @Test func whatTheIslandShowsIsNeverUnderTheNowPlayingPill() throws {
+        let c = try #require(Self.capsuleMac().capsule)
+        for live: NotchGeometry.SystemPills in [.nowPlaying, [.mic, .nowPlaying]] {
+            let occupied = CapsuleIsland.occupied(c, live: live)
+            for (l, r) in [(27.0, 21.0), (0.0, 67.0), (27.0, 0.0), (125.0, 240.0), (0.0, 22.0)] {
+                let f = CapsuleIsland.folded(c, leftReach: l, rightReach: r, live: live)
+                let s = CapsuleIsland.slots(c, leftReach: l, rightReach: r, live: live)
+                if let left = s.left {
+                    #expect(left.maxX <= occupied.minX - CapsuleIsland.clearance)
+                } else { #expect(l == 0) }
+                if let right = s.right {
+                    #expect(right.minX >= occupied.maxX + CapsuleIsland.clearance)
+                    #expect(right.maxX + 756 <= 1045)   // never past the old outer limit
+                } else { #expect(r == 0) }
+                #expect(f.minY == 8.5 && f.height == 31)
+            }
+        }
+        // Working, as drawn: ring left, "Thinking" right.
+        let f = CapsuleIsland.folded(c, leftReach: 27, rightReach: 67, live: .nowPlaying)
+        #expect(f.minX == -107)   // 76 of pill, 4 clear, 27 of ring
+        #expect(f.maxX == 147)    // 76 of pill, 4 clear, 67 of word
+        // At rest nothing is added.
+        #expect(CapsuleIsland.folded(c, leftReach: 0, rightReach: 0, live: .nowPlaying)
+                == CapsuleIsland.hardware(c))
+        // The open card's header steps round it too.
+        let h = CapsuleIsland.header(c, cardWidth: 420, inset: 14, height: 14, live: .nowPlaying)
+        #expect(h.left.maxX == -80 && h.right.minX == 80)
+    }
+
     /// Which box is a capsule's, from its size alone — what the panel's
     /// height arithmetic is handed.
     @Test func aCapsulesBoxIsKnownByItsSize() {

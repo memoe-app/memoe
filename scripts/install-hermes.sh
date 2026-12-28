@@ -205,7 +205,24 @@ HERMES_BRANCH="${HERMES_BRANCH:-claude-code-runtime}"
 # bridge like cronjob_manage. In the hermes-tools MCP server it had no Claude
 # sign-in, so when the vision provider failed the rescue refused and Moe could
 # not look at images. No lock file moves.
-HERMES_COMMIT="${HERMES_COMMIT-33f5c5a6e9dc46e2e39e15a219e7d21a0c1440e1}"
+# 0e186a6eeb (on top of 33f5c5a6e9, branch memoe/native-image): a Claude
+# Code brain reads images. No catalog knew claude-code-cli/opus, so every photo
+# went the text route and vision_analyze was hidden by the same verdict: the
+# brain said "I can't view photos" with a model that reads them. Now an
+# attached photo reaches it as an image block and vision_analyze hands it the
+# pixels. No lock file moves.
+#
+# 388a0082ec (on top of 0e186a6eeb, same branch): the Chrome extension, 0.2.5,
+# opens Moe's tab group in the person's own window instead of a window of its
+# own. Extension and comments only: no lock file moves.
+#
+# 9f5233671f (on top of 388a0082ec): a credential written straight into the
+# home (auth.json) keeps HERMES_HOME_MODE instead of forcing 0700, so the
+# cloud computer's browser uid can still reach its profile after a token
+# refresh; and the engine image bakes [stt-whisper] for its voice notes. On a
+# Mac HERMES_HOME_MODE is unset, so the home is 0700 exactly as before. The
+# Dockerfile is not seeded to a Mac; no lock file moves.
+HERMES_COMMIT="${HERMES_COMMIT-9f5233671f6c018f2e929f2ff8c4a295d3d668f8}"
 # The same set the seed is built with (stage-hermes-seed.sh SEED_EXTRAS). Since
 # the 3.14 line Hermes no longer installs an extra on first use here — lazy
 # installs are off — so what is not synced now is a feature that is refused.

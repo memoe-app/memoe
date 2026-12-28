@@ -1935,6 +1935,11 @@ final class ConnectionsModel: ObservableObject {
     /// People waiting to be let in on a chat platform (the banner).
     @Published private(set) var pairings: [Pairing] = []
 
+    /// A service Moe was asked to open this page on. The pane takes it once
+    /// and clears it, whether it was already on screen or is just opening.
+    struct Focus: Equatable { var id: String; var name: String }
+    @Published var focus: Focus?
+
     private var catalogCache: Data?
     private var generation = 0
 

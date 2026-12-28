@@ -45,6 +45,13 @@ Mac control — cua-driver, from Cua (https://github.com/trycua/cua),
 © 2025 Cua AI, Inc., MIT. Hermes installs and runs it as a separate
 program, and nothing of it is linked into Memoe.
 
+Earlier conversations — finding passages by meaning downloads, on first use,
+multilingual-e5-small by Liang Wang et al. (intfloat, MIT) in an int8 ONNX
+conversion, its SentencePiece tokenizer model, ONNX Runtime (© Microsoft
+Corporation, MIT), SentencePiece (© Google LLC, Apache-2.0) and FlatBuffers
+(© Google LLC, Apache-2.0). The way keyword and meaning scores are combined
+is adapted from mem0 (© Mem0, Apache-2.0), mem0/utils/scoring.py.
+
 Signal — connecting Signal (and nothing else) downloads signal-cli 0.14.8
 (© AsamK and contributors, GPL-3.0-or-later), which contains libsignal 0.102.1
 (© Signal Messenger, LLC, AGPL-3.0-only), and an Eclipse Temurin JRE

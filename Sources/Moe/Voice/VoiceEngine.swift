@@ -370,6 +370,16 @@ final class VoiceEngine {
     /// The streaming model's text for the turn, in case the accurate read
     /// fails outright.
     private var lastStreamingText = ""
+    /// True once this turn's capture reached its ceiling and began dropping
+    /// audio: the accurate re-read then only covers the first part, so the
+    /// live transcript (uncapped) is the complete one and must win. Set from
+    /// the `.captureTruncated` event, read in `.transcribe`, cleared when a
+    /// capture begins. Kept on the main actor so `.transcribe` reads it
+    /// without racing `.capture(false)`, which resets the pipeline's flag.
+    private var captureTruncatedThisTurn = false
+    /// The dictation feature's last live partial, so a dictation whose
+    /// capture overflowed still returns the whole thing (`endDictation`).
+    private var lastDictationText = ""
     /// The recogniser's last partial, in any state (`reportWords`).
     private var lastPartial = ""
     /// When the transcript last got longer. The machine's `.wordStall`
@@ -1195,6 +1205,13 @@ final class VoiceEngine {
     /// A reply's audio is out: playing, or queued to play.
     var isSpeaking: Bool { speech.busy }
 
+    /// Nothing is playing and nothing is in the way of playing: words handed
+    /// over now are heard now. False while a reply is held or parked, when
+    /// there is no silence to shorten.
+    var speakerQuiet: Bool {
+        voiceReady && !speech.busy && !holdingReply && heldSpeech.isEmpty && Self.mayTalk(in: machine.state)
+    }
+
     /// Run `done` once everything already asked of the pipeline is done —
     /// for the stop's receipt, which wants the moment the capture really
     /// closed, not the moment it was asked to.
@@ -1411,6 +1428,7 @@ final class VoiceEngine {
         dictationRequested = false
         feed(.suspend)
         dictating = true
+        lastDictationText = ""
         do { try frontEnd.start() } catch {
             Log.write("AUDIO GRAPH FAILED: \(error)")
             onError?("Microphone unavailable: \(error.localizedDescription)")
@@ -1431,16 +1449,28 @@ final class VoiceEngine {
     func endDictation() async -> String {
         dictationRequested = false
         guard dictating else { return "" }
-        let audio = await pipe { p -> [Float] in
+        let live = lastDictationText
+        let result = await pipe { p -> (audio: [Float], truncated: Bool) in
             await p.setAsr(false)
             let audio = await p.takeCapture()
+            // Before `setCapture(false)` clears it: did the recording overflow?
+            let truncated = await p.captureTruncated
             await p.setCapture(false, prerollSeconds: 0)
-            return audio
+            return (audio, truncated)
         }.value
-        Log.write("dictation: released, \(audio.count) samples")
+        Log.write("dictation: released, \(result.audio.count) samples")
         var text = ""
-        if audio.count > Int(AudioPipeline.rate * 0.25) {
-            text = await transcribe(audio)
+        if result.audio.count > Int(AudioPipeline.rate * 0.25) {
+            text = await transcribe(result.audio)
+        }
+        // A dictation long enough to overflow the ceiling: the re-read stops
+        // partway, so keep the live transcript if it has more.
+        if let liveTrimmed = TurnPolicy.liveTranscriptWhenTruncated(truncated: result.truncated,
+                                                                    read: text, live: live) {
+            Log.write("dictation: recording hit the cap — keeping the live transcript "
+                      + "(\(TurnPolicy.words(liveTrimmed).count) words) over the capped re-read "
+                      + "(\(TurnPolicy.words(text).count) words)")
+            text = liveTrimmed
         }
         pipe { await $0.resetAsr() }
         onDictationPartial?("")
@@ -1679,6 +1709,7 @@ final class VoiceEngine {
 
         case .capture(let on):
             if on, !captureOn {
+                captureTruncatedThisTurn = false
                 turnVad = VoiceDebug.VadStats()
                 turnPauses = TurnPauses()
                 // A new capture: an owner-gate reading from an earlier one
@@ -1849,6 +1880,10 @@ final class VoiceEngine {
             beginTrace()
             mark(\.turnDecidedMs)
             let fallback = lastStreamingText
+            // Read on the main actor, before `.capture(false)` later in this
+            // batch resets the pipeline's own flag: did this turn's recording
+            // overflow the ceiling? If so the re-read only saw the first part.
+            let truncated = captureTruncatedThisTurn
             // The recogniser keeps this turn's words; a voice going on after
             // the decision is counted from here.
             wordBaseline = TurnPolicy.words(fallback).count
@@ -2007,6 +2042,17 @@ final class VoiceEngine {
                         Log.write(TurnEngine.logLine(.endpointerFallback, audioSeconds: audioSeconds, ms: nil,
                                                      why: "the accurate model is still loading"))
                     }
+                }
+                // The recording overflowed its ceiling: the re-read above was
+                // built from the capped audio and stops partway, while the
+                // live recogniser heard the whole turn. Keep whichever has
+                // more words — never drop the tail the person watched appear.
+                if let live = TurnPolicy.liveTranscriptWhenTruncated(truncated: truncated,
+                                                                     read: text, live: fallback) {
+                    Log.write("turn: recording hit the cap — keeping the live transcript "
+                              + "(\(TurnPolicy.words(live).count) words) over the capped re-read "
+                              + "(\(TurnPolicy.words(text).count) words)")
+                    text = live
                 }
                 // Stopped while it was being read — a double-tap, a dismiss, a
                 // newer turn: the machine would ignore it, so nothing more is
@@ -2373,6 +2419,22 @@ final class VoiceEngine {
             feed(.speechEnded)
             askTurnModel()
 
+        case .captureNearLimit(let secondsLeft):
+            // The recording is nearing the ceiling. Say so once, on screen and
+            // with a sound, while there is still room to wrap up — nothing is
+            // lost yet, and the live transcript carries anything past it.
+            let mins = max(1, Int((secondsLeft / 60).rounded()))
+            onNotice?("Still recording — about \(mins) minute\(mins == 1 ? "" : "s") of room left. "
+                      + "Everything so far is kept, and nothing after will be lost.")
+            frontEnd.cue(.close)
+            Log.write("voice: recording near the cap — \(Int(secondsLeft)) s of room left, nudged")
+
+        case .captureTruncated:
+            // The buffer is full. The live recogniser keeps going, so its
+            // transcript now stands in for the re-read past this point.
+            captureTruncatedThisTurn = true
+            onNotice?("This is a long one — still listening, and keeping every word.")
+
         case .woke(let score):
             // Settings recording "Hey Moe" to teach it is not calling it.
             guard !dictating, !settingsHasMic else { return }
@@ -2386,6 +2448,10 @@ final class VoiceEngine {
 
         case .partial(let text):
             if dictating {
+                // Keep the longest live text: the final partial is the whole
+                // dictation, and it is all that survives if the capture
+                // overflowed the ceiling.
+                if text.count > lastDictationText.count { lastDictationText = text }
                 onDictationPartial?(text)
                 return
             }

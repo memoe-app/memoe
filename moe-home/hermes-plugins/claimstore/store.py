@@ -1278,8 +1278,15 @@ class ClaimStore(object):
 
     def assert_claim(self, target: str, text: str, *, source: str = "",
                      key: Optional[str] = None,
-                     after: Optional[Sequence[str]] = None) -> Optional[str]:
+                     after: Optional[Sequence[str]] = None,
+                     session: str = "") -> Optional[str]:
         """Record ``text`` as true for ``target``. Returns the claim id.
+
+        ``session`` is the Hermes session the fact was learned in, when it was
+        learned from a conversation: deleting that conversation forgets it too
+        (forget.py). An opaque id, kept beside the sealed text — never a
+        thread id, which would file the claim under a conversation
+        (README, "No thread field").
 
         A no-op (returning the id, appending nothing) when the claim is
         already live and says the same thing — the log records changes of
@@ -1292,14 +1299,56 @@ class ClaimStore(object):
         resolved = self.resolve(target)
         standing = {c.id: c for c in resolved.live}.get(cid)
         if standing is not None and standing.text == text and (key is None or standing.key == key):
+            # Said again: nothing goes in the log, but this Mac notes who
+            # said it, so deleting one of the chats does not take a fact
+            # another chat (or the person) also gave (forget.py).
+            self.note_taught(target, cid, session)
             return cid
         if cid in resolved.unreadable and not self.seals:
             # Live under a key we do not hold, and we could only add a
             # plaintext copy: the fact is already there; leave it.
             return cid
-        self.append(KIND_CLAIM, self.claim_body(ASSERT, cid, target, source, text, key),
-                    after=self.frontier() if after is None else after)
+        body = self.claim_body(ASSERT, cid, target, source, text, key)
+        if session:
+            body["session"] = str(session)[:80]
+        self.append(KIND_CLAIM, body, after=self.frontier() if after is None else after)
         return cid
+
+    TAUGHT_FILENAME = "claimstore-taught.json"
+
+    def note_taught(self, target: str, cid: str, session: str) -> None:
+        """Local and small: claim → the extra sessions that repeated it ("" for
+        a save with none, such as the person's own)."""
+        if self.state_dir is None:
+            return
+        path = Path(self.state_dir) / self.TAUGHT_FILENAME
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        k = "%s:%s" % (target, cid)
+        who = data.get(k) if isinstance(data.get(k), list) else []
+        s = str(session or "")[:80]
+        if s in who:
+            return
+        data[k] = (who + [s])[-50:]
+        try:
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            os.replace(str(tmp), str(path))
+        except OSError:
+            pass
+
+    def taught(self) -> Dict[str, List[str]]:
+        if self.state_dir is None:
+            return {}
+        try:
+            data = json.loads((Path(self.state_dir) / self.TAUGHT_FILENAME).read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
 
     def claim_body(self, op: str, cid: str, target: str, source: str,
                    text: Optional[str] = None, key: Optional[str] = None) -> Dict[str, Any]:

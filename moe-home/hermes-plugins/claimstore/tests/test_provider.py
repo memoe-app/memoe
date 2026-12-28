@@ -1,5 +1,6 @@
 """The provider against the MemoryProvider seam: lifecycle, hooks, discovery."""
 
+import json
 import shutil
 
 import pytest
@@ -162,8 +163,11 @@ def test_non_primary_context_never_writes(hermes_home, ledger_dir, monkeypatch):
     assert provider.store.live("memory") == ["pre-existing"], "and writes nothing"
 
 
-def test_provider_exposes_no_tools(provider):
-    assert provider.get_tool_schemas() == []
+def test_provider_exposes_recall_and_forget_and_no_memory_write(provider):
+    """No write tool: the built-in memory tool is the one write surface.
+    Recall's search is a read (docs/RECALL.md); forgetting deletes only on
+    the person's yes on a card (docs/FORGET.md)."""
+    assert [s["name"] for s in provider.get_tool_schemas()] == ["moe_recall"]
 
 
 def test_system_prompt_block_is_static_and_short(provider):
@@ -293,7 +297,7 @@ def test_memory_manager_accepts_the_provider(provider):
     manager.add_provider(provider)
     assert manager.providers == [provider]
     assert "MEMORY STORE" in manager.build_system_prompt()
-    assert manager.get_all_tool_schemas() == []
+    assert [s["name"] for s in manager.get_all_tool_schemas()] == ["moe_recall"]
 
     manager.notify_memory_tool_write(
         {"success": True},
@@ -506,3 +510,15 @@ def test_rank_claims_is_pure_and_dependency_free():
     assert claimstore.rank_claims(set(), corpus, [("memory", "alpha beta")], 3) == []
     assert claimstore.rank_claims({"alpha"}, corpus, [], 3) == []
     assert claimstore._tokens("What do YOU know about the") == frozenset()
+
+
+def test_forget_is_not_a_memory_provider_tool():
+    """Registered by moe-profile instead (see its tests): the claude-code
+    child never loads a memory provider."""
+    seen = {}
+
+    class Ctx:
+        def register_tool(self, **kw): seen[kw["name"]] = kw
+        def __getattr__(self, name): return lambda *a, **k: None
+    claimstore.register(Ctx())
+    assert "moe_forget" not in seen

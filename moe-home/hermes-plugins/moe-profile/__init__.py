@@ -395,6 +395,38 @@ def register(ctx):
         description=TOOL_SCHEMA["description"],
         emoji="🧠",
     )
+    _register_forget(ctx)
+
+
+def _forget():
+    """claimstore's forget module, from the sibling plugin directory. The
+    claude-code child's tool server loads general plugins like this one and
+    never a memory provider, so this is where moe_forget is registered."""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if here not in sys.path:
+        sys.path.append(here)
+    from claimstore import forget  # noqa: WPS433
+    return forget
+
+
+def _forget_handler(args, **kwargs):
+    try:
+        return _forget().tool_handler(args, **kwargs)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("moe_forget: %s", exc)
+        return json.dumps({"error": "forgetting is not available right now", "detail": str(exc)})
+
+
+def _register_forget(ctx):
+    """Toolset "moe_profile": a direct-surface toolset in the fork, so the
+    tool is never deferred behind tool_search."""
+    try:
+        schema = _forget().SCHEMA
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("moe_forget not offered: claimstore could not be loaded (%s)", exc)
+        return
+    ctx.register_tool(name="moe_forget", toolset="moe_profile", schema=schema,
+                      handler=_forget_handler, description=schema["description"], emoji="🗑️")
 
 
 # TODO(configure-hermes.py, owned elsewhere): install this plugin.

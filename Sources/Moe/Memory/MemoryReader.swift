@@ -144,7 +144,7 @@ enum MemoryEdit: Equatable {
 
 /// One section of the Memory page's own list (design B, 2026-09-22).
 enum MemoryTab: String, CaseIterable {
-    case you, people, now, check, chats, past
+    case you, people, now, check, chats, past, map
 
     var title: String {
         switch self {
@@ -154,6 +154,7 @@ enum MemoryTab: String, CaseIterable {
         case .check: return "To check"
         case .chats: return "From your chats"
         case .past: return "Past"
+        case .map: return "Map"
         }
     }
 
@@ -164,8 +165,9 @@ enum MemoryTab: String, CaseIterable {
         case .people: return "The people in your life, as Moe knows them. Click a line to change it."
         case .now: return "What is going on for you at the moment. Click a line to change it."
         case .check: return "Moe isn't sure about these. Your answers set it straight."
-        case .chats: return "Notes Moe kept from your conversations. Click a line to change it."
+        case .chats: return "Notes Moe jotted down during your conversations, in its own shorthand. Click one to read all of it or change it."
         case .past: return "Lines Moe no longer uses. Restore one to bring it back."
+        case .map: return "Everything Moe knows, drawn around you. Lines join what belongs together."
         }
     }
 
@@ -178,6 +180,7 @@ enum MemoryTab: String, CaseIterable {
         case .check: return "Nothing to check."
         case .chats: return "No notes from your chats yet."
         case .past: return "Nothing in the past."
+        case .map: return "Nothing to draw yet. The map fills in as Moe gets to know you."
         }
     }
 
@@ -188,7 +191,7 @@ enum MemoryTab: String, CaseIterable {
         case .you: return "identity"
         case .people: return "people"
         case .now: return "threads"
-        case .check, .chats, .past: return nil
+        case .check, .chats, .past, .map: return nil
         }
     }
 
@@ -528,6 +531,18 @@ enum MemoryReader {
         return out.prefix(1).uppercased() + out.dropFirst()
     }
 
+    /// A long line's headline and the rest: its first clause, when the line
+    /// runs past three lines' worth and the clause is a readable length.
+    /// Nil for a short line, which is drawn whole.
+    static func lead(_ text: String) -> (String, String)? {
+        guard text.count > 160 else { return nil }
+        // The earliest clause end, wherever it is.
+        let ends = [". ", "; ", ": "].compactMap { text.range(of: $0) }
+            .filter { r in (12...110).contains(text.distance(from: text.startIndex, to: r.lowerBound)) }
+        guard let r = ends.min(by: { $0.lowerBound < $1.lowerBound }) else { return nil }
+        return (String(text[..<r.upperBound]), String(text[r.upperBound...]))
+    }
+
     /// The bold name at the start of a people line, if it has one.
     static func boldName(_ text: String) -> String? {
         guard text.hasPrefix("**") else { return nil }
@@ -636,7 +651,7 @@ enum MemoryReader {
     /// The section to open on: the one last chosen this session, unless it
     /// has since gone (From your chats, emptied), then You.
     static func opening(_ remembered: MemoryTab, shown: [MemoryTab]) -> MemoryTab {
-        shown.contains(remembered) || remembered == .past ? remembered : .you
+        shown.contains(remembered) || remembered == .past || remembered == .map ? remembered : .you
     }
 
     /// Archived crawl lines, most recent first: events that are over, older
@@ -786,6 +801,12 @@ enum MemoryReader {
         MemoryFolder.ensure(memoryDir: memoryDir, hermesDir: hermesDir)
     }
 
+    /// Recall's index: one SQLite file on this Mac, rebuilt from the
+    /// ledger, holding the words of earlier conversations and meetings.
+    static var database: URL {
+        Paths.home.appendingPathComponent("recall", isDirectory: true).appendingPathComponent("index.sqlite")
+    }
+
     /// The page's one line about the cloud copy — only when there is one.
     static func whereItLives(awayCopy: Bool) -> String? {
         awayCopy ? "With Away on, your machine in the cloud keeps a sealed copy in step." : nil
@@ -863,6 +884,11 @@ struct CheckCard: Identifiable, Equatable {
         // "A or B?" offers two answers; ", or did that change?" is still a yes.
         if q.range(of: #"[^,]\s+or\s+[^?]*\?$"#, options: [.regularExpression, .caseInsensitive]) != nil,
            q.range(of: #"\bor not\?$"#, options: [.regularExpression, .caseInsensitive]) == nil {
+            return false
+        }
+        // "In Israel, in Jackson, or split your time?" — a list ending in
+        // ", or": three answers, and Yes cannot pick one (owner, 2026-12-25).
+        if q.range(of: #",\s[^,?]+,\s+or\s+[^?]*\?$"#, options: [.regularExpression, .caseInsensitive]) != nil {
             return false
         }
         return true
@@ -990,6 +1016,7 @@ enum MemoryTalk {
         case .check: return ["questions.md", "check.md"]
         case .chats: return ["MEMORY.md"]
         case .past: return ["archive.md"]
+        case .map: return []
         }
     }
 
@@ -1008,7 +1035,7 @@ enum MemoryTalk {
         case .now: what = "what you think is going on for me right now — the Right now lines in my memory"
         case .check: what = "the things you're not sure about in my memory"
         case .chats: what = "the notes you kept from our conversations"
-        case .past: return nil
+        case .past, .map: return nil
         }
         return "Let's go through \(what) (\(list(files(tab)))). Ask me about anything that looks off, one at a time, and fix it as we go."
     }

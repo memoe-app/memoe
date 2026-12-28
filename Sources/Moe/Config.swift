@@ -1518,6 +1518,23 @@ enum Log {
         }
     }
 
+    /// Rewrite both generations of the log on its own queue, so no line is
+    /// written in between: `keep` returns the line to keep (changed or not),
+    /// or nil to drop it. For deleting what a person deleted
+    /// (docs/FORGET.md).
+    static func rewrite(_ keep: @escaping (String) -> String?) {
+        queue.sync {
+            let url = Paths.logs.appendingPathComponent(fileName)
+            for file in [url, URL(fileURLWithPath: url.path + ".1")] {
+                guard let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
+                let lines = text.components(separatedBy: "\n")
+                let kept = lines.compactMap(keep)
+                guard kept != lines else { continue }
+                try? kept.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+            }
+        }
+    }
+
     /// moe.log gets a `heard:` line per utterance and used to grow for ever.
     /// Same bound as the gateway log: 5 MiB and one previous generation
     /// (`moe.log.1`), so the pair never passes ~10 MiB.

@@ -82,6 +82,8 @@ from .projection import TARGETS, project_all, memory_path, report_summary, retra
 from . import overflow as _overflow
 from . import learn_turn as _learn_turn
 from . import channel_spool as _channel_spool
+from . import recall_wiring as _recall
+from . import forget as _forget
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +134,20 @@ def resolve_ledger_dir(config: Optional[Dict[str, Any]] = None) -> Path:
     if isinstance(raw, str) and raw.strip():
         return Path(raw.strip()).expanduser()
     return _default_ledger_dir()
+
+
+def _screen_module(name: str):
+    """Another module of moe-screen beside this plugin (``settings`` for the
+    round trip to the app), as a member of the same synthetic package
+    ``_sweep_module`` makes; None when it is not there."""
+    import importlib
+    if _sweep_module() is None:
+        return None
+    try:
+        return importlib.import_module("moe_screen_for_sweep." + name)
+    except Exception:  # noqa: BLE001
+        logger.info("claimstore: moe-screen %s did not load", name, exc_info=True)
+        return None
 
 
 def _sweep_module():
@@ -303,6 +319,7 @@ class ClaimStoreProvider(MemoryProvider):
         self._documents = None      # (Sources, State) once initialized with the library
         self._hermes_home: Optional[Path] = None
         self._peers_path: Optional[Path] = None
+        self._recall = None         # recall.service.Service once initialized
 
     @property
     def name(self) -> str:
@@ -355,6 +372,8 @@ class ClaimStoreProvider(MemoryProvider):
         self._store = ClaimStore(self._ledger_dir, state_dir=self._hermes_home,
                                  keyring=self._keyring)
         self._documents = self._open_documents()
+        self._recall = _recall.open_service(
+            self, feed=str(kwargs.get("agent_context") or "") in _WRITE_CONTEXTS)
 
         context = str(kwargs.get("agent_context") or "")
         self._writes_enabled = context in _WRITE_CONTEXTS
@@ -602,6 +621,9 @@ class ClaimStoreProvider(MemoryProvider):
 
     def shutdown(self) -> None:
         _overflow.unbind(self)
+        if self._recall is not None:
+            _recall.close(self._recall)
+            self._recall = None
         self._project("shutdown")
         self._write_documents("shutdown")
 
@@ -706,10 +728,19 @@ class ClaimStoreProvider(MemoryProvider):
         The ledger holds more than the prompt budget allows, so a fact can be
         live and still be absent from ``MEMORY.md``. This is a cheap local
         keyword pass over exactly those claims — no network, no model call.
+
+        Then recall (docs/RECALL.md): the passages of earlier conversations
+        that match what the person said, dated — local, and with no model
+        call beyond the embedder already in memory.
         """
         self._last_recall_count = 0
-        if self._store is None or self._recall_limit <= 0 or is_trivial_prompt(query):
+        if self._store is None or is_trivial_prompt(query):
             return ""
+        claims = self._prefetch_claims(query) if self._recall_limit > 0 else ""
+        earlier = _recall.prefetch_block(self, self._persons_words(query), session_id)
+        return "\n\n".join(part for part in (claims, earlier) if part)
+
+    def _prefetch_claims(self, query: str) -> str:
         try:
             if self._store.refresh():
                 # The app pulled something since we last looked: apply any
@@ -796,13 +827,25 @@ class ClaimStoreProvider(MemoryProvider):
         second would put two ways to write memory in front of the model and
         cost tool-schema budget for nothing.
 
-        One READ tool, and only on a Mac linked to Away, where there is an
-        other side to carry a conversation on from:
+        ``moe_forget`` deletes chats, facts or meetings the person names,
+        only after they press Delete on its card (forget.py) — a delete on
+        their word, not a way to write memory.
+
+        Two READ tools. ``moe_recall`` searches earlier conversations
+        (docs/RECALL.md), wherever recall is open. And only on a Mac linked to
+        Away, where there is an other side to carry a conversation on from:
         ``moe_continue_conversation`` (moeledger/resume.py). A Mac with no Away
         pays nothing for it."""
-        if self._resume() is None or not _away_linked():
-            return []
-        return [self._resume().SCHEMA]
+        tools = []
+        if self._recall is not None:
+            tools.append(_recall.SCHEMA)
+        # Forgetting is NOT a memory-provider tool: under the claude-code
+        # runtime the child reaches only the tool REGISTRY, never a memory
+        # provider's tools, so offered here it reached nobody (2026-12-26,
+        # twice). It is a registry tool, registered in `register` below.
+        if self._resume() is not None and _away_linked():
+            tools.append(self._resume().SCHEMA)
+        return tools
 
     @staticmethod
     def _resume() -> Any:
@@ -817,6 +860,14 @@ class ClaimStoreProvider(MemoryProvider):
 
     def handle_tool_call(self, tool_name: str, args: Dict[str, Any], **kwargs: Any) -> str:
         import json
+        if tool_name == _recall.SCHEMA["name"]:
+            return json.dumps(_recall.handle(self, args or {}))
+        if tool_name == _forget.SCHEMA["name"]:
+            try:
+                return json.dumps(_forget.handle(self, args or {}), ensure_ascii=False)
+            except Exception:  # noqa: BLE001
+                logger.exception("claimstore: moe_forget failed")
+                return json.dumps({"error": "failed", "detail": "nothing was deleted; see the log"})
         resume = self._resume()
         if resume is None or tool_name != resume.SCHEMA["name"]:
             return json.dumps({"error": "unknown tool %s" % tool_name})
@@ -881,16 +932,22 @@ class ClaimStoreProvider(MemoryProvider):
         if _learn_turn.no_memory():  # "Don't remember this chat": no claim from this turn
             logger.info("claimstore: memory write not kept — %s", _learn_turn.NOT_REMEMBERED)
             return
+        if _forget.is_forgotten(getattr(self, "_session_id", "")):
+            logger.info("claimstore: memory write not kept — its chat was deleted")
+            return
         metadata = metadata or {}
         source = "hermes:" + str(metadata.get("write_origin") or "assistant_tool")
         old_text = str(metadata.get("old_text") or "")
         try:
+            # Written during a conversation, so filed under its session: the
+            # conversation's deletion takes it too (forget.py).
+            session = getattr(self, "_session_id", "") or ""
             if action == "add":
-                self._store.assert_claim(target, content, source=source)
+                self._store.assert_claim(target, content, source=source, session=session)
             elif action == "replace":
                 if old_text:
                     retract_addressed(self._store, target, old_text, source=source)
-                self._store.assert_claim(target, content, source=source)
+                self._store.assert_claim(target, content, source=source, session=session)
             elif action == "remove":
                 needle = old_text or content
                 retract_addressed(self._store, target, needle, source=source)
@@ -914,6 +971,9 @@ class ClaimStoreProvider(MemoryProvider):
         conversation too. History is not learning — Background thinking off
         does not take the words out of the person's own history."""
         self._spool_turn(user_content, assistant_content)
+        if self._recall is not None:
+            # The app writes the turn to the ledger; the worker picks it up.
+            self._recall.poke()
         if self._store is None or not self._writes_enabled:
             return
         why_not = _learn_turn.refusal(platform=getattr(self, "_platform", ""),
@@ -924,7 +984,8 @@ class ClaimStoreProvider(MemoryProvider):
         _learn_turn.learn_from_turn(self._store, user_content, assistant_content,
                                     targets=self._targets, call=self._turn_call(),
                                     sweep=_sweep_module(),
-                                    platform=getattr(self, "_platform", ""))
+                                    platform=getattr(self, "_platform", ""),
+                                    session=session_id or "")
 
     def _spool_turn(self, user_content: str, assistant_content: str) -> None:
         try:
@@ -1070,6 +1131,10 @@ def register(ctx) -> None:
     (``overflow.py``, docs/DEFAULTS.md row 39)."""
     ctx.register_memory_provider(ClaimStoreProvider())
     _overflow.register(ctx)
+    # moe_forget is registered by the moe-profile plugin, not here: under
+    # claude-code the child's tool server loads general plugins only, never
+    # a memory provider (measured 2026-12-26: get_tool_definitions had
+    # moe_profile and not moe_forget).
 
 
 __all__ = ["ClaimStoreProvider", "ClaimStore", "claim_id", "normalise", "register",

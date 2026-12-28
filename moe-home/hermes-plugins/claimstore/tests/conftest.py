@@ -123,3 +123,21 @@ def no_real_model_for_turn_learning(monkeypatch):
     except Exception:  # noqa: BLE001
         return
     monkeypatch.setattr(learn_turn, "default_call", lambda messages: "[]")
+
+
+@pytest.fixture(autouse=True)
+def recall_never_fetches(monkeypatch):
+    """Recall fetches its embedder on first use (recall/fetch.py). No test
+    may reach the network for it: a provider started in a test would
+    otherwise download 140 MB in a daemon thread. Tests of the fetch itself
+    pass their own opener and call it directly."""
+    from claimstore.recall import fetch
+
+    real = fetch.ensure
+
+    def offline(home, name, *, opener=None, now=None):
+        if opener is None:
+            return False, "tests do not fetch"
+        return real(home, name, opener=opener, now=now)
+
+    monkeypatch.setattr(fetch, "ensure", offline)

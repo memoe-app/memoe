@@ -233,6 +233,21 @@ def main(argv: Optional[Sequence[str]] = None, store=None) -> int:
     p.add_argument("id")
     p.add_argument("answer", choices=("yes", "no"))
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("forget-sessions",
+                       help="a deleted chat's Hermes sessions: the facts learned in them, then "
+                            "Hermes's own copy (forget.py)")
+    p.add_argument("session", nargs="+")
+    p.add_argument("--keep-facts", action="store_true",
+                   help="the chat was rewritten without some messages: keep what it taught")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("reseal-memory", help="after the memory key changed: claims and documents "
+                                             "again under the new key (memkey.py)")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("memory-epoch-status", help="has every Away machine taken the new memory key")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("memory-epoch-complete", help="say the old memory key is destroyed")
+    p.add_argument("fingerprint")
+    p.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     if not args.cmd:
         ap.print_help()
@@ -273,6 +288,31 @@ def main(argv: Optional[Sequence[str]] = None, store=None) -> int:
         else:
             print(json.dumps(rows, ensure_ascii=False, indent=1))
         return 0
+
+    if args.cmd in ("reseal-memory", "memory-epoch-status", "memory-epoch-complete"):
+        from claimstore import memkey
+        try:
+            if args.cmd == "reseal-memory":
+                out = memkey.reseal(store, Path(store.state_dir))
+            elif args.cmd == "memory-epoch-status":
+                out = memkey.status(store, memkey.cloud_devices())
+            else:
+                out = memkey.complete(store, args.fingerprint)
+        except Exception as exc:  # noqa: BLE001
+            out = {"ok": False, "error": str(exc)}
+        out.setdefault("ok", True)
+        print(json.dumps(out))
+        return 0 if out["ok"] else 1
+
+    if args.cmd == "forget-sessions":
+        from claimstore import forget
+        out = forget.forget_sessions(store, args.session, targets, keep_facts=args.keep_facts)
+        out["ok"] = not out["failed"]
+        print(json.dumps(out) if args.json else
+              "%d session(s), %d transcript(s), %d fact(s) forgotten%s" % (
+                  out["sessions"], out["transcripts"], out["facts"],
+                  "; failed: " + " ".join(out["failed"]) if out["failed"] else ""))
+        return 0 if out["ok"] else 1
 
     if args.cmd == "neutral":
         plan = neutral_plan(store, args.target or ["user"])

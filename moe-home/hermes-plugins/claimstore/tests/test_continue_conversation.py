@@ -55,13 +55,14 @@ def _provider(hermes_home, **kwargs):
 
 
 def test_a_mac_without_away_is_offered_nothing(mac, hermes_home):
-    assert _provider(hermes_home).get_tool_schemas() == []
+    # Recall's own search tool is there on every device; the carry-on is not.
+    assert TOOL not in [s["name"] for s in _provider(hermes_home).get_tool_schemas()]
 
 
 def test_a_linked_mac_carries_on_aways_conversation(mac, hermes_home):
     _linked(mac["moe_home"])
     p = _provider(hermes_home)
-    assert [s["name"] for s in p.get_tool_schemas()] == [TOOL]
+    assert [s["name"] for s in p.get_tool_schemas()] == ["moe_recall", TOOL]
     out = json.loads(p.handle_tool_call(TOOL, {}))
     assert out["ok"] and out["conversation"] == mac["thread"] and out["where"] == "away"
     assert "Person: find me a plumber for Thursday" in out["text"]

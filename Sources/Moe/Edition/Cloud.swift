@@ -83,6 +83,14 @@ protocol CloudLink: AnyObject {
     // MARK: The ledger
     func ledgerSaved()
     func threadDeleted(_ id: String)
+    /// The memory key changed here: drop the old wrapped copies at the edge
+    /// and send the new key (docs/FORGET.md, "The memory key").
+    func replaceMemoryKey(_ done: @escaping (Bool) -> Void)
+    /// Who else must take the new key before the old one goes; nil when it
+    /// cannot be told now.
+    func memoryKeyHolders(_ done: @escaping ([String]?) -> Void)
+    /// Delete everything: the edge's stored channel messages, emptied.
+    func forgetAllInbound()
 
     // MARK: Everything else the conductor reports
     func brainChanged(_ why: String)
@@ -140,6 +148,9 @@ extension CloudLink {
     func mayResume(task: String, thread: String, _ done: @escaping (Bool) -> Void) { done(true) }
     func ledgerSaved() {}
     func threadDeleted(_ id: String) {}
+    func replaceMemoryKey(_ done: @escaping (Bool) -> Void) { done(true) }
+    func memoryKeyHolders(_ done: @escaping ([String]?) -> Void) { done([]) }
+    func forgetAllInbound() {}
     func brainChanged(_ why: String) {}
     func spokenTurnAnswered() {}
     func personTurnAnswered() {}

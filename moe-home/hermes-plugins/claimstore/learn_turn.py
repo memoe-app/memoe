@@ -521,7 +521,8 @@ def newest(persons: str, most: int = MAX_PERSON_CHARS) -> str:
 def learn(store: Any, persons: str, reply: str, *, known: Sequence[str],
           call: Callable[[List[Dict[str, str]]], Any],
           today: Optional[date] = None, forgotten: Sequence[str] = (),
-          check: Optional[Callable[[List[Dict[str, str]]], Any]] = None) -> List[Dict[str, str]]:
+          check: Optional[Callable[[List[Dict[str, str]]], Any]] = None,
+          session: str = "") -> List[Dict[str, str]]:
     """Read one turn and assert what it taught. Returns what was noted
     (``target``, ``text``, ``quote``, ``claim``): only claims that are live
     once written, because each one is shown with an Undo. ``check`` is the
@@ -529,6 +530,10 @@ def learn(store: Any, persons: str, reply: str, *, known: Sequence[str],
     survived the free checks, which on most turns nothing does. Never
     raises."""
     try:
+        from . import forget as _forget
+        if _forget.is_forgotten(session):
+            logger.info("claimstore: turn learning: the chat was deleted; nothing kept")
+            return []
         if not worth_reading(persons):
             logger.info("claimstore: turn learning: too few of the person's own words to read")
             return []
@@ -541,8 +546,12 @@ def learn(store: Any, persons: str, reply: str, *, known: Sequence[str],
         kept = keep(proposals, shown, known, forgotten)
         checked = verify(shown, kept, check or call) if kept else []
         noted = []
+        if checked and _forget.is_forgotten(session):
+            # Deleted while the model was reading it.
+            logger.info("claimstore: turn learning: the chat was deleted while it was read; nothing kept")
+            return []
         for k in checked:
-            cid = store.assert_claim(k["target"], k["text"], source=SOURCE)
+            cid = store.assert_claim(k["target"], k["text"], source=SOURCE, session=session)
             if cid and store.is_live(k["target"], cid):
                 noted.append(dict(k, claim=cid))
         # Ids, never the facts: agent.log is read while debugging and shared
@@ -663,7 +672,7 @@ def persons_of(user_content, sweep) -> str:
 
 
 def learn_from_turn(store, user_content, assistant_content, *, targets, call, sweep,
-                    screen=True, platform=""):
+                    screen=True, platform="", session=""):
     """The whole per-turn step, shared by both memory providers: claimstore
     on the Mac and moe-ledger on the away machine (one Moe in two places,
     docs/PROACTIVE-MEMORY.md §0). ``sweep`` is moe-screen's sweep module, for
@@ -691,7 +700,7 @@ def learn_from_turn(store, user_content, assistant_content, *, targets, call, sw
             except Exception:  # noqa: BLE001
                 pass
         noted = learn(store, persons, assistant_content or "", known=known, call=call,
-                      forgotten=forgotten_texts(store, targets))
+                      forgotten=forgotten_texts(store, targets), session=session)
         if noted and screen:
             if str(platform or "").strip().lower() in NO_WORDS_PLATFORMS:
                 note_for_screen(noted, marks=NO_ANSWER_MARKS)

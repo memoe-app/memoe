@@ -413,6 +413,14 @@ for _n in ("write_file patch delegate_task cronjob cronjob_manage skill_manage i
            # contact). The person asked for it, and the script checks their
            # Settings › Privacy switch itself before anything leaves.
            "report_problem "
+           # `moe_forget` deletes a person's own chats, facts and meetings. It
+           # is in SELF_CONFIRMING: its delete runs the app's own Delete card
+           # (docs/FORGET.md), so the gate does not ask a second time; listed
+           # here so the inventory knows it (test-confirm-hook).
+           "moe_forget "
+           # `find_service` searches the catalog file on this Mac and reads
+           # what is connected; it starts nothing (connecting asks, below).
+           "find_service "
            # Opening Settings or System Settings on the person's own screen
            # (docs/SETTINGS-ASSISTANT.md). Changing a setting and connecting a
            # service are NOT here: see SETTINGS_DIRECT below.
@@ -524,7 +532,12 @@ SERVER_TOOLS = {
 # before the socket opens. The hook defers to that dialog rather than raising
 # a second one. Membership is by name on purpose: a new connector's send is
 # gated here until its script is known to ask.
-SELF_CONFIRMING = frozenset({"gmail_send", "telegram_send", "whatsapp_send"})
+#
+# moe_forget (claimstore/forget.py) is the same shape for deleting the
+# person's own chats and memory: `find` reads, and `delete` resolves the ids
+# itself and puts every item on a send card (no "Always allow") before
+# anything goes. Asking here too would show a card of raw ids first.
+SELF_CONFIRMING = frozenset({"gmail_send", "telegram_send", "whatsapp_send", "moe_forget"})
 
 _labels_cache = {}
 
@@ -3080,6 +3093,13 @@ def broker_toolkit():
     return "", ""
 
 
+def _tidy_line(value):
+    """What a person called something, safe for one line of a card."""
+    text = re.sub(r"\s+", " ", str(value)).strip() if isinstance(value, str) else ""
+    text = "".join(c for c in text if c.isprintable())[:40].strip()
+    return text[:1].upper() + text[1:]
+
+
 def act():
     """Not a message: a tool that changes things, or one nobody has vouched
     for. Show what it is and what it is being given; the dialog offers to
@@ -3122,7 +3142,14 @@ def act():
         # the heading already names the service.
         plain = _tidy_tool(act_name[len(kit_slug) + 1:])
     mine = where == "Moe"
-    if kind == "unknown":
+    if own and bare == "connect_service":
+        # The question is the connection itself, in its name: "“Connect
+        # service” changes things rather than just looking" says nothing.
+        name = _tidy_line(args.get("service")) or "this service"
+        headline = "Connect %s?" % name
+        lead = ("Moe will open %s\u2019s sign-in for you. Nothing is connected until you "
+                "finish there." % name)
+    elif kind == "unknown":
         headline = ("Let Moe try something it hasn\u2019t done before?" if mine
                     else "Let Moe use %s for something new?" % where)
         lead = ("Moe hasn\u2019t used \u201c%s\u201d before and can\u2019t tell what it does, "

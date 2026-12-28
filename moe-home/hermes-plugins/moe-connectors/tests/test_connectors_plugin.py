@@ -160,8 +160,8 @@ class Registration(unittest.TestCase):
             # Hermes publishes; see PublishedShape below. A connector's
             # status/pull/crawl take nothing required; `report_problem`
             # (not a connector) needs its title and body, and `connect_service`
-            # the service to connect.
-            if name not in (plugin.REPORT_TOOL, plugin.CONNECT_TOOL):
+            # the service to connect; `find_service` what to look for.
+            if name not in (plugin.REPORT_TOOL, plugin.CONNECT_TOOL, plugin.FIND_SERVICE_TOOL):
                 self.assertEqual(tool["schema"]["parameters"]["required"], [])
 
 

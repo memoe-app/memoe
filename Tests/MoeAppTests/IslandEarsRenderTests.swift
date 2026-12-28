@@ -174,9 +174,9 @@ struct CapsuleIslandRenderTests {
     private func view(_ c: Conductor, _ presentation: NotchIsland.Presentation = .collapsed,
                       content: CGSize = CGSize(width: 59, height: 0),
                       capsule: NotchGeometry.CapsuleCutout? = capsule,
-                      micOpen: Bool = false) -> IslandView {
+                      micOpen: Bool = false, nowPlaying: Bool = false) -> IslandView {
         IslandView(conductor: c, presentation: presentation, notchSize: Self.box, capsule: capsule,
-                   micOpenSomewhere: micOpen,
+                   micOpenSomewhere: micOpen, nowPlayingSomewhere: nowPlaying,
                    contentSize: content, draft: IslandDraft(), takesFocus: false,
                    onTap: {}, onHover: { _ in })
     }
@@ -431,6 +431,78 @@ struct CapsuleIslandRenderTests {
                                                 width: 420, notch: CGSize(width: 185, height: 32))
         #expect(capsule.chat.count == 1)
         #expect(notch.chat.count == 2)   // a notched Mac is as it was
+    }
+
+    // MARK: - macOS 27's Now Playing pill (`CapsuleCutout.nowPlaying`)
+
+    /// The owner's screenshot of 2026-12-26: music playing, the system's
+    /// Now Playing pill over the island, the ring gone and of "Thinking"
+    /// only "…king" left. With another app's sound playing, in every folded
+    /// state, nothing the island has to say is drawn where that pill can be
+    /// — and it is still said, beside it.
+    @Test func nothingIsSaidUnderTheNowPlayingPillInAnyFoldedState() throws {
+        let pill = Self.capsule.nowPlaying
+        let leftOfIt = CGRect(x: -350, y: 0, width: 350 + pill.minX, height: 60)
+        let rightOfIt = CGRect(x: pill.maxX, y: 0, width: 350 - pill.maxX, height: 60)
+        for (name, pose) in Self.folded {
+            let v = view(try conductor(pose), nowPlaying: true)
+            #expect(v.livePills.contains(.nowPlaying))
+            #expect(try lit(v, in: pill) == 0, "\(name): drawn under the Now Playing pill")
+            if name != "rest" {
+                #expect(try lit(v, in: leftOfIt) + lit(v, in: rightOfIt) > 8, "\(name): nothing left to see")
+            }
+        }
+    }
+
+    /// The control: the same working island with nothing playing draws its
+    /// ring and word inside where the pill would be — the screenshot — so
+    /// the reading above can see what it forbids.
+    @Test func withNothingPlayingTheWordIsWhereThePillWouldBe() throws {
+        let v = view(try conductor { $0.mode = .thinking; $0.working = true; $0.acting = true })
+        #expect(v.livePills.isEmpty)
+        #expect(try lit(v, in: Self.capsule.nowPlaying) > 40)
+    }
+
+    /// Both at once — music playing while Memoe listens: the island steps
+    /// round the two pills together, under neither.
+    @Test func bothPillsAreSteppedRoundTogether() throws {
+        let both = Self.capsule.nowPlaying.union(Self.capsule.indicator.pill)
+        for (name, pose) in Self.folded {
+            let v = view(try conductor(pose), micOpen: true, nowPlaying: true)
+            #expect(v.livePills == [.mic, .nowPlaying])
+            #expect(try lit(v, in: both) == 0, "\(name): drawn under a system pill")
+        }
+    }
+
+    /// Not on a notch: there is no capsule for the pill to sit round, and a
+    /// notched Mac draws exactly as it did.
+    @Test func aNotchedMacIgnoresNowPlaying() throws {
+        let notched = IslandView(conductor: try conductor { $0.mode = .thinking; $0.working = true },
+                                 presentation: .collapsed, notchSize: CGSize(width: 185, height: 32),
+                                 nowPlayingSomewhere: true,
+                                 contentSize: CGSize(width: 185, height: 0), draft: IslandDraft(),
+                                 takesFocus: false, onTap: {}, onHover: { _ in })
+        #expect(notched.livePills.isEmpty)
+    }
+
+    /// The sound watch's rules: someone else's sound counts; Memoe's own,
+    /// or a process Memoe launched (`afplay`, `say`), never does; a
+    /// stopped stream is not a playing one; and the pill is assumed for
+    /// five seconds after the last sound, through a gap between tracks.
+    @Test func theSoundWatchCountsOnlyOtherAppsAndHoldsBriefly() {
+        let me: pid_t = 500
+        typealias O = AudioOutputWatch.Output
+        #expect(AudioOutputWatch.othersPlaying([O(pid: 1018, parent: 1, running: true)], own: me))
+        #expect(!AudioOutputWatch.othersPlaying([O(pid: me, parent: 1, running: true)], own: me))
+        #expect(!AudioOutputWatch.othersPlaying([O(pid: 900, parent: me, running: true)], own: me))
+        #expect(!AudioOutputWatch.othersPlaying([O(pid: 1018, parent: 1, running: false)], own: me))
+        #expect(!AudioOutputWatch.othersPlaying([], own: me))
+        #expect(AudioOutputWatch.othersPlaying([O(pid: me, parent: 1, running: true),
+                                                O(pid: 1018, parent: 1, running: true)], own: me))
+        let t = Date(timeIntervalSinceReferenceDate: 1000)
+        #expect(!AudioOutputWatch.holds(lastPlaying: nil, now: t))
+        #expect(AudioOutputWatch.holds(lastPlaying: t, now: t.addingTimeInterval(4.5)))
+        #expect(!AudioOutputWatch.holds(lastPlaying: t, now: t.addingTimeInterval(6)))
     }
 
     /// The watch's one rule: the indicator is assumed for ten seconds after

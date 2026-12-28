@@ -87,7 +87,7 @@ struct ConfirmRequest {
     /// `nil` says nothing, which is what an older caller sends.
     var provenance: ConfirmProvenance?
     /// Every word the primary button is allowed to say.
-    static let actions = ["Send", "Press", "Quit", "Post", "Reply", "Type", "Do it", "Create account"]
+    static let actions = ["Send", "Press", "Quit", "Post", "Reply", "Type", "Do it", "Create account", "Delete"]
     /// Something arrived that this format cannot represent. Not shown — asked
     /// the other way, which is what exit 2 means.
     var malformed = false

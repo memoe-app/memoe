@@ -86,6 +86,13 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(tool["schema"]["parameters"]["required"], ["action"])
         self.assertTrue(tool["check_fn"]())
 
+    def test_registers_moe_forget_where_the_claude_code_child_can_reach_it(self):
+        """The child's tool server loads this plugin and never a memory
+        provider (2026-12-26: Moe could not delete, twice). Never deferred."""
+        tool = self.ctx.tools["moe_forget"]
+        self.assertEqual(tool["toolset"], "moe_profile")
+        self.assertEqual(tool["schema"]["parameters"]["required"], ["action"])
+
     def test_empty_profile_renders_nothing(self):
         self.assertEqual(self.section(), "")
 

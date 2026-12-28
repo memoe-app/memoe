@@ -2349,8 +2349,20 @@ def _ledger_stamp(vault):
     return tuple(entries)
 
 
+_LEDGER_LOCK = threading.RLock()
+
+
 def _ledger_view(vault):
-    """The derived view, re-reading only when something moved."""
+    """The derived view, re-reading only when something moved.
+
+    Under one lock: register() warms this on a thread of its own, and a
+    listing that arrives meanwhile waits for that read rather than starting a
+    second one of the same ledger beside it."""
+    with _LEDGER_LOCK:
+        return _ledger_view_locked(vault)
+
+
+def _ledger_view_locked(vault):
     global _LEDGER
     root = str(vault.root)
     stamp = _ledger_stamp(vault)
@@ -3044,8 +3056,12 @@ REPORT_TOOL = "report_problem"
 #: Connecting a service the person asked for, by a sign-in link (below,
 #: before `register`).
 CONNECT_TOOL = "connect_service"
+#: Looking a service up in the catalog first: what there is, and how it
+#: connects. Reads files on this Mac; starts nothing.
+FIND_SERVICE_TOOL = "find_service"
 #: Tools this plugin registers that are not a connector's verb.
-NOT_CONNECTOR_TOOLS = frozenset({CONNECTIONS_TOOL, SIGN_IN_TOOL, REPORT_TOOL, CONNECT_TOOL})
+NOT_CONNECTOR_TOOLS = frozenset({CONNECTIONS_TOOL, SIGN_IN_TOOL, REPORT_TOOL, CONNECT_TOOL,
+                                 FIND_SERVICE_TOOL})
 CONNECTIONS_MD = os.path.join("context", "_connections.md")
 CONNECTIONS_JSON = os.path.join("context", "_connections.json")
 CONNECTIONS_DESCRIPTION = (
@@ -3470,12 +3486,14 @@ def register_code_sources():
 # stale pending sign-in is freed first. docs/SETTINGS-ASSISTANT.md.
 
 CONNECT_DESCRIPTION = (
-    "Start connecting a service the person asked to connect (Gmail, Notion, Slack, GitHub, "
-    "Google Calendar… any of the ~500 Composio services), and get the sign-in link to give "
-    "them. Only when they asked for it or said yes to your offer in this conversation, never "
-    "on your own; the person also sees a confirmation before it starts. `service` is the "
-    "service's name. If it is already connected you are told "
-    "so. Give them the link as it is; it opens the service's own sign-in page.")
+    "Connect a service the person asked to connect (Gmail, Notion, Slack, GitHub, Google "
+    "Calendar… any service find_service lists). At their Mac this opens the service's sign-in "
+    "page in their browser; from a phone chat you get the link to give them. For a service that "
+    "takes a key it opens that service's page in Memoe's Connections, where they paste the key: "
+    "never ask for a key in the chat. Only when they asked for it or said yes to your offer in "
+    "this conversation, never on your own. The person sees a confirmation before anything opens, "
+    "so when they have already asked, call this instead of asking again. `service` is the slug "
+    "find_service gave, or the service's name. If it is already connected you are told so.")
 CONNECT_SCHEMA = {
     "name": CONNECT_TOOL,
     "description": CONNECT_DESCRIPTION,
@@ -3486,6 +3504,29 @@ CONNECT_SCHEMA = {
                                            "that is already connected."},
     }, "required": ["service"]},
 }
+FIND_SERVICE_DESCRIPTION = (
+    "Search the catalog of services Moe can connect (about 1,400 apps: email, calendars, notes, "
+    "CRM, accounting, shops, project tools…) by name or by what it is for. Use it when the person "
+    "wants to connect something, asks whether Moe works with an app, or asks for something that "
+    "needs a service they have not connected. Each match says what it is, whether it is already "
+    "connected, and how it connects. Then offer the one that fits in a sentence, and on a yes call "
+    "connect_service. This only looks; it connects nothing.")
+FIND_SERVICE_SCHEMA = {
+    "name": FIND_SERVICE_TOOL,
+    "description": FIND_SERVICE_DESCRIPTION,
+    "parameters": {"type": "object", "properties": {
+        "query": {"type": "string",
+                  "description": "The app's name (\"quickbooks\") or what it is for (\"invoicing\")."},
+    }, "required": ["query"]},
+}
+#: How many matches a search answers with, and how much of each description.
+FIND_LIMIT = 6
+FIND_WHAT_CHARS = 160
+#: Words that say nothing about which service is meant.
+FIND_STOPWORDS = frozenset("a an the my our to for of in on with and or app apps service account "
+                           "connect connection connector integration tool tools use please".split())
+#: How long the sign-in page may take to come back from connect.sh.
+OPEN_TIMEOUT = 60
 CONNECT_TIMEOUT = 60
 #: What people call a service, against Composio's slug where they differ.
 CONNECT_ALIASES = {"gcal": "googlecalendar", "calendar": "googlecalendar", "google calendar": "googlecalendar",
@@ -3512,6 +3553,217 @@ def connect_presence():
         return {"live": False, "why": "presence could not be established (%s)" % type(e).__name__}
 
 
+def _catalog():
+    """The catalog's rows, in the Connections pane's own popularity order.
+    [] when it cannot be read."""
+    folder = connectors_dir()
+    try:
+        with open(os.path.join(folder, "composio-catalog.json"), encoding="utf-8") as f:
+            rows = json.load(f).get("toolkits") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    try:
+        with open(os.path.join(folder, "composio-ranking.json"), encoding="utf-8") as f:
+            ranks = json.load(f).get("toolkits") or {}
+    except (OSError, ValueError, AttributeError):
+        ranks = {}
+
+    def rank(row):
+        entry = ranks.get(row["slug"]) if isinstance(ranks, dict) else None
+        score = entry.get("score") if isinstance(entry, dict) else 0
+        return score if isinstance(score, (int, float)) else 0
+
+    rows = [r for r in rows if isinstance(r, dict) and isinstance(r.get("slug"), str) and r["slug"]]
+    return sorted(rows, key=lambda r: (-rank(r), r["slug"]))
+
+
+def catalog_row(slug):
+    return next((r for r in _catalog() if r["slug"] == slug), None)
+
+
+def connects_by(row):
+    """"sign_in" (one click), "key" (pasted in Connections) or "none"."""
+    if row.get("no_auth"):
+        return "none"
+    return "sign_in" if row.get("managed_auth") else "key"
+
+
+def _stem(word):
+    """"invoicing", "invoices" and "invoice" are one word here; "notion" and
+    "notifications" are not."""
+    for end in ("ing", "es", "s", "e"):
+        if word.endswith(end) and len(word) - len(end) >= 4:
+            return word[:-len(end)]
+    return word
+
+
+def search_catalog(query, rows=None):
+    """The rows that fit, best first: the service named, then services whose
+    name or description says every word, then (only when there are none) those
+    that say some of them. Between equals the better-known service wins, the
+    order `_catalog` gives."""
+    rows = _catalog() if rows is None else rows
+    text = re.sub(r"\s+", " ", str(query or "").strip().lower())
+    words = [w for w in re.findall(r"[a-z0-9]+", text) if w not in FIND_STOPWORDS]
+    # "my google calendar": the alias of what is left once the filler is out.
+    slugs = {s for s in (connect_slug(query), connect_slug(" ".join(words))) if s}
+    named_hits, said, partly = [], [], []
+    for at, row in enumerate(rows):
+        label = str(row.get("label") or "").lower()
+        name = re.findall(r"[a-z0-9]+", label)
+        if row["slug"] in slugs or "".join(name) in slugs:
+            named_hits.append((0, at, row))
+            continue
+        if not words:
+            continue
+        if name and set(name) <= set(words):      # "QuickBooks invoices"
+            named_hits.append((1, at, row))
+            continue
+        about = set(name) | set(re.findall(r"[a-z0-9]+", str(row.get("description") or "").lower()))
+        stems = {_stem(w) for w in about}
+        met = 0
+        exact = 0
+        for w in words:
+            if w in about or (len(w) >= 3 and any(n.startswith(w) for n in name)):
+                met, exact = met + 1, exact + 1
+            elif _stem(w) in stems:
+                met += 1
+        if met == len(words):
+            said.append((0 if exact == met else 1, at, row))
+        elif met:
+            partly.append((-met, at, row))
+    if named_hits:
+        # The service was named: others belong only if their NAME carries the
+        # words too (Google Calendar, Google Tasks), not a passing mention.
+        said = [h for h in said if all(
+            any(n.startswith(w) for n in re.findall(r"[a-z0-9]+", str(h[2].get("label") or "").lower()))
+            for w in words)]
+    order = lambda hits: [row for _, _, row in sorted(hits, key=lambda h: h[:2])]
+    return order(named_hits) + order(said) or order(partly)
+
+
+def _find_service(args):
+    query = str(args.get("query") or "").strip()
+    if not query:
+        return {"success": False, "error": "Say what to look for: an app's name, or what it is for."}
+    rows = _catalog()
+    if not rows:
+        return {"success": False, "status": "unavailable",
+                "error": "The catalog is not on this Mac. connect_service still takes a service's name, "
+                         "and Connections in Memoe lists them all."}
+    found = search_catalog(query, rows)
+    if not found:
+        return {"success": True, "result": {
+            "matches": [], "say": "Nothing in the catalog fits %r. Try the app's name, or one plain word for "
+                                  "what it does; if that finds nothing either, say Moe has no connection "
+                                  "for it." % query[:80]}}
+    shown = found[:FIND_LIMIT]
+    connected = composio_connected([r["slug"] for r in shown])
+    out = []
+    for row in shown:
+        what = re.sub(r"\s+", " ", str(row.get("description") or "")).strip()
+        out.append({"service": row["slug"], "name": row.get("label") or row["slug"],
+                    "what": what[:FIND_WHAT_CHARS], "connects_by": connects_by(row),
+                    "connected": row["slug"] in connected})
+    return {"success": True, "result": {
+        "matches": out, "more": max(0, len(found) - len(shown)),
+        "say": "connects_by sign_in: connect_service opens its sign-in page. key: connect_service opens it "
+               "in Connections, where they paste a key from that service. none: it needs no sign-in."}}
+
+
+def find_service_handler(params=None, **kwargs):
+    """Look a service up. Never raises: every outcome is a sentence."""
+    del kwargs
+    try:
+        return json.dumps(_find_service(params if isinstance(params, dict) else {}))
+    except Exception as e:
+        logger.warning("moe-connectors: %s raised", FIND_SERVICE_TOOL, exc_info=True)
+        return json.dumps({"success": False, "error": "Not searched (%s: %s)." % (type(e).__name__, e)})
+
+
+def at_the_mac(verdict):
+    """Whether the sign-in page can go in front of the person: the fork's own
+    test (`at_this_mac`), and "no" from a pin without it."""
+    try:
+        from tools.browser_chrome_extension import at_this_mac
+        here, _why = at_this_mac(verdict)
+        return here is True
+    except Exception:
+        return False
+
+
+def _connect_script():
+    path = os.path.join(moe_home(), "scripts", "connect.sh")
+    return path if os.access(path, os.X_OK) else None
+
+
+def _open_sign_in(slug, another):
+    """`connect.sh --open composio/<slug>`, what the Connect button runs: the
+    page opens in the default browser, and the script stays behind to notice
+    the sign-in finishing and rewrite Moe's list of what is connected.
+
+    Its output goes to a file, not a pipe, because it outlives this call by up
+    to five minutes and a closed pipe would end it. Returns ("opened", link),
+    ("connected", ""), ("failed", why) or ("timeout", "")."""
+    script = _connect_script()
+    log = tempfile.NamedTemporaryFile(prefix="moe-connect-", suffix=".log", delete=False)
+    try:
+        argv = ["/bin/bash", script, "--open", "composio/" + slug] + (["--another"] if another else [])
+        child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                 cwd=moe_home(), env=connector_env(), start_new_session=True)
+        end = time.monotonic() + OPEN_TIMEOUT
+        while True:
+            ended = child.poll() is not None
+            with open(log.name, encoding="utf-8", errors="replace") as f:
+                lines = [line.strip() for line in f.read().splitlines() if line.strip()]
+            link = next((x[len("SIGN_IN_URL="):] for x in lines if x.startswith("SIGN_IN_URL=https://")), "")
+            # The line after the link is written once the browser was asked.
+            if link and any(x.startswith("Opened your browser") for x in lines):
+                return "opened", link
+            if ended:
+                if any(x.startswith("✓") and "already connected" in x for x in lines):
+                    return "connected", ""
+                return "failed", (lines[-1].lstrip("✗ ") if lines else "")
+            if time.monotonic() >= end:
+                end_group(child)
+                return "timeout", ""
+            time.sleep(0.1)
+    finally:
+        log.close()
+        # The child holds its own handle; the name (and the link in it) goes.
+        try:
+            os.unlink(log.name)
+        except OSError:
+            pass
+
+
+def _screen_settings():
+    """moe-screen's settings.py, for its round trip to the app; None without it."""
+    path = os.path.join(os.path.dirname(_PLUGIN_DIR), "moe-screen", "settings.py")
+    try:
+        from hermes_plugins.moe_screen import settings as module
+        return module
+    except Exception:
+        pass
+    try:
+        spec = importlib.util.spec_from_file_location("connect_service_screen_settings", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception:
+        logger.warning("moe-connectors: moe-screen's settings.py would not load", exc_info=True)
+        return None
+
+
+def _show_in_connections(slug, name):
+    """Open Memoe's Connections on this service. True when the app did."""
+    module = _screen_settings()
+    if module is None:
+        return False
+    answer = module.ask_app({"action": "connect", "id": slug, "value": name})
+    return isinstance(answer, dict) and answer.get("status") == "ok"
+
+
 def _connect(args):
     slug = connect_slug(args.get("service"))
     if not slug or len(slug) > 60:
@@ -3526,7 +3778,41 @@ def _connect(args):
         return {"success": False, "status": "unavailable",
                 "error": "Connecting services is not available on this Mac. Tell them they can connect "
                          "it in Memoe's Connections."}
-    argv = [sys.executable, script, "connect", slug] + (["--another"] if args.get("another_account") is True else [])
+    row = catalog_row(slug)
+    name = str((row or {}).get("label") or slug)
+    here = at_the_mac(verdict)
+    another = args.get("another_account") is True
+    if row is not None and connects_by(row) == "none":
+        return {"success": True, "result": {"service": slug, "connected": True,
+                                            "say": "%s needs no sign-in; it can be used now." % name}}
+    if row is not None and connects_by(row) == "key":
+        if not another and slug in composio_connected([slug]):
+            return {"success": True, "result": {"service": slug, "connected": True,
+                                                "say": "%s is already connected." % name}}
+        if here and _show_in_connections(slug, name):
+            return {"success": True, "result": {
+                "service": slug, "opened": "connections",
+                "say": "%s connects with a key from the person's %s account. Connections is open on it: "
+                       "they press Connect there and paste the key. Never take the key in the chat."
+                       % (name, name)}}
+        return {"success": False, "status": "needs_key",
+                "error": "%s connects with a key, pasted in Memoe on their Mac: Connections, then search "
+                         "for %s. Tell them that; never take the key in the chat." % (name, name)}
+    if here and _connect_script():
+        what, detail = _open_sign_in(slug, another)
+        if what == "opened":
+            return {"success": True, "result": {
+                "service": slug, "opened": "browser", "link": detail,
+                "say": "%s's sign-in page is open in their browser. It connects on its own once they "
+                       "finish there. Say that in a sentence; give the link only if no page opened." % name}}
+        if what == "connected":
+            return {"success": True, "result": {"service": slug, "connected": True,
+                                                "say": "%s is already connected." % name}}
+        if what == "timeout":
+            return {"success": False, "status": "timeout",
+                    "error": "Composio did not answer in time. Offer to try again, or point them to Connections."}
+        return _not_started(slug, detail)
+    argv = [sys.executable, script, "connect", slug] + (["--another"] if another else [])
     try:
         done = subprocess.run(argv, capture_output=True, text=True, input="", timeout=CONNECT_TIMEOUT,
                               cwd=moe_home(), env=connector_env())
@@ -3537,16 +3823,20 @@ def _connect(args):
     first = out[-1].strip() if out else ""
     if done.returncode == 0 and first == "already connected":
         return {"success": True, "result": {"service": slug, "connected": True,
-                                            "say": "%s is already connected." % slug}}
+                                            "say": "%s is already connected." % name}}
     if done.returncode == 0 and first.startswith("https://"):
         return {"success": True, "result": {"service": slug, "link": first,
                                             "say": "Give them this link to sign in to %s; it is "
-                                                   "connected as soon as they finish." % slug}}
+                                                   "connected as soon as they finish." % name}}
     why = (done.stderr or "").strip().splitlines()
+    return _not_started(slug, why[-1] if why else "")
+
+
+def _not_started(slug, why):
     return {"success": False, "status": "failed",
-            "error": (why[-1] if why else "No sign-in link came back for %r." % slug)
-                     + " If it is not a Composio service, it may be one Memoe connects itself: "
-                       "point them to Connections in Memoe."}
+            "error": (why or "No sign-in link came back for %r." % slug)
+                     + " Look it up with find_service if the name may be wrong. If it is not in the "
+                       "catalog, it may be one Memoe connects itself: point them to Connections in Memoe."}
 
 
 def connect_handler(params=None, **kwargs):
@@ -3605,6 +3895,15 @@ def register(ctx):
             check_fn=lambda: True,
             description=CONNECT_DESCRIPTION,
             emoji="🔗",
+        )
+        ctx.register_tool(
+            name=FIND_SERVICE_TOOL,
+            toolset=TOOLSET,
+            schema=FIND_SERVICE_SCHEMA,
+            handler=find_service_handler,
+            check_fn=lambda: True,
+            description=FIND_SERVICE_DESCRIPTION,
+            emoji="🔎",
         )
     if away() and _signin() is not None and _signin().TOOL == SIGN_IN_TOOL:
         # The person signs in themselves, on their phone, in this machine's
@@ -3690,15 +3989,43 @@ def register(ctx):
                 emoji=EMOJI.get(c["name"], "🔌"),
             )
             if detached:
-                state, said, why = hand(VIA_CONNECTOR, c["name"], verb)
-                if state == HAND_ABSENT:
-                    withheld.append("%s (%s%s)" % (name, said or CAP_ABSENT,
-                                                   ": %s" % why if why else ""))
+                withheld.append((name, c["name"], verb))
     if withheld:
-        # §4.4 again: a capability that is absent says so. The tool is not in
-        # the list the model reads, so the gateway log is where a person finds
-        # out that their Mac said it could not — and reads the Mac's own
-        # reason, which is the sentence that tells them what to go and fix.
+        # Off the loading thread. Reading the Mac's capability document means
+        # reading the whole ledger, the first time, and on the owner's away
+        # machine (2 shared CPUs, a ledger of months) that took 17 s — past
+        # Hermes's 10 s bound on import + register(), so the whole plugin was
+        # dropped on every boot from at least 2026-11-22 to 2026-12-28: no
+        # report_problem, no connections, no Mac connector, 334 times in the
+        # logs. Nothing here needs the answer before register() returns —
+        # make_check asks hand() again on every listing — so the log line is
+        # written when the read finishes, and the read warms the view the
+        # first listing would otherwise pay for.
+        global _WITHHELD_THREAD
+        _WITHHELD_THREAD = threading.Thread(target=_log_withheld, args=(withheld,),
+                                            name="moe-connectors-withheld", daemon=True)
+        _WITHHELD_THREAD.start()
+
+
+_WITHHELD_THREAD = None
+
+
+def _log_withheld(detached):
+    """§4.4 again: a capability that is absent says so. The tool is not in the
+    list the model reads, so the gateway log is where a person finds out that
+    their Mac said it could not — and reads the Mac's own reason, which is the
+    sentence that tells them what to go and fix."""
+    withheld = []
+    try:
+        for name, target, verb in detached:
+            state, said, why = hand(VIA_CONNECTOR, target, verb)
+            if state == HAND_ABSENT:
+                withheld.append("%s (%s%s)" % (name, said or CAP_ABSENT,
+                                               ": %s" % why if why else ""))
+    except Exception:
+        logger.debug("moe-connectors: could not read what the Mac can do", exc_info=True)
+        return
+    if withheld:
         logger.info("moe-connectors: withheld here — your Mac's %s%s document says it "
                     "cannot do these, so they are not offered and nothing is queued: %s",
                     CAPABILITY_PREFIX, VIA_CONNECTOR, ", ".join(sorted(withheld)))

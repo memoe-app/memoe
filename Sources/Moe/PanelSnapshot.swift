@@ -133,6 +133,9 @@ enum PanelSnapshot {
         /// (`NotchGeometry.SystemIndicator`), drawn over the island because
         /// that is where the system draws it.
         var system: SystemPose = .auto
+        /// Another app is playing sound, and macOS's Now Playing pill is
+        /// drawn round the capsule (`AudioOutputWatch`), over the island.
+        var nowPlaying = false
         /// The pointer is on the folded island (`NotchHover.arrow`).
         var arrow = false
         /// The chat out of the notch, in its window at this size
@@ -175,6 +178,7 @@ enum PanelSnapshot {
                        notchSize: shot.notch,
                        capsule: shot.capsule,
                        micOpenSomewhere: system != .none,
+                       nowPlayingSomewhere: shot.capsule != nil && shot.nowPlaying,
                        showsArrow: shot.arrow,
                        contentSize: content,
                        draft: draft(for: shot),
@@ -187,6 +191,9 @@ enum PanelSnapshot {
                 CapsuleHardware(capsule: capsule, outlined: shot.outlineHardware)
                 if system != .none {
                     SystemMicIndicator(indicator: capsule.indicator, pill: system == .pill)
+                }
+                if shot.nowPlaying {
+                    SystemNowPlaying(rect: capsule.nowPlaying)
                 }
             }
         }
@@ -1018,6 +1025,31 @@ enum PanelSnapshot {
             shots.append(Shot(name: String(format: "c%02d-capsule-%@", i + 60, st.0), note: st.1,
                               presentation: st.2, notch: capsuleBox, capsule: capsule, system: st.3, state: st.4))
         }
+        // macOS 27's Now Playing pill (the owner's screenshot, 2026-12-26):
+        // music playing in another app, the system's pill — album art left
+        // of the camera, a waveform right — drawn over the island. Its size
+        // is ESTIMATED (`CapsuleMeasurement.nowPlaying`). Every word and
+        // ring of Moe's is beside it, never under it.
+        let nowPlaying: [(String, String, NotchIsland.Presentation, SystemPose, Conductor.SnapshotState)] = [
+            ("rest", "at rest with music playing: only the system's pill", .collapsed, .none, folded[0].2),
+            ("working", "working: the ring left of the pill, the word right (the owner's screenshot)",
+             .collapsed, .none, folded[2].2),
+            ("thinking", "thinking: the word right of the pill, whole", .collapsed, .none, thinking),
+            ("notice", "a notice: right of the pill, cut sooner", .collapsed, .none, folded[5].2),
+            ("waiting", "something waiting: only the system's pill", .collapsed, .none, folded[6].2),
+            ("driving", "driving: Stop stays clear of the pill", .collapsed, .none, folded[7].2),
+            ("listening", "listening: Moe's microphone too, both pills stepped round", .collapsed, .auto, folded[1].2),
+            ("speaking", "speaking over the music", .collapsed, .auto, folded[3].2),
+            ("working-mic-pill", "working with both pills out", .collapsed, .pill, folded[2].2),
+            ("open-working", "the open card: word and clock either side of the pill", .expanded, .none, open[2].3),
+            ("open", "the open card with music playing", .expanded, .none, open[0].3),
+            ("compact-thinking", "the compact card, thinking", .peek, .none, thinking),
+        ]
+        for (i, st) in nowPlaying.enumerated() {
+            shots.append(Shot(name: String(format: "c%02d-capsule-nowplaying-%@", i + 90, st.0), note: st.1,
+                              presentation: st.2, notch: capsuleBox, capsule: capsule, system: st.3,
+                              nowPlaying: true, state: st.4))
+        }
         // The compact card (`IslandView.trayInHeader`): working with nothing
         // in the conversation. The ⋯ is in the band; its controls take a
         // row only while out. Then the same state on a notch and with no
@@ -1458,6 +1490,40 @@ private struct CapsuleHardware: View {
         .frame(width: capsule.size.width, height: capsule.size.height)
         .offset(y: capsule.topGap)
         .allowsHitTesting(false)
+    }
+}
+
+/// macOS 27's Now Playing pill round a floating capsule, from the owner's
+/// screenshot (`CapsuleCutout.nowPlaying`, ESTIMATED): black, album art at
+/// its left end, a waveform at its right. Drawn last, over the island,
+/// because the system draws it over every window.
+private struct SystemNowPlaying: View {
+    let rect: CGRect
+
+    private static let tint = Color(red: 0.97, green: 0.55, blue: 0.45)
+
+    var body: some View {
+        Capsule(style: .circular).fill(Color.black)
+            .overlay(Capsule(style: .circular).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+            .overlay(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(LinearGradient(colors: [Color(red: 0.95, green: 0.45, blue: 0.35),
+                                                  Color(red: 0.45, green: 0.2, blue: 0.6)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: rect.height - 16, height: rect.height - 16)
+                    .padding(.leading, 9)
+            }
+            .overlay(alignment: .trailing) {
+                HStack(spacing: 2) {
+                    ForEach(Array([8.0, 16, 11, 18, 9].enumerated()), id: \.offset) { _, h in
+                        Capsule().fill(Self.tint).frame(width: 3, height: h)
+                    }
+                }
+                .padding(.trailing, 12)
+            }
+            .frame(width: rect.width, height: rect.height)
+            .offset(x: rect.midX, y: rect.minY)
+            .allowsHitTesting(false)
     }
 }
 

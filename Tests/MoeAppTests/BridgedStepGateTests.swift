@@ -13,7 +13,8 @@ struct BridgedStepGateTests {
     @Test func aBridgedSettingsStepCountsAsASettingsStep() {
         for (label, inner) in [("Moe Settings Show", "moe_settings_show"),
                                ("Moe Settings Change", "moe_settings_change"),
-                               ("Moe Settings Show +1", "moe_settings_show")] {
+                               ("Moe Settings Show +1", "moe_settings_show"),
+                               ("Connect Service", "connect_service")] {
             let name = Conductor.stepToolName("tool_call", detail: label)
             #expect(name == inner)
             #expect(SettingsBridge.isSettingsTool(name), "\(label) does not open the settings gate")
@@ -28,6 +29,7 @@ struct BridgedStepGateTests {
     @Test func onlyTheBridgeIsUnwrappedAndOnlyIntoMoeTools() {
         #expect(Conductor.stepToolName("terminal", detail: "Moe Settings Show") == "terminal")
         #expect(Conductor.stepToolName("tool_call", detail: "Composio") == "tool_call")
+        #expect(Conductor.stepToolName("tool_call", detail: "Connect Service Now") == "tool_call")
         #expect(Conductor.stepToolName("tool_call", detail: "moe; rm -rf") == "tool_call")
         #expect(!SettingsBridge.isSettingsTool(Conductor.stepToolName("tool_call", detail: "Moe Followups")))
     }

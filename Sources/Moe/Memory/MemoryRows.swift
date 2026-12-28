@@ -77,10 +77,17 @@ struct MemoryRowView: View {
             if let name = MemoryReader.boldName(item.line?.text ?? ""), text.hasPrefix(name) {
                 Text(verbatim: name).fontWeight(.semibold).foregroundColor(Theme.ink)
                     + Text(verbatim: String(text.dropFirst(name.count))).foregroundColor(Theme.ink2)
+            } else if let (lead, rest) = MemoryReader.lead(text) {
+                // A long note (owner, 2026-12-25: Moe's own notes read as a
+                // wall): its first clause as the headline, the rest a shade
+                // lighter and cut at four lines. Clicking opens all of it.
+                Text(verbatim: lead).fontWeight(.medium).foregroundColor(Theme.ink)
+                    + Text(verbatim: rest).foregroundColor(Theme.ink2)
             } else {
                 Text(verbatim: text)
             }
         }
+        .lineLimit(MemoryReader.lead(text) == nil ? nil : 4)
         .font(MemoryPane.lineFont)
         .foregroundStyle(item.role == .past ? Theme.ink2 : Theme.ink)
         .lineSpacing(2)

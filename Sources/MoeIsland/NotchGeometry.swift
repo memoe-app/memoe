@@ -90,16 +90,22 @@ public struct NotchGeometry: Equatable, Sendable {
         /// Where macOS draws its own microphone indicator beside this
         /// capsule (`SystemIndicator`). Pixels the island can never draw over.
         public let indicator: SystemIndicator
+        /// Where macOS draws its Now Playing activity round this capsule
+        /// while something plays (`CapsuleMeasurement.nowPlaying`). Same
+        /// space as `indicator.pill`: x from the centre line, y from the top.
+        public let nowPlaying: CGRect
 
-        /// `indicator` nil gives the reference model's, fitted to this capsule.
-        public init(topGap: CGFloat, size: CGSize, measured: Bool, indicator: SystemIndicator? = nil) {
+        /// `indicator` or `nowPlaying` nil gives the reference model's,
+        /// fitted to this capsule.
+        public init(topGap: CGFloat, size: CGSize, measured: Bool, indicator: SystemIndicator? = nil,
+                    nowPlaying: CGRect? = nil) {
             self.topGap = topGap
             self.size = size
             self.measured = measured
-            self.indicator = indicator ?? {
-                let m = NotchGeometry.measuredCapsules[NotchGeometry.referenceCapsuleModel]!
-                return m.indicator.scaled(x: size.width / m.size.width, y: size.height / m.size.height)
-            }()
+            let m = NotchGeometry.measuredCapsules[NotchGeometry.referenceCapsuleModel]!
+            let sx = size.width / m.size.width, sy = size.height / m.size.height
+            self.indicator = indicator ?? m.indicator.scaled(x: sx, y: sy)
+            self.nowPlaying = nowPlaying ?? NotchGeometry.scale(m.nowPlaying, x: sx, y: sy)
         }
 
         /// Fully rounded ends.
@@ -134,10 +140,30 @@ public struct NotchGeometry: Equatable, Sendable {
         }
 
         func scaled(x sx: CGFloat, y sy: CGFloat) -> SystemIndicator {
-            SystemIndicator(pill: CGRect(x: pill.minX * sx, y: pill.minY * sy,
-                                         width: pill.width * sx, height: pill.height * sy),
+            SystemIndicator(pill: NotchGeometry.scale(pill, x: sx, y: sy),
                             dot: CGPoint(x: dot.x * sx, y: dot.y * sy))
         }
+    }
+
+    static func scale(_ r: CGRect, x sx: CGFloat, y sy: CGFloat) -> CGRect {
+        CGRect(x: r.minX * sx, y: r.minY * sy, width: r.width * sx, height: r.height * sy)
+    }
+
+    /// The things macOS 27 draws round a floating capsule, over every
+    /// window, which the island has to step round. Neither is a window: the
+    /// window list never shows them (2026-12-26, `CGWindowListCopyWindowInfo`
+    /// with Spotify playing), so each is inferred from what makes macOS
+    /// draw it, never read.
+    public struct SystemPills: OptionSet, Equatable, Hashable, Sendable {
+        public let rawValue: Int
+        public init(rawValue: Int) { self.rawValue = rawValue }
+        /// The microphone indicator (`SystemIndicator`): an app has a
+        /// microphone open (`MicIndicatorWatch`).
+        public static let mic = SystemPills(rawValue: 1 << 0)
+        /// The Now Playing activity — album art left of the camera, a
+        /// waveform right of it: another app is playing sound
+        /// (`AudioOutputWatch`).
+        public static let nowPlaying = SystemPills(rawValue: 1 << 1)
     }
 
     /// One model's capsule as photographed, beside the box macOS reported
@@ -147,6 +173,11 @@ public struct NotchGeometry: Equatable, Sendable {
         public let topGap: CGFloat
         public let size: CGSize
         public let indicator: SystemIndicator
+        /// The Now Playing activity's extent (`CapsuleCutout.nowPlaying`).
+        public let nowPlaying: CGRect
+        /// True when `nowPlaying` was measured from a capture of this model,
+        /// false while it is an estimate.
+        public let nowPlayingMeasured: Bool
     }
 
     /// Capsules that have been measured, by `hw.model`. Add a row only from a
@@ -165,7 +196,23 @@ public struct NotchGeometry: Equatable, Sendable {
                                        topGap: 8.5, size: CGSize(width: 58, height: 31),
                                        indicator: SystemIndicator(
                                            pill: CGRect(x: -72, y: 3, width: 152, height: 40),
-                                           dot: CGPoint(x: 38, y: 23))),
+                                           dot: CGPoint(x: 38, y: 23)),
+                                       // ESTIMATED, pending a measured capture
+                                       // (2026-12-26). From the owner's
+                                       // screenshot of macOS 27's Now Playing
+                                       // pill over a working island: it hid
+                                       // the ring (42 pt left of centre) and
+                                       // "Thin" of "Thinking" (whose text
+                                       // starts 37 pt right), leaving "…king"
+                                       // — a right edge about 60–65 pt out.
+                                       // Taken as 76 pt each side, symmetric
+                                       // (art one side, waveform the other)
+                                       // and the mic pill's 40 pt height: a
+                                       // few points generous, as an estimate
+                                       // must be. Replace with a measurement
+                                       // and set nowPlayingMeasured.
+                                       nowPlaying: CGRect(x: -76, y: 3, width: 152, height: 40),
+                                       nowPlayingMeasured: false),
     ]
     /// The proportions an unmeasured capsule Mac is given.
     public static let referenceCapsuleModel = "Mac17,13"
@@ -200,7 +247,8 @@ public struct NotchGeometry: Equatable, Sendable {
         let width = min(m.size.width * sx, reported.width)
         let height = min(m.size.height * sy, reported.height - topGap)
         return CapsuleCutout(topGap: topGap, size: CGSize(width: width, height: height),
-                             measured: known != nil, indicator: m.indicator.scaled(x: sx, y: sy))
+                             measured: known != nil, indicator: m.indicator.scaled(x: sx, y: sy),
+                             nowPlaying: scale(m.nowPlaying, x: sx, y: sy))
     }
 
     /// The narrowest the resting hover target is ever made. A floating
@@ -317,80 +365,122 @@ public enum CapsuleIsland {
         CGRect(x: -c.size.width / 2, y: c.topGap, width: c.size.width, height: c.size.height)
     }
 
-    /// What the island can never be seen in: the camera, and — while the
-    /// microphone is open — the pill macOS may draw round it at any moment
-    /// (`NotchGeometry.SystemIndicator`).
-    public static func occupied(_ c: Capsule, indicatorLive: Bool) -> CGRect {
-        indicatorLive ? hardware(c).union(c.indicator.pill) : hardware(c)
+    public typealias Pills = NotchGeometry.SystemPills
+
+    /// The pills from the one fact the island had before Now Playing: the
+    /// microphone is open. Every `indicatorLive:` overload below is this.
+    public static func pills(indicatorLive: Bool) -> Pills { indicatorLive ? .mic : [] }
+
+    /// What the island can never be seen in: the camera, and every pill
+    /// macOS may be drawing round it at any moment — the microphone's
+    /// (`NotchGeometry.SystemIndicator`) while one is open, Now Playing's
+    /// while something plays.
+    public static func occupied(_ c: Capsule, live: Pills) -> CGRect {
+        var r = hardware(c)
+        if live.contains(.mic) { r = r.union(c.indicator.pill) }
+        if live.contains(.nowPlaying) { r = r.union(c.nowPlaying) }
+        return r
     }
 
-    /// Where each side's content starts: the camera's edge, or past the
-    /// system's pill and `clearance` while the microphone is open.
-    public static func inner(_ c: Capsule, indicatorLive: Bool) -> (left: CGFloat, right: CGFloat) {
+    public static func occupied(_ c: Capsule, indicatorLive: Bool) -> CGRect {
+        occupied(c, live: pills(indicatorLive: indicatorLive))
+    }
+
+    /// Where each side's content starts: the camera's edge, or past every
+    /// live pill and `clearance`.
+    public static func inner(_ c: Capsule, live: Pills) -> (left: CGFloat, right: CGFloat) {
         let h = hardware(c)
-        guard indicatorLive else { return (h.minX, h.maxX) }
-        let o = occupied(c, indicatorLive: true)
+        guard !live.isEmpty else { return (h.minX, h.maxX) }
+        let o = occupied(c, live: live)
         return (min(h.minX, o.minX - clearance), max(h.maxX, o.maxX + clearance))
     }
 
-    /// `reach(left:right:)` beside the system's pill. On the right the
+    public static func inner(_ c: Capsule, indicatorLive: Bool) -> (left: CGFloat, right: CGFloat) {
+        inner(c, live: pills(indicatorLive: indicatorLive))
+    }
+
+    /// `reach(left:right:)` beside the live pills. On the right the
     /// island's outer limit stays where it was (x 1045 on the measured
-    /// screen, short of the status items): room given to the pill comes out
+    /// screen, short of the status items): room given to a pill comes out
     /// of the reach, and a long notice ends in "…" sooner. On the left the
     /// reach is kept whole, because the longest thing shown there — "Off the
     /// record", 125 pt — is shown during a meeting, when the microphone is
     /// always open; the island then runs to x 540, the ninth or tenth menu.
     public static func reach(_ c: Capsule, left: CGFloat, right: CGFloat,
-                             indicatorLive: Bool) -> (left: CGFloat, right: CGFloat) {
+                             live: Pills) -> (left: CGFloat, right: CGFloat) {
         let h = hardware(c)
-        let i = inner(c, indicatorLive: indicatorLive)
+        let i = inner(c, live: live)
         return (min(max(left, 0), maximumLeftReach),
                 min(max(right, 0), max(maximumRightReach - (i.right - h.maxX), 0)))
     }
 
+    public static func reach(_ c: Capsule, left: CGFloat, right: CGFloat,
+                             indicatorLive: Bool) -> (left: CGFloat, right: CGFloat) {
+        reach(c, left: left, right: right, live: pills(indicatorLive: indicatorLive))
+    }
+
     /// The most the right side may reach.
+    public static func rightLimit(_ c: Capsule, live: Pills) -> CGFloat {
+        reach(c, left: 0, right: .infinity, live: live).right
+    }
+
     public static func rightLimit(_ c: Capsule, indicatorLive: Bool) -> CGFloat {
-        reach(c, left: 0, right: .infinity, indicatorLive: indicatorLive).right
+        rightLimit(c, live: pills(indicatorLive: indicatorLive))
     }
 
     /// The folded capsule: the hardware's own rectangle, grown sideways by
     /// what each side has to hold. With nothing to hold it is the hardware's
-    /// rectangle exactly. While the microphone is open a side with something
-    /// to hold first grows past the system's pill, so the black runs
-    /// unbroken under the pill and what it holds is beside the pill, not
-    /// behind it; a side with nothing to hold stays at the camera's edge.
+    /// rectangle exactly. While a pill is live a side with something to
+    /// hold first grows past it, so the black runs unbroken under the pill
+    /// and what it holds is beside the pill, not behind it; a side with
+    /// nothing to hold stays at the camera's edge.
     public static func folded(_ c: Capsule, leftReach: CGFloat, rightReach: CGFloat,
-                              indicatorLive: Bool = false) -> CGRect {
+                              live: Pills = []) -> CGRect {
         let h = hardware(c)
-        let r = reach(c, left: leftReach, right: rightReach, indicatorLive: indicatorLive)
-        let i = inner(c, indicatorLive: indicatorLive)
+        let r = reach(c, left: leftReach, right: rightReach, live: live)
+        let i = inner(c, live: live)
         let minX = r.left > 0 ? i.left - r.left : h.minX
         let maxX = r.right > 0 ? i.right + r.right : h.maxX
         return CGRect(x: minX, y: c.topGap, width: maxX - minX, height: c.size.height)
     }
 
+    public static func folded(_ c: Capsule, leftReach: CGFloat, rightReach: CGFloat,
+                              indicatorLive: Bool) -> CGRect {
+        folded(c, leftReach: leftReach, rightReach: rightReach, live: pills(indicatorLive: indicatorLive))
+    }
+
     /// Where each side's content is drawn inside `folded`: the outer
     /// `reach` points of it. Nil for a side with nothing to hold.
     public static func slots(_ c: Capsule, leftReach: CGFloat, rightReach: CGFloat,
-                             indicatorLive: Bool = false) -> (left: CGRect?, right: CGRect?) {
-        let r = reach(c, left: leftReach, right: rightReach, indicatorLive: indicatorLive)
-        let f = folded(c, leftReach: leftReach, rightReach: rightReach, indicatorLive: indicatorLive)
+                             live: Pills = []) -> (left: CGRect?, right: CGRect?) {
+        let r = reach(c, left: leftReach, right: rightReach, live: live)
+        let f = folded(c, leftReach: leftReach, rightReach: rightReach, live: live)
         return (r.left > 0 ? CGRect(x: f.minX, y: f.minY, width: r.left, height: f.height) : nil,
                 r.right > 0 ? CGRect(x: f.maxX - r.right, y: f.minY, width: r.right, height: f.height) : nil)
     }
 
+    public static func slots(_ c: Capsule, leftReach: CGFloat, rightReach: CGFloat,
+                             indicatorLive: Bool) -> (left: CGRect?, right: CGRect?) {
+        slots(c, leftReach: leftReach, rightReach: rightReach, live: pills(indicatorLive: indicatorLive))
+    }
+
     /// The open card's top band, either side of the camera: where the status
     /// word (left) and the clock and buttons (right) go, centred on the
-    /// camera's own middle. Neither reaches under the camera or the
-    /// system's pill. `inset` is the card's side padding.
+    /// camera's own middle. Neither reaches under the camera or a live
+    /// pill. `inset` is the card's side padding.
     public static func header(_ c: Capsule, cardWidth: CGFloat, inset: CGFloat, height: CGFloat,
-                              indicatorLive: Bool) -> (left: CGRect, right: CGRect) {
-        let i = inner(c, indicatorLive: indicatorLive)
+                              live: Pills) -> (left: CGRect, right: CGRect) {
+        let i = inner(c, live: live)
         let y = c.midY - height / 2
         let l = -cardWidth / 2 + inset
         let r = cardWidth / 2 - inset
         return (CGRect(x: l, y: y, width: max(i.left - l, 0), height: height),
                 CGRect(x: i.right, y: y, width: max(r - i.right, 0), height: height))
+    }
+
+    public static func header(_ c: Capsule, cardWidth: CGFloat, inset: CGFloat, height: CGFloat,
+                              indicatorLive: Bool) -> (left: CGRect, right: CGRect) {
+        header(c, cardWidth: cardWidth, inset: inset, height: height, live: pills(indicatorLive: indicatorLive))
     }
 
     /// The open card. Its top edge is the capsule's; its content starts at

@@ -90,6 +90,7 @@ final class SpeechOut {
         spokenText = ""
         heardReplyOffset = 0
         carriesReply = false
+        quietSince = nil
         pieces.removeAll()
         pendingReplyEnd = nil
         samplesQueued = 0
@@ -185,6 +186,9 @@ final class SpeechOut {
     /// the tap. Logged per reply so the fix is falsifiable rather than
     /// believed.
     private var underruns = 0
+
+    /// When the last queued sound finished playing, until more starts.
+    private var quietSince: Date?
 
     /// The cloud voice's trailing silence past `TrailingSilence.keepSeconds`,
     /// taken off the generation just rendered. Played in front of the next
@@ -311,6 +315,7 @@ final class SpeechOut {
     func pause() {
         guard busy, !isPaused else { return }
         isPaused = true
+        quietSince = nil
         frontEnd.pausePlayback()
     }
 
@@ -332,6 +337,7 @@ final class SpeechOut {
         queue.removeAll()
         frontEnd.stopPlayback()
         scheduledSamples = 0
+        quietSince = nil
         heldTail = nil
         forgetUnheard()
         busy = false
@@ -437,8 +443,7 @@ final class SpeechOut {
             // player runs dry, so a slow render costs one clean pause to
             // rebuild the cushion instead of a stutter on every frame.
             var rebuffering = true
-            var produced = 0
-            var firstFrameAt: Date?
+            var pace = RenderPace(sampleRate: rate)
             var synthesisMs: Int?
             for try await frame in stream {
                 guard self.generation == gen, !Task.isCancelled else { return }
@@ -450,8 +455,7 @@ final class SpeechOut {
                 // ahead. Length did not predict the number, which is the tell
                 // that it was never measuring the model.
                 if synthesisMs == nil { synthesisMs = VoiceEngine.msSince(began) }
-                if firstFrameAt == nil { firstFrameAt = Date() }
-                produced += frame.count
+                pace.frame(frame.count, at: Date())
                 var samples = frame
                 if trimmer != nil { samples = trimmer!.push(frame) }
                 if !first, !rebuffering, scheduledSamples == 0 {
@@ -469,6 +473,7 @@ final class SpeechOut {
                 rebuffering = false
                 // Wait for room, never for silence.
                 while Double(scheduledSamples) / rate > aheadSeconds {
+                    pace.willWait()
                     await waitForHeard()
                     guard self.generation == gen, !Task.isCancelled else { return }
                 }
@@ -497,20 +502,18 @@ final class SpeechOut {
                     total += samples.count
                     samplesQueued += samples.count
                     startQueued += pause.count
+                    noteSilence(renderBegan: began)
                     startedPlaying()
                 }
             }
-            // How fast that really was. Only a render that took real time
-            // says anything: a whole-sentence engine yields once, instantly.
-            if let start = firstFrameAt, self.generation == gen {
-                let wall = Date().timeIntervalSince(start)
-                if wall >= 0.3 {
-                    let speed = Double(produced) / rate / wall
-                    // A stale reading is replaced, not averaged in.
-                    let fresh = Self.speedForHeadStart(measured: liveSpeed, measuredAt: liveSpeedAt, now: Date())
-                    liveSpeed = fresh.map { 0.5 * $0 + 0.5 * speed } ?? speed
-                    liveSpeedAt = Date()
-                }
+            // How fast that really was, waits for the player left out
+            // (`RenderPace`). A whole-sentence engine yields once and says
+            // nothing.
+            if let speed = pace.speed, self.generation == gen {
+                // A stale reading is replaced, not averaged in.
+                let fresh = Self.speedForHeadStart(measured: liveSpeed, measuredAt: liveSpeedAt, now: Date())
+                liveSpeed = fresh.map { 0.5 * $0 + 0.5 * speed } ?? speed
+                liveSpeedAt = Date()
             }
             // The end of the generation: keep a natural stop, hold the rest.
             var held: [Float] = []
@@ -529,6 +532,7 @@ final class SpeechOut {
                     total += preRoll.count
                     samplesQueued += preRoll.count
                     startQueued += pause.count
+                    noteSilence(renderBegan: began)
                     if first {
                         first = false
                         Log.write("tts: \(text.count) chars synthesised in \(synthesisMs ?? VoiceEngine.msSince(began)) ms")
@@ -654,6 +658,15 @@ final class SpeechOut {
         return tail.remainder(now: Date(), playerHasAudio: scheduledSamples > 0)
     }
 
+    /// Sound is starting again: if the speaker had gone quiet mid-reply, say
+    /// for how long and what it was waiting for (`ReplySilence`).
+    private func noteSilence(renderBegan: Date) {
+        if let silence = ReplySilence(quietSince: quietSince, renderBegan: renderBegan, soundAt: Date()) {
+            Log.write(silence.logLine)
+        }
+        quietSince = nil
+    }
+
     /// The first buffer of a reply has reached the player, so sound is
     /// starting now.
     ///
@@ -676,6 +689,7 @@ final class SpeechOut {
 
     private func heard(_ frames: Int) {
         scheduledSamples = max(0, scheduledSamples - frames)
+        if scheduledSamples == 0 { quietSince = Date() }
         samplesHeard += frames
         // Every piece whose last sample has now played is heard.
         while let first = pieces.first, first.endsAt <= samplesHeard {

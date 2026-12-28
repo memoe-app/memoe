@@ -212,6 +212,63 @@ struct SettingsCatalogueTests {
         #expect(Config.load().replyChime == false)
     }
 
+    @Test func connectOpensConnectionsOnTheServiceOnlyInThePersonsTurn() async throws {
+        let (b, _) = try bridge(running: true)
+        var opened: [String] = []
+        b.openConnection = { slug, name in opened.append("\(slug)|\(name)") }
+        let out = await b.answer(request("connect", "shopify", "Shopify"))
+        #expect(out["status"] as? String == "ok")
+        #expect(opened == ["shopify|Shopify"])
+        let odd = await b.answer(request("connect", "../shopify", "Shopify"))
+        #expect(odd["status"] as? String == "refused")
+
+        let (quiet, _) = try bridge(running: false)
+        quiet.openConnection = { slug, _ in opened.append(slug) }
+        let no = await quiet.answer(request("connect", "shopify", "Shopify"))
+        #expect(no["status"] as? String == "refused")
+        #expect(opened.count == 1)
+    }
+
+    /// A delete reaches the app only while moe_forget itself is the step
+    /// running (any other settings step is refused), and carries only chat
+    /// ids, folder names, message ids and the facts' words. Whether the
+    /// person agreed is never in it: the app asks (Conductor.forget).
+    @Test func forgetIsHandedOnlyWhatItMayDeleteAndOnlyByMoeForget() async throws {
+        let (b, _) = try bridge(running: true)
+        var got: [SettingsBridge.ForgetRequest] = []
+        b.forget = { r in got.append(r); return ["status": "ok"] }
+        let chat = "11111111-1111-4111-8111-111111111111"
+        let value = #"{"chats":["\#(chat)","../etc"],"meetings":["2026-12-10 standup","../x","a/b",".."],"#
+            + #""messages":{"\#(chat)":["t1"],"not-a-chat":["t2"]},"facts":["Likes figs"],"fact_count":1}"#
+        let refused = await b.answer(request("forget", "forget", value))
+        #expect(refused["status"] as? String == "refused" && got.isEmpty)   // a settings step, not moe_forget
+
+        b.forgetStepRunning = { true }
+        _ = await b.answer(request("forget", "forget", value))
+        #expect(got.count == 1)
+        #expect(got[0].chats == [chat] && got[0].meetings == ["2026-12-10 standup"])
+        #expect(got[0].messages == [chat: ["t1"]] && got[0].facts == ["Likes figs"] && got[0].factCount == 1)
+        _ = await b.answer(request("forget", "forget", #"{"everything":true,"all_meetings":false,"fact_count":9}"#))
+        #expect(got.last?.everything == true && got.last?.chats == [] && got.last?.allMeetings == false)
+        let bad = await b.answer(request("forget", "forget", "not json"))
+        #expect(bad["status"] as? String == "refused" && got.count == 2)
+
+        let (quiet, _) = try bridge(running: false)
+        quiet.stepGrace = 0
+        quiet.forgetStepRunning = { true }
+        quiet.forget = { _ in Issue.record("forgot outside the person's turn"); return [:] }
+        let no = await quiet.answer(request("forget", "forget", #"{"everything":true}"#))
+        #expect(no["status"] as? String == "refused")
+        #expect(SettingsBridge.isForgetTool("mcp__hermes__moe_forget") && !SettingsBridge.isForgetTool("moe_settings_show"))
+    }
+
+    /// A forget may name every chat; nothing else may be long.
+    @Test func onlyAForgetMayBeLong() {
+        let long = String(repeating: "x", count: 5000)
+        #expect(SettingsBridge.Request(#"{"reply":"/tmp/p","action":"forget","id":"forget","value":"\#(long)"}"#) != nil)
+        #expect(SettingsBridge.Request(#"{"reply":"/tmp/p","action":"show","id":"x","value":"\#(long)"}"#) == nil)
+    }
+
     @Test func theOldHoverSwitchChangesNothingAndSaysSo() async throws {
         let (b, c) = try bridge(running: true)
         c.setNotchHover(.arrow)

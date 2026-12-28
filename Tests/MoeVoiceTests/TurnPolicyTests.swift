@@ -50,6 +50,37 @@ struct TurnPolicyTests {
         #expect(TurnPolicy.silenceBudget(for: "and", base: 2.0, cap: 3.0) == 3.0)
     }
 
+    // MARK: the recording-ceiling fix — never lose the tail of a long turn
+
+    @Test func notTruncatedKeepsTheReRead() {
+        // The common case: the recording fit, so the accurate re-read stands
+        // even though the live text differs.
+        #expect(TurnPolicy.liveTranscriptWhenTruncated(
+            truncated: false, read: "the careful read", live: "the live one is longer here") == nil)
+    }
+
+    @Test func truncatedAndLiveHasMoreKeepsTheLiveText() {
+        // The incident: a long dictation whose re-read was built from the
+        // capped audio and stopped partway. The live recogniser heard it all.
+        let read = "one two three four five"
+        let live = "one two three four five six seven eight nine ten"
+        #expect(TurnPolicy.liveTranscriptWhenTruncated(
+            truncated: true, read: read, live: live) == live)
+    }
+
+    @Test func truncatedButReReadIsLongerKeepsTheReRead() {
+        // Truncation alone is not a reason to drop the more accurate read:
+        // only do so when the live text genuinely carries more words.
+        #expect(TurnPolicy.liveTranscriptWhenTruncated(
+            truncated: true, read: "one two three four five", live: "one two three") == nil)
+    }
+
+    @Test func truncatedTrimsTheKeptLiveText() {
+        let kept = TurnPolicy.liveTranscriptWhenTruncated(
+            truncated: true, read: "a b", live: "  a b c d  ")
+        #expect(kept == "a b c d")
+    }
+
     @Test func aTurnInAnotherScriptIsNotABackchannel() {
         // `normalise` used to strip Hebrew and Russian to nothing, and an
         // empty normalisation counted as "mm-hmm" — so every short turn in

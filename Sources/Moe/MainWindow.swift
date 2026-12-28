@@ -99,14 +99,8 @@ struct MainWindow: View {
             }
         }
 
-        /// The header that introduces this row's group, when it opens one.
-        var groupHeader: String? {
-            switch self {
-            case .memory: return "Library"
-            case .connections: return "Reach"
-            default: return nil
-            }
-        }
+        /// The name under its icon in the rail, where the full one is too wide.
+        var railName: String { self == .reachMoe ? "Message" : rawValue }
 
         var icon: String {
             switch self {
@@ -175,67 +169,71 @@ struct MainWindow: View {
 
     // MARK: - Sidebar
 
+    /// A narrow rail, each page an icon over its name (the owner's pick,
+    /// 2026-12-25): the chat list beside it needs the width more than the
+    /// page names do. The same on every page, so nothing moves on a click.
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(spacing: Theme.Space.hair) {
             // Room for the traffic lights, which float over the sidebar
             // instead of sitting in a titlebar of their own.
             Color.clear.frame(height: 34)
 
-            ForEach(Section.sidebarItems) { item in
-                if let header = item.groupHeader {
-                    Text(header)
-                        .font(Theme.Typo.label(9))
-                        .tracking(Theme.tracking)
-                        .foregroundStyle(Theme.ink3)
-                        .padding(.horizontal, Theme.Space.small)
-                        .padding(.top, Theme.Space.cosy)
-                        .padding(.bottom, Theme.Space.tight)
-                }
-                row(item)
-            }
+            ForEach(Section.sidebarItems) { item in row(item) }
 
             Spacer(minLength: Theme.Space.cosy)
 
             // Settings is reachable from ⌘, and the app menu, but a person
             // should not have to find a menu to discover a whole window
-            // exists. It sits below the divider because it is not one of the
-            // daily surfaces — it opens the separate window, not a pane.
-            settingsRow
+            // exists. It sits at the foot because it is not one of the daily
+            // surfaces: it opens the separate window, not a pane.
+            railButton("Settings", icon: "gearshape", on: false) { SettingsWindow.show(conductor: conductor) }
+                .help("Settings (⌘,)")
 
             statusFooter
         }
-        .padding(.horizontal, Theme.Space.snug)
+        .padding(.horizontal, Theme.Space.tight)
         .padding(.bottom, Theme.Space.small)
-        .frame(width: 186)
+        .frame(width: 80)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Theme.sidebar)
     }
 
     private func row(_ item: Section) -> some View {
-        let on = section == item
-        return Button {
-            section = item
-        } label: {
-            HStack(spacing: Theme.Space.small) {
-                Image(systemName: item.icon)
-                    .font(.system(size: 12, weight: .medium))
-                    .frame(width: 16)
-                    .foregroundStyle(on ? Theme.accentDeep : Theme.ink3)
-                Text(item.rawValue)
-                    .font(Theme.Typo.ui(13, weight: on ? .semibold : .regular))
+        let waiting = item == .inbox ? conductor.waitingNotices.count : 0
+        return railButton(item.railName, icon: item.icon, on: section == item, badge: waiting) { section = item }
+            .help(item.rawValue)
+            .accessibilityLabel(waiting > 0 ? "\(item.rawValue), \(waiting) waiting" : item.rawValue)
+            .accessibilityAddTraits(section == item ? .isSelected : [])
+    }
+
+    private func railButton(_ name: String, icon: String, on: Bool, badge: Int = 0,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(height: 18)
+                    .foregroundStyle(on ? Theme.accentDeep : Theme.ink2)
+                    .overlay(alignment: .topTrailing) {
+                        if badge > 0 {
+                            Text("\(badge)")
+                                .font(Theme.Typo.ui(9.5, weight: .bold).monospacedDigit())
+                                .foregroundStyle(Theme.Island.ground)
+                                .padding(.horizontal, 4)
+                                .frame(minWidth: 14, minHeight: 14)
+                                .background(Capsule().fill(Theme.Island.amber))
+                                .fixedSize()
+                                .offset(x: 11, y: -4)
+                        }
+                    }
+                Text(name)
+                    .font(Theme.Typo.ui(10.5, weight: on ? .semibold : .regular))
                     .foregroundStyle(on ? Theme.ink : Theme.ink2)
-                Spacer(minLength: 0)
-                if item == .inbox, !conductor.waitingNotices.isEmpty {
-                    Text("\(conductor.waitingNotices.count)")
-                        .font(Theme.Typo.ui(10.5, weight: .bold).monospacedDigit())
-                        .foregroundStyle(Theme.Island.ground)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(Theme.Island.amber))
-                }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.9)
             }
-            .padding(.horizontal, Theme.Space.small)
-            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity)
+            .frame(height: 46)
             .background(
                 RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous)
                     .fill(on ? Theme.selected : Color.clear)
@@ -246,52 +244,39 @@ struct MainWindow: View {
         .animation(Theme.Motion.easeOut, value: on)
     }
 
-    private var settingsRow: some View {
-        Button {
-            SettingsWindow.show(conductor: conductor)
-        } label: {
-            HStack(spacing: Theme.Space.small) {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 12, weight: .medium))
-                    .frame(width: 16)
-                    .foregroundStyle(Theme.ink3)
-                Text("Settings")
-                    .font(Theme.Typo.ui(13))
-                    .foregroundStyle(Theme.ink2)
-                Spacer(minLength: 0)
-                Text("⌘,")
-                    .font(Theme.Typo.data(10))
-                    .foregroundStyle(Theme.ink3)
-            }
-            .padding(.horizontal, Theme.Space.small)
-            .padding(.vertical, 7)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
     /// Two dots that never lie. `doctor.sh` does real connection checks, and
-    /// this is where that honesty surfaces.
+    /// this is where that honesty surfaces. Side by side while all is well;
+    /// whatever is not says so in words under them.
     private var statusFooter: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.snug) {
+        let voice = conductor.voiceStatus
+        let brain = conductor.connected ? "Connected" : "Connecting…"
+        let trouble = !conductor.connected ? brain : (voice.ok ? "" : voice.text)
+        return VStack(spacing: Theme.Space.tight) {
             Rectangle().fill(Theme.rule).frame(height: 1)
-            statusDot(ok: conductor.connected, on: "Connected", off: "Connecting…")
-            // The microphone as well as the models (`VoiceStatus`).
-            statusDot(ok: conductor.voiceStatus.ok, on: conductor.voiceStatus.text, off: conductor.voiceStatus.text)
+                .padding(.horizontal, Theme.Space.small)
+            HStack(spacing: Theme.Space.snug) {
+                statusDot(ok: conductor.connected)
+                statusDot(ok: voice.ok)
+            }
+            .padding(.top, Theme.Space.hair)
+            if !trouble.isEmpty {
+                Text(trouble)
+                    .font(Theme.Typo.ui(10))
+                    .foregroundStyle(Theme.ink2)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .padding(.horizontal, Theme.Space.small)
-        .padding(.top, Theme.Space.small)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .help("\(brain). \(voice.text)")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(brain). \(voice.text)")
     }
 
-    private func statusDot(ok: Bool, on: String, off: String) -> some View {
-        HStack(spacing: 7) {
-            Circle()
-                .fill(ok ? Theme.good : Theme.warn)
-                .frame(width: 6, height: 6)
-            Text(ok ? on : off)
-                .font(Theme.Typo.ui(11))
-                .foregroundStyle(Theme.ink2)
-        }
+    private func statusDot(ok: Bool) -> some View {
+        Circle().fill(ok ? Theme.good : Theme.warn).frame(width: 6, height: 6)
     }
 
     // MARK: - Content
