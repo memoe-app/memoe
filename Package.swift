@@ -68,7 +68,7 @@ let package = Package(
         // there is, and Kokoro's prosody model was renamed (0.17.7), which
         // re-downloads the default voice and fails offline. Moving past this
         // is a deliberate commit that handles both.
-        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.17.4"),
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.8"),
         // Whisper for the languages Parakeet v3 lacks (Arabic, Hebrew, Hindi,
         // CJK…) and for long-form audio. MIT, CoreML, no other SPM
         // dependencies, so it coexists with FluidAudio. PRODUCT.md §4.1.
